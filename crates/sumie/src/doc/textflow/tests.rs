@@ -1143,8 +1143,8 @@ fn work_is_linear() {
     // 点を探す所は、間の記号を 1 つずつ見る
     let dots = |lang: &str| of(&format!("lang='{lang}' style='text-transform:lowercase'"), "I\u{327}\u{327}\u{327}");
     assert!(dots("tr") - dots("en") >= (n - 1) * 4 * cost::TEXT_CHAR, "{} {}", dots("tr"), dots("en"));
-    // 閉じた数：たどりの 1 歩ずつ（要素と終わり）・要素・計算した値・文字の値・2 つの使い回し・印の確かめ
-    let spans = of("", "<tspan/>");
+    // 閉じた数：たどりの 1 歩ずつ（要素と終わり）・要素・計算した値・文字の値・2 つの使い回し・印の確かめ（宣言の数はそろえる）
+    let spans = of("", "<tspan fill='none'/>");
     let hidden = of("", "<tspan display='none'/>");
     assert!(hidden >= n * cost::TEXT_ELEM);
     assert!(spans - hidden >= n * (cost::TEXT_VALUES + 2 * cost::TEXT_SHARE), "{spans} {hidden}");

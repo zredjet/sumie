@@ -1470,6 +1470,8 @@ fn same_tree(a: &crate::tree::Tree, b: &crate::tree::Tree) -> bool {
         && a.report.warnings().eq(b.report.warnings())
         && a.report.unread_refs().eq(b.report.unread_refs())
         && a.report.image_decoder() == b.report.image_decoder()
+        && a.report.fonts() == b.report.fonts()
+        && a.report.missing_chars() == b.report.missing_chars()
 }
 
 /// ファズと変異の画像のデコーダ（M3 の C7。ADR-172）：MIME の型 `image/x-sumie-fuzz` だけを読む（ほかは `Unsupported`）。
@@ -1629,6 +1631,9 @@ fn build_ops_read(data: &[u8], res: &crate::Resources<'_>, opts: &crate::style::
         (Ok(t), Ok(u)) => {
             if !same_tree(t, u) {
                 return out(Check::Violation("同じ入力で木が違う"), &m, false);
+            }
+            if !letters_are_finite(t) {
+                return out(Check::Violation("文字の節の値が有限でない"), &m, false);
             }
             if wa.work > est.work || wa.peak > est.peak_bytes || t.held_bytes() > est.result_bytes {
                 return out(Check::Violation("木を作る段の見積もりが実際を下回る"), &m, false);
@@ -8259,6 +8264,16 @@ pub fn text_boxes(d: &crate::Document<'_>, set: &crate::FontSet, f: &mut dyn FnM
 /// ことを足す。描く段は、文字を描く単位が足す。
 pub fn text_ops(data: &[u8], res: &crate::Resources<'_>, style: &crate::style::StyleDefaults<'_>) -> StageOutcome {
     text_ops_limited(data, res, &crate::style::ParseOptions { limits: FUZZ_LIMITS, style: *style })
+}
+
+/// 文字の節の線と箱の値がどれも有限か。
+fn letters_are_finite(t: &crate::Tree) -> bool {
+    t.nodes.as_slice().iter().filter(|n| n.shape == crate::tree::SHAPE_GLYPHS).all(|n| {
+        let own = [n.stroke_width, n.dash_offset, n.path_length, n.font_size, n.line_height];
+        let sides = [n.bounds.x0, n.bounds.y0, n.bounds.x1, n.bounds.y1];
+        let mut dashes = t.dash_list(n).iter().filter_map(|&l| t.dash_value(n, l));
+        own.iter().chain(&sides).all(|v| v.is_finite()) && dashes.all(|v| v.is_finite())
+    })
 }
 
 /// [`text_ops`] の、上限も渡せるもの（爆弾の試験が既定の上限で回す）。

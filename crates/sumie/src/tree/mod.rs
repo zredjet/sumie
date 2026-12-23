@@ -748,6 +748,11 @@ impl Tree {
             content_sized: false,
         };
         let v = resolve(upright(l, u8::from(n.pad != 0)), n.font_size, n.line_height, &base, Axis::Diag)?;
-        Some(if n.shape == SHAPE_GLYPHS && n.path_length > 0.0 { v / n.path_length } else { v })
+        Some(if n.shape == SHAPE_GLYPHS && n.path_length > 0.0 { per_unit(v, n.path_length) } else { v })
     }
+}
+
+/// 長さを正の倍率で割る（あふれれば f64 の端に切る）。
+pub(crate) fn per_unit(v: f64, unit: f64) -> f64 {
+    crate::math::clamp(v / unit, f64::MIN, f64::MAX)
 }

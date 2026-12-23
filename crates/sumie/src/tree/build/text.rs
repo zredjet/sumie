@@ -5,9 +5,9 @@
 //! `text` 全体の外接矩形から決める。`tspan` の塗りと効果でも同じ（Chrome と同じ）。
 
 use super::{
-    DeclKey, DeclSlot, Out, Painted, VALL_MARKER, attach_marks, budget_ref, cap_of, close_open, f32x, in_template,
-    join_of, later_in, line_flags, lit, mark_empty, node_paints, open_group, paint, pend_paints, too_big, used_dash,
-    visible_union,
+    DeclKey, DeclSlot, FILT_EMPTY, Out, Painted, VALL_MARKER, attach_marks, budget_ref, cap_of, close_open, f32x,
+    in_template, join_of, later_in, line_flags, lit, mark_empty, node_paints, open_group, paint, pend_paints, too_big,
+    used_dash, visible_union,
 };
 use crate::budget::Budget;
 use crate::cost;
@@ -22,7 +22,7 @@ use crate::mem::MVec;
 use crate::style::computed::{Base, Computed, FX_CLIP, FX_MASK, PAINT_NONE, VISIBLE};
 use crate::tree::filter::image_targets;
 use crate::tree::text::compose::{BlockPart, Composed, TextMaker, TextOut, with_maker};
-use crate::tree::{PathNode, SHAPE_GLYPHS};
+use crate::tree::{PathNode, SHAPE_GLYPHS, per_unit};
 use crate::values::Color;
 use crate::xml::{KIND_ELEMENT, NS_SVG};
 
@@ -68,6 +68,11 @@ pub(super) fn visit_text<'b>(
     }
     let whole = if usable(&block.bounds) { block.bounds } else { Rect::EMPTY };
     add_boxes(to.out, &whole, &item.computed, block.scale);
+    // 箱に面積のない `text`（大きさ 0 の字だけ・幅のない字だけなど）は、filter も描かない
+    let area = whole.x0 < whole.x1 && whole.y0 < whole.y1;
+    if !area {
+        mark_empty(to.out, item.node);
+    }
     if to.out.bbox_only {
         return Ok(());
     }
@@ -79,7 +84,7 @@ pub(super) fn visit_text<'b>(
         budget.spend(cost::TEXT_PART)?;
         while ends.last().is_some_and(|&end| end <= part.from) {
             ends.pop();
-            close_open(d, to.out, budget)?;
+            close_span(d, to.out, budget)?;
         }
         // 要素は行きがけの順：まだ見ていないもののうち、この字を中に持つものが、外から順に祖先になる
         while next <= part.elem {
@@ -94,11 +99,14 @@ pub(super) fn visit_text<'b>(
             }
             next = next.saturating_add(1);
         }
+        if area && part.sized != 0 && flow.elems.get(part.elem as usize).is_some_and(|e| e.visible != 0) {
+            set_seen(to.out);
+        }
         add_text_part(d, item, flow, part, (&whole, block.scale), to, budget)?;
     }
     while to.out.open.len() > base {
         budget.spend(cost::OP_STEP)?;
-        close_open(d, to.out, budget)?;
+        close_span(d, to.out, budget)?;
     }
     maker.take_back(ends);
     Ok(())
@@ -127,8 +135,14 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
             return later_in(&mut [], None, l, d.xml.node(node).map_or(0, |n| n.pos));
         }
         let steps = (made.flow.elems.len() as u64).saturating_mul(cost::OP_STEP.saturating_mul(2));
-        let parts = (parts.len() as u64).saturating_mul(cost::TEXT_PART);
-        placed = placed.saturating_add(steps).saturating_add(parts);
+        let placing = (parts.len() as u64).saturating_mul(cost::TEXT_PART);
+        placed = placed.saturating_add(steps).saturating_add(placing);
+        // 塗りと線は続きごとに解く（id の長さ・escape・参照の辺の数だけ手間が掛かる）ので、同じに解いて払う
+        for part in parts {
+            if let Some(inner) = drawn_part(item, &made.flow, part) {
+                part_paints(d, &inner, budget)?;
+            }
+        }
         Ok(())
     })?;
     Ok(TextCost {
@@ -297,6 +311,25 @@ fn open_span(
         later_in(out.templates.as_mut_slice(), t, Later::Mask, pos)?;
     }
     add_boxes(out, whole, c, scale);
+    // 見える字が来るまでは、中身のない要素とみる（[`set_seen`]）
+    mark_empty(out, item.node);
+    Ok(())
+}
+
+/// いちばん上の開いた要素に、見える字（幅のない字も。大きさ 0 の字は除く）があった：filter を、中身の節がなくても描く。
+fn set_seen(out: &mut Out<'_>) {
+    if let Some(o) = out.open.as_mut_slice().last_mut() {
+        o.filt &= !FILT_EMPTY;
+    }
+}
+
+/// 文字の中の要素の群を閉じ、見える字があったことを外の要素へ伝える。
+fn close_span(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    let seen = out.open.last().is_some_and(|o| o.filt & FILT_EMPTY == 0);
+    close_open(d, out, budget)?;
+    if seen {
+        set_seen(out);
+    }
     Ok(())
 }
 
@@ -336,6 +369,22 @@ fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed, scale: f64) {
     }
 }
 
+/// 描く字形のある、見える続きの要素（たどりの要素の形）。
+fn drawn_part(text: &WalkItem, flow: &TextFlow<'_>, part: &BlockPart) -> Option<WalkItem> {
+    let e = flow.elems.get(part.elem as usize)?;
+    (e.visible != 0 && part.glyphs[1] != 0).then(|| inner_item(text, flow, e))
+}
+
+/// 続き 1 つの塗りと線。clipPath の中身は形だけ（塗り・線・不透明度を見ない）。
+fn part_paints(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<(Painted, Painted), Error> {
+    if item.mode == MODE_CLIP {
+        return Ok((Painted::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), Painted::None));
+    }
+    let c = &item.computed;
+    let stroke = if c.stroke_width > 0.0 { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
+    Ok((paint(d, item, c.fill, true, budget)?, stroke))
+}
+
 /// 同じ要素の直の字の続き 1 つを節にする（描く字形がないか、見えないか、塗りも線もなければ作らない）。
 #[inline(never)]
 fn add_text_part(
@@ -347,24 +396,15 @@ fn add_text_part(
     to: &mut TextPlace<'_, '_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let Some(e) = flow.elems.get(part.elem as usize) else { return Ok(()) };
-    let item = &inner_item(text, flow, e);
-    let c = &item.computed;
     let out = &mut *to.out;
     if out.lit.need > 0 {
-        lit::lit_text(out, whole, line_width(c, scale))?;
+        let style = flow.elems.get(part.elem as usize).and_then(|e| flow.styles.get(e.style as usize));
+        lit::lit_text(out, whole, line_width(style.unwrap_or(&text.computed), scale))?;
     }
-    let bounds = part.bounds.transformed(&item.ctm);
-    if e.visible == 0 || part.glyphs[1] == 0 || !usable(&bounds) {
-        return Ok(());
-    }
-    // clipPath の中身は形だけ（塗り・線・不透明度を見ない）
-    let (fill, stroke) = if item.mode == MODE_CLIP {
-        (Painted::Color(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }), Painted::None)
-    } else {
-        let stroke = if c.stroke_width > 0.0 { paint(d, item, c.stroke, false, budget)? } else { Painted::None };
-        (paint(d, item, c.fill, true, budget)?, stroke)
-    };
+    let bounds = part.bounds.transformed(&text.ctm);
+    let Some(item) = &drawn_part(text, flow, part).filter(|_| usable(&bounds)) else { return Ok(()) };
+    let c = &item.computed;
+    let (fill, stroke) = part_paints(d, item, budget)?;
     let p = node_paints(d, item, fill, stroke)?;
     let paints = p.fill.is_some() || p.stroke.is_some();
     if out.lit.need > 0 {
@@ -399,9 +439,9 @@ fn add_text_part(
         bounds,
         fill: p.fill.unwrap_or([0.0; 4]),
         stroke: p.stroke.unwrap_or([0.0; 4]),
-        stroke_width: c.stroke_width / unit,
+        stroke_width: per_unit(c.stroke_width, unit),
         miter_limit: c.line.miter_limit,
-        dash_offset: dash_offset / unit,
+        dash_offset: per_unit(dash_offset, unit),
         path_length: if dashes[1] > 0 { unit } else { 0.0 },
         font_size: c.font_size,
         line_height: c.line_height,

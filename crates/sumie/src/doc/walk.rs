@@ -834,8 +834,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         if image_target {
             self.push_image(&top, next)?;
         }
-        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
-        if !descends {
+        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）。`text` の中にも降りない：中の要素は
+        // `doc::textflow` が見て、中に置いた型紙は使えず、中の要素を指す feImage は何も描かない（Chrome と同じ。M5 の単位 T）
+        if !descends || (self.opts.build && svg_ns && local == b"text") {
             return Ok(true);
         }
         // 型紙の根：中身は clipPath・mask の要素の座標系（clipPath の変形は objectBoundingBox の箱の外で、参照ごとに平らにする

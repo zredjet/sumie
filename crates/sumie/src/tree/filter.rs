@@ -775,8 +775,9 @@ fn looks<'b>(
             }
             out.push(look(c, item.node, flags))?;
         }
-        // feImage の参照先：箱を持ち、自分の display が none・contents でない描く要素なら描く（M4 の単位 C2）
+        // feImage の参照先：箱を持ち、自分の display が none・contents でない描く要素なら描く（M4 の単位 C2）。文字の中の要素は描かない
         if image_wants.get(item.node as usize).is_some_and(|&w| w & crate::doc::walk::WANT_IMAGE != 0)
+            && !in_text
             && image_drawn(local, layout, none, contents, item.parent)
         {
             targets.push(item.node)?;

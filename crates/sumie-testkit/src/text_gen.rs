@@ -179,7 +179,7 @@ const DEFS: &str = "<defs><clipPath id='ec' clipPathUnits='objectBoundingBox'><r
 <pattern id='ep' width='.1' height='.2'><rect width='4' height='4' fill='#808'/></pattern></defs>";
 
 /// 属性の候補（文字の要素に付ける）。
-const ATTRIBUTES: [&str; 56] = [
+const ATTRIBUTES: [&str; 58] = [
     "font-family='Alpha'",
     "font-family='Beta, Gamma'",
     "font-family='Nowhere, serif'",
@@ -229,6 +229,8 @@ const ATTRIBUTES: [&str; 56] = [
     "fill='url(#ep)' stroke='#070'",
     "stroke='url(#eg)' stroke-width='3'",
     "stroke='red' stroke-width='5%' stroke-dasharray='4 2'",
+    "stroke='red' stroke-width='1e308' stroke-dasharray='1e308 1' stroke-dashoffset='1e308' vector-effect='non-scaling-stroke'",
+    "fill='url(#\\65\\67\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20\\20) red'",
     "opacity='.4'",
     "clip-path='url(#ec)'",
     "clip-path='url(#et)'",

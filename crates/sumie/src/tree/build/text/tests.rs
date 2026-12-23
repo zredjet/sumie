@@ -18,9 +18,10 @@ use crate::cancel::Never;
 use crate::doc::Watch;
 use crate::error::{Error, Feature, Later, Resource, Stage};
 use crate::geom::Rect;
+use crate::report::WarningKind;
 use crate::style::{ParseOptions, StyleDefaults};
 use crate::text::GlyphItem;
-use crate::tree::{HAS_FILL, HAS_STROKE, OP_PAINT, OP_POP, OP_PUSH, PathNode, SHAPE_GLYPHS, Tree};
+use crate::tree::{HAS_FILL, HAS_STROKE, OP_FILTER_BEGIN, OP_PAINT, OP_POP, OP_PUSH, PathNode, SHAPE_GLYPHS, Tree};
 use crate::{FontKey, FontLimits, FontSet, FontSource, Limits, Resources};
 
 /// Noto Sans（1 em は 1000。上 1069・下 293）など。
@@ -63,6 +64,9 @@ fn build_with(set: &FontSet, src: &str) -> Result<Tree, Error> {
     let again = d.build(&res, &Never)?;
     assert_eq!(again.nodes.as_slice(), t.nodes.as_slice());
     assert!(again.text.same_tables(&t.text));
+    assert_eq!(again.report().fonts(), t.report().fonts());
+    assert_eq!(again.report().missing_chars(), t.report().missing_chars());
+    assert!(again.report().warnings().eq(t.report().warnings()));
     Ok(t)
 }
 
@@ -330,6 +334,136 @@ fn clip_paths_with_text_are_drawn_child_by_child() {
     }
 }
 
+/// 長い id の塗りを続きごとに解く手間も、見積もりに入る（[`build_with`] が比べる。1 回目のレビュー）。
+#[test]
+fn estimate_counts_paints_of_every_part() {
+    for id in ["z".repeat(300), "\\7a ".repeat(300)] {
+        for style in [format!("fill='url(#{id})' stroke='url(#{id})'"), format!("fill='url(#{id}) red'")] {
+            let body = "a<tspan>b</tspan>".repeat(50);
+            let t = tree(&format!("<linearGradient id='{}'/><text y='20' {style}>{body}</text>", "z".repeat(300)));
+            assert_eq!(texts(&t).len(), 100);
+        }
+    }
+}
+
+/// 倍率で割った太さ・破線・位相があふれても、値は有限（端に切る）。
+#[test]
+fn divided_strokes_stay_finite() {
+    let t = tree(
+        "<text y='20' stroke='red' stroke-width='1e308' stroke-dasharray='1e308 1' stroke-dashoffset='1e308' \
+         vector-effect='non-scaling-stroke' transform='scale(.001)'>a</text>",
+    );
+    let n = texts(&t)[0];
+    assert_eq!((n.stroke_width, n.dash_offset), (f64::MAX, f64::MAX));
+    let dashes: Vec<f64> = t.dash_list(&n).iter().map(|&l| t.dash_value(&n, l).unwrap()).collect();
+    assert_eq!(dashes[0], f64::MAX);
+    assert!(near(dashes[1], 1000.0), "{dashes:?}");
+}
+
+/// 不透明度の群は、中の節が 1 つでも α に畳まない：1 つの節に重なる字がありうる（畳むと重なりが濃くなる）。図形の群は畳む。
+#[test]
+fn opacity_groups_of_letters_are_kept() {
+    let pushes = |body: &str| {
+        let t = tree(body);
+        let alpha = t.nodes.as_slice()[0].fill[3];
+        (t.ops.as_slice().iter().filter(|o| o.kind == OP_PUSH).count(), alpha)
+    };
+    assert_eq!(pushes("<g opacity='.5'><text y='9'>a</text></g>"), (1, 1.0));
+    assert_eq!(pushes("<text y='9' opacity='.5'>aa</text>"), (1, 1.0));
+    assert_eq!(pushes("<g opacity='.5'><rect width='9' height='9'/></g>"), (0, 0.5));
+}
+
+/// 中身のない文字の filter（描く字の節がなくても、領域を塗るもの）を描くか。どれも Chrome 159 の絵から：`text` は箱に面積があれば描く
+/// （隠れた字・残る空白・書体にない字でも）。`tspan`・`a` は、中に見える字（幅のない字も。大きさ 0 の字は除く）があれば描く。
+#[test]
+fn filters_of_empty_letters_follow_the_boxes() {
+    let count = |body: &str| {
+        let t = tree(&format!(
+            "<filter id='f' filterUnits='userSpaceOnUse' width='90' height='90'><feFlood/></filter>{body}"
+        ));
+        t.ops.as_slice().iter().filter(|o| o.kind == OP_FILTER_BEGIN).count()
+    };
+    for (body, want) in [
+        ("<text F>a</text>", 1),
+        ("<text F/>", 0),
+        ("<text F> </text>", 0),
+        ("<text F xml:space='preserve'> </text>", 1),
+        ("<text F xml:space='preserve' word-spacing='-50'> </text>", 0),
+        ("<text F>\u{a0}</text>", 1),
+        ("<text F font-size='0'>a</text>", 0),
+        ("<text F font-size='0.009'>a</text>", 0),
+        ("<text F visibility='hidden'>a</text>", 1),
+        ("<text F visibility='hidden' font-size='0'>a</text>", 0),
+        ("<text F><tspan/></text>", 0),
+        ("<text F><tspan display='none'>a</tspan></text>", 0),
+        ("<text F><tspan visibility='hidden'>a</tspan></text>", 1),
+        ("<text F><tspan font-size='0'>a</tspan></text>", 0),
+        ("<text F><title>a</title></text>", 0),
+        ("<text F>\u{ad}</text>", 0),
+        ("<text F>\u{200b}</text>", 0),
+        ("<text F stroke='red' stroke-width='5'>\u{ad}</text>", 0),
+        ("<text F>\u{e123}</text>", 1),
+        ("<g F><text/></g>", 1),
+        ("<text>a<tspan F>b</tspan></text>", 1),
+        ("<text>a<tspan F/></text>", 0),
+        ("<text>a<tspan F> </tspan></text>", 0),
+        ("<text>a<tspan F> </tspan>b</text>", 1),
+        ("<text>a<tspan F visibility='hidden'>b</tspan></text>", 0),
+        ("<text>a<a F visibility='hidden'>b</a></text>", 0),
+        ("<text>a<tspan F display='none'>b</tspan></text>", 0),
+        ("<text>a<tspan F font-size='0'>b</tspan></text>", 0),
+        ("<text>a<tspan F font-size='0'><tspan font-size='9'>b</tspan></tspan></text>", 1),
+        ("<text>a<tspan F><tspan/></tspan></text>", 0),
+        ("<text>a<tspan F><tspan>b</tspan></tspan></text>", 1),
+        ("<text>a<tspan F><tspan visibility='hidden'>b</tspan></tspan></text>", 0),
+        ("<text>a<tspan F visibility='hidden'><tspan visibility='visible'>b</tspan></tspan></text>", 1),
+        ("<text>a<tspan F>b<tspan visibility='hidden'>c</tspan></tspan></text>", 1),
+        ("<text>a<tspan F visibility='hidden'><tspan F visibility='visible'>b</tspan></tspan></text>", 2),
+        ("<text>a<tspan F>\u{ad}</tspan></text>", 1),
+        ("<text>a<tspan F>\u{200d}</tspan></text>", 1),
+        ("<text><tspan F>\u{ad}</tspan></text>", 0),
+        ("<text F><tspan F visibility='hidden'>b</tspan></text>", 1),
+        ("<text visibility='hidden'>a<tspan F>b</tspan></text>", 0),
+        ("<text visibility='hidden'>a<tspan F visibility='visible'>b</tspan></text>", 1),
+    ] {
+        assert_eq!(count(&body.replace(" F", " y='20' filter='url(#f)'")), want, "{body}");
+    }
+}
+
+/// feImage の参照先に箱のある `text` があれば、% を書いていなくても、参照先を「表示の領域 → 部分領域」の写しで描く（Chrome 159 の絵から）。
+#[test]
+fn letters_make_image_targets_relative() {
+    let rel = |inner: &str| {
+        let t = tree(&format!(
+            "<g id='p'><rect width='9' height='9'/>{inner}</g><filter id='f'><feImage href='#p'/></filter><rect width='90' height='90' filter='url(#f)'/>"
+        ));
+        t.templates.as_slice()[0].rel
+    };
+    for inner in ["<text x='5' textLength='9'>a</text>", "<text/>", "<g><a><text visibility='hidden'>a</text></a></g>"]
+    {
+        assert_eq!(rel(inner), 1, "{inner}");
+    }
+    for inner in
+        ["", "<text display='none'>a</text>", "<clipPath><text>a</text></clipPath>", "<defs><text>a</text></defs>"]
+    {
+        assert_eq!(rel(inner), 0, "{inner}");
+    }
+}
+
+/// `text` の中に置いた型紙は使えず、中の要素を指す feImage は何も描かない（Chrome 159 の絵から）。中の要素の群は 1 度だけ開く。
+#[test]
+fn text_holds_no_templates() {
+    for body in [
+        "<text>a<a><clipPath id='c'><rect width='9' height='9'/></clipPath></a></text><rect width='9' height='9' clip-path='url(#c)'/>",
+        "<text>a<tspan><mask id='c'/></tspan></text><rect width='9' height='9' mask='url(#c)'/>",
+        "<text>a<a id='c'>b</a></text><filter id='f'><feImage href='#c'/></filter><rect width='9' height='9' filter='url(#f)'/>",
+        "<text>a<tspan id='c'>b</tspan></text><filter id='f'><feImage href='#c'/></filter><rect width='9' height='9' filter='url(#f)'/>",
+    ] {
+        let t = tree(body);
+        assert_eq!((t.templates.len(), texts(&t).len()), (0, if body.contains(">b<") { 2 } else { 1 }), "{body}");
+    }
+}
+
 /// 大きさを中身で決める文書は、送りの箱の右下で決まる（字の形でも、丸めた高さでもない）。
 #[test]
 fn content_size_uses_the_advance_box() {
@@ -368,6 +502,130 @@ fn report_lists_fonts_and_missing_letters() {
     assert_eq!(r.warnings().collect::<Vec<_>>(), []);
     let none = tree("<rect width='9' height='9'/>");
     assert!(none.report().fonts().is_empty() && none.report().missing_chars().is_empty());
+}
+
+/// 報告の警告：`text` の要素ごと・種類ごとに 1 度（`use` の写しでは足さない）。数は写しの数だけ数え、型紙の中は 1 度。
+#[test]
+fn report_warns_once_per_element() {
+    let warned = |set: &FontSet, body: &str| {
+        let t = build_with(set, &svg(body)).unwrap();
+        let missing: Vec<_> = t.report().missing_chars().iter().map(|m| (m.c, m.count)).collect();
+        (t.report().warnings().map(|w| (w.kind, w.position.is_some())).collect::<Vec<_>>(), missing)
+    };
+    // 輪郭の表を壊した書体：輪郭のある字形はどれも壊れている
+    let mut data =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/NotoSans-Regular.ttf")).unwrap();
+    let be = |at: usize| u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+    let row = (0..usize::from(data[5])).map(|k| 12 + 16 * k).find(|&at| &data[at..at + 4] == b"glyf").unwrap();
+    let (from, len) = (be(row + 8), be(row + 12));
+    data[from..from + len].fill(0x7f);
+    let source = FontSource { key: FontKey([9; 32]), data: Arc::new(data) };
+    let broken = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
+    let twice = "<text id='t' y='9'>aa<tspan>b</tspan></text><use href='#t'/><text y='9'>a</text><text y='9'> </text>";
+    assert_eq!(warned(&broken, twice), (vec![(WarningKind::BrokenGlyph, true); 2], vec![]));
+    assert_eq!(warned(&noto(), twice), (vec![], vec![]));
+    let script = "<text id='t' y='9'>\u{915}</text><use href='#t'/>";
+    assert_eq!(warned(&noto(), script), (vec![(WarningKind::UnsupportedScript, true)], vec![('\u{915}', 2)]));
+    let emoji = "<text y='9'>\u{1f600}</text>";
+    assert_eq!(warned(&noto(), emoji).0, [(WarningKind::UnsupportedScript, true)]);
+    let mask = "<mask id='m'><text y='9'>\u{e000}</text></mask><rect width='9' height='9' mask='url(#m)'/>";
+    assert_eq!(warned(&noto(), &format!("{mask}<rect width='8' height='9' mask='url(#m)'/>")).1, [('\u{e000}', 1)]);
+    // 断る `text`（使われない型紙の中）の書体と字は載せない
+    let later = "<pattern id='p' width='9' height='9'><text>\u{5d0}\u{e000}a</text></pattern><rect width='0' height='9' fill='url(#p)'/>";
+    let t = tree(later);
+    assert!(t.report().fonts().is_empty() && t.report().missing_chars().is_empty());
+}
+
+/// 見つからなかった字の種類は、符号位置の小さい方から 4,096 まで。
+#[test]
+fn report_keeps_the_lowest_missing_letters() {
+    let letters: String = (0..4_100u32).rev().map(|k| char::from_u32(0xe000 + k).unwrap()).collect();
+    let t = tree(&format!("<text y='9'>{letters}</text>"));
+    let got: Vec<u32> = t.report().missing_chars().iter().map(|m| u32::from(m.c)).collect();
+    assert_eq!(got, (0xe000..0xe000 + 4096).collect::<Vec<u32>>());
+}
+
+/// Times・Helvetica・Courier の家の箱は、足した高さの 15% を上に足す（Chrome が macOS で足す分）。似た名前の家には足さない。
+#[test]
+fn tall_families_get_a_taller_box() {
+    let tall = |family: &str| {
+        let data = sumie_testkit::font_gen::named_font(family, "Regular", 400).build();
+        let source = FontSource { key: FontKey([7; 32]), data: Arc::new(data) };
+        let set = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
+        let src = svg(&format!("<text y='90' font-family='{family}' font-size='50'>AB</text>"));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never);
+        let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let mut out = Vec::new();
+        d.unwrap().each_text_box(&set, &budget, &mut |_, [b, _]| out.push((90.0 - b.y0, b.y1 - 90.0))).unwrap();
+        out[0]
+    };
+    // 上 0.8・下 0.2 em：40 と 10
+    assert_eq!(tall("Arial"), (40.0, 10.0));
+    for family in ["Times", "Helvetica", "Courier"] {
+        assert_eq!(tall(family), (48.0, 10.0), "{family}");
+        assert_eq!(tall(&format!("{family} Neue")), (40.0, 10.0), "{family}");
+    }
+}
+
+/// 合成の太字の、描きうる所の箱は、太らせる量の 4 倍（線の角の限り）まで広い。
+#[test]
+fn synthetic_bold_reaches_wider() {
+    let node = |weight: u32| {
+        let t = tree(&format!("<text x='20' y='60' font-size='40' font-weight='{weight}'>M</text>"));
+        let n = texts(&t)[0];
+        let grow = t.outline(glyphs(&t, &n)[0].outline).unwrap().0.synth.bold;
+        (n.bounds, grow != 0)
+    };
+    let ((thin, plain), (bold, grown)) = (node(400), node(700));
+    assert!(!plain && grown);
+    let wider = [thin.x0 - bold.x0, thin.y0 - bold.y0, bold.x1 - thin.x1, bold.y1 - thin.y1];
+    // 太らせる量は字の大きさの 1/24 を超えない（1 倍なら 1 px に届かない）
+    assert!(wider.iter().all(|&w| w > 1.0 && w < 8.0), "{wider:?}");
+}
+
+/// 組んだ `text` の覚えの鍵は、形を決めるものを 1 つも落とさない：似た 2 つを並べても、後ろのものは、それだけの木と同じ。
+#[test]
+fn known_blocks_are_told_apart() {
+    let t = |attrs: &str, body: &str| format!("<text y='50' {attrs}>{body}</text>");
+    let scaled = |k: &str| format!("<g transform='scale({k})'>{}</g>", t("", "abc"));
+    let pairs = [
+        (scaled("1"), scaled("3.7")),
+        (t("textLength='60'", "abc"), t("textLength='90'", "abc")),
+        (t("textLength='60'", "abc"), t("textLength='60' lengthAdjust='spacingAndGlyphs'", "abc")),
+        (t("x='50'", "abc"), t("x='50' text-anchor='middle'", "abc")),
+        (t("x='50' text-anchor='middle'", "abc"), t("x='50' text-anchor='end'", "abc")),
+        (t("x='5'", "abc"), t("x='50'", "abc")),
+        (t("x='5 20'", "ab"), t("x='5' dx='20'", "ab")),
+        (t("dx='5 20'", "ab"), t("rotate='5 20'", "ab")),
+        (t("x='5 20'", "ab"), "<text x='5' y='20'>ab</text>".to_string()),
+        (t("dx='7'", "ab"), t("dy='7'", "ab")),
+        (t("", "ab"), t("", "a<tspan/>b")),
+        (t("", "a<tspan>b</tspan>"), t("", "a<tspan x='9'>b</tspan>")),
+        (t("", "a<tspan x='9'>b</tspan>"), t("", "a<tspan dx='9'>b</tspan>")),
+        (t("", "abc"), t("", "ab<tspan>c</tspan>")),
+        (t("", "a<tspan>bc</tspan>"), t("", "ab<tspan>c</tspan>")),
+        (t("font-size='20'", "abc"), t("font-size='30'", "abc")),
+        (t("", "a<tspan font-size='20'>b</tspan>c"), t("", "a<tspan font-size='20'>bc</tspan>")),
+        (t("letter-spacing='1'", "abc"), t("letter-spacing='2'", "abc")),
+        (t("font-style='italic'", "abc"), t("", "abc")),
+        (t("font-weight='700'", "abc"), t("", "abc")),
+        (t("", "abc"), t("", "abd")),
+    ];
+    // 節ごとの、箱と、字の形・線形の変形・位置
+    let look = |t: &Tree, n: &PathNode| {
+        let of = |g: &GlyphItem| (t.outline(g.outline).map(|o| (o.0.bounds, o.0.synth)), t.linear(g.linear), g.x, g.y);
+        (n.bounds, n.transform, glyphs(t, n).iter().map(of).collect::<Vec<_>>())
+    };
+    for (one, two) in &pairs {
+        for (a, b) in [(one, two), (two, one)] {
+            let (both, alone) = (tree(&format!("{a}{b}")), tree(b));
+            let (all, own) = (texts(&both), texts(&alone));
+            let first = tree(a);
+            assert_eq!(all.len(), own.len() + texts(&first).len());
+            let last: Vec<_> = all[all.len() - own.len()..].iter().map(|n| look(&both, n)).collect();
+            assert_eq!(last, own.iter().map(|n| look(&alone, n)).collect::<Vec<_>>(), "{a}{b}");
+        }
+    }
 }
 
 /// 組版の結果は、場所と倍率だけが違う同じ文で使い回す（組み直した木と、形も報告も同じ）。

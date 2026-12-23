@@ -240,6 +240,33 @@ fn bombs() -> Vec<(&'static str, String)> {
                 "<rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>".repeat(30)
             ),
         ),
+        ("長い id の塗り", {
+            let id = "z".repeat(2_000);
+            let text = "a<tspan>b</tspan>".repeat(500);
+            format!(
+                "<linearGradient id=\"{id}\"/><text id=\"t\" y=\"20\" fill=\"url(#{id})\" stroke=\"url(#{id})\">{text}</text>{}",
+                "<use xlink:href=\"#t\"/>".repeat(5)
+            )
+        }),
+        ("escape の塗り", {
+            let text = "a<tspan>b</tspan>".repeat(500);
+            format!("<text y=\"20\" fill=\"url(#{}) red\" stroke=\"red\">{text}</text>", "\\7a ".repeat(5_000))
+        }),
+        (
+            "たくさんの id と塗り",
+            each(3_000, &|i| format!("<linearGradient id=\"k{i}\"/>"))
+                + &format!(
+                    "<text y=\"20\" fill=\"url(#k0)\" stroke=\"url(#k9)\">{}</text>",
+                    "a<tspan>b</tspan>".repeat(5_000)
+                ),
+        ),
+        (
+            "塗りの辺の多い続き",
+            format!(
+                "<linearGradient id=\"g\"/><g fill=\"url(#g)\" stroke=\"url(#g)\">{}</g>",
+                "<text y=\"9\">a<a>b</a>c</text>".repeat(2_000)
+            ),
+        ),
         (
             "細かい破線",
             format!(

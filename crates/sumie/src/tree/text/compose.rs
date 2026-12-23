@@ -67,6 +67,9 @@ pub(in crate::tree) struct BlockPart {
     pub(in crate::tree) pieces: [u32; 2],
     /// 描く字の形の外接矩形（`text` の座標系）
     pub(in crate::tree) bounds: Rect,
+    /// 画面での大きさが 0 でない（1 か 0。要素の値で決まる）
+    pub(in crate::tree) sized: u32,
+    pad: u32,
 }
 
 impl Plain for BlockPart {}
@@ -499,12 +502,16 @@ impl<'b> TextMaker<'_, '_, 'b> {
         for run in shaped.runs.as_slice() {
             budget.spend(cost::OP_STEP)?;
             found |= run.marks;
+        }
+        // 断る `text` は、使った書体も見つからない字も載せない
+        if let Some(k) = BLOCK_LATERS.iter().position(|(bit, _)| found & bit != 0) {
+            return Ok(TextBlock { later: (k as u32).saturating_add(1), ..EMPTY_BLOCK });
+        }
+        for run in shaped.runs.as_slice() {
+            budget.spend(cost::OP_STEP)?;
             if let Some(u) = self.used.get_mut(run.face.0 as usize) {
                 *u = true;
             }
-        }
-        if let Some(k) = BLOCK_LATERS.iter().position(|(bit, _)| found & bit != 0) {
-            return Ok(TextBlock { later: (k as u32).saturating_add(1), ..EMPTY_BLOCK });
         }
         let layout =
             arrange_text(budget, &self.values.input(rows), &shaped, &rows.place(flow, scale), places.as_slice())?;
@@ -543,11 +550,16 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 let (glyphs, pieces) = (self.index(self.glyphs.len())?, self.index(self.pieces.len())?);
                 let (elem, from) = (head.elem, piece.chars.from);
                 let bounds = Rect::EMPTY;
-                part = Some(BlockPart { elem, from, glyphs: [glyphs, 0], pieces: [pieces, 0], bounds });
+                let (glyphs, pieces) = ([glyphs, 0], [pieces, 0]);
+                part = Some(BlockPart { elem, from, glyphs, pieces, bounds, sized: 0, pad: 0 });
             }
             let turn = turn_of(piece.rotate);
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
             let tall = self.piece_height(rows, style, scale)?;
+            if let Some(p) = &mut part {
+                p.sized = u32::from(tall.is_some());
+            }
+            let tall = tall.unwrap_or((0.0, 0.0));
             let (shape, reach) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
             block.bounds = block.bounds.union(&reference_box(piece, turn, tall, &shape));
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
@@ -567,18 +579,18 @@ impl<'b> TextMaker<'_, '_, 'b> {
     }
 
     /// かけらの箱の高さ（基準線から上と下。ユーザー単位）：要素の値の主な書体の高さに、画面での大きさを掛けて別々に四捨五入し、画面への
-    /// 倍率で割る（B13）。代わりの書体で描く字や、縮めた大文字でも変わらない。
-    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<(f64, f64), Error> {
+    /// 倍率で割る（B13）。代わりの書体で描く字や、縮めた大文字でも変わらない。画面での大きさが 0 なら None。
+    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<Option<(f64, f64)>, Error> {
         let input = self.values.input(rows);
-        let Some(style) = input.style(style) else { return Ok((0.0, 0.0)) };
+        let Some(style) = input.style(style) else { return Ok(None) };
         let MainFont { face, coords, scale: adjust, .. } =
             self.shaper.main_font(&mut self.fonts.docs(), &input, style)?;
-        let Some(face_data) = self.set.face(face) else { return Ok((0.0, 0.0)) };
+        let Some(face_data) = self.set.face(face) else { return Ok(None) };
         let heights = self.fonts.variations.heights(face_data, coords);
         let (px, s) = main_px(style, adjust, scale);
         let upem = f64::from(face_data.record().upem);
         if !(px > 0.0 && upem > 0.0) {
-            return Ok((0.0, 0.0));
+            return Ok(None);
         }
         let round = |v: f64| (v + 0.5).floor();
         let (mut up, down) =
@@ -586,7 +598,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
             up += round((up + down) * 0.15);
         }
-        Ok((up / s, down / s))
+        Ok(Some((up / s, down / s)))
     }
 
     /// 送りの箱（まとまりごとの送り × その書体の高さ。丸めない）を足す。

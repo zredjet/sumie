@@ -97,7 +97,8 @@ const SLOT_EMPTY: DeclSlot = DeclSlot { a: [0, 0], b: [0, 0], done: 0, pct: 0, p
 impl<'s> Document<'s> {
     /// 木を作る段の見積もり（architecture.md §3.1）。描く木に入りうる画像と文字の要るものを確かめ（ラスターの画像は
     /// `res.images` のデコーダがなければ `Unsupported`（`Image`）、SVG の画像は `Unsupported`（`NestedSvg`）、文字は
-    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、まだ描かない書き方があれば `NotYet`）、展開の数を
+    /// `res.fonts` がないか空なら `Unsupported`（`TextWithoutFonts`）、まだ描かない書き方があれば `NotYet`。
+    /// 使われる pattern・marker・feImage の参照先の中のものは `build` が `NotYet` にする）、展開の数を
     /// `Limits::instances` と比べる（超えれば `Limit`（`Instances`））。手間と確保は、次の和：展開した要素ごとの重み（`doc::refs` が
     /// 展開の数と同じ数え方で足したもの）、宣言ごとに 1 度だけ読む分、文字を組む分（木を作る段と同じ関数で実際に組んで数える。
     /// `Limits::build_work`・`build_bytes` で払う）、画像を読む分（data: の URL を読み、デコーダの `size` で画素の量を求める：
@@ -1491,7 +1492,9 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 let stroke = n.flags & HAS_STROKE != 0;
                 let non_scaling = stroke && n.flags & NON_SCALING != 0;
                 let marked = n.marks != crate::tree::NO_MARKS;
-                if fill != stroke && !non_scaling && !marked && n.transform == g.transform {
+                // 字形の並びは、重なる字が 1 つの節に入りうるので畳まない（畳むと重なりが濃くなる）
+                let glyphs = n.shape == crate::tree::SHAPE_GLYPHS;
+                if fill != stroke && !non_scaling && !marked && !glyphs && n.transform == g.transform {
                     if has_fx {
                         // 絵の文脈の 2 度目の、filter のない群（clip-path つき）：α を 8 ビットで掛ける（不透明度 1 なら層で
                         // ない：何もしない）
@@ -4303,7 +4306,8 @@ fn read_geometry<'b>(
 /// のは要素の種類ごとの幾何（rect の x・y・width・height・rx・ry、circle の cx・cy・r、ellipse の cx・cy・rx・ry、image の x・y・
 /// width・height：計算した値の単位。use の x・y と、入れ子の svg・use の中の symbol の x・y・width・height：属性の単位（たどる段の
 /// `rel_vp`。use の CSS の x・y の % は数えず、属性の % は CSS が上書きしても数える）。line の x1・y1・x2・y2：[`visit`] が読む
-/// とき）と、図形の計算した stroke-width・stroke-dasharray・stroke-dashoffset（受け継いだものも。線がなくても）。
+/// とき）と、図形の計算した stroke-width・stroke-dasharray・stroke-dashoffset（受け継いだものも。線がなくても）。箱のある `text` は、
+/// % を書いていなくても、空でも数える（Chrome 159 の実測。M5 の単位 T）。
 /// 見つけたら、開いている群（型紙の根まで上がる）に印を付ける。
 ///
 /// 戻りは、印のために先に読んだ破線の並び（読んだときだけ。[`visit`] は線を作るときにこれを使い、鍵を 2 度引かない：見積もりは
@@ -4331,6 +4335,7 @@ fn mark_relative(
             b"circle" => any(&[G_CX, G_CY, G_R]),
             b"ellipse" => any(&[G_CX, G_CY, G_RX, G_RY]),
             b"image" => any(&[G_X, G_Y, G_WIDTH, G_HEIGHT]),
+            b"text" => true,
             _ => false,
         };
     let mut dash_read = None;

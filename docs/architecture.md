@@ -138,7 +138,7 @@ impl Report {
     pub fn missing_chars(&self) -> &[MissingChar];      // どの書体にもなかった文字（符号位置の順。4,096 種類まで。版に入る）
     pub fn image_decoder(&self) -> Option<&str>;        // 使った画像のデコーダの識別子（版に入る）
 }
-pub struct MissingChar { pub c: char, pub count: u64 }                         // 欄はほかに詰め物だけ。返すだけの型
+pub struct MissingChar { pub c: char, pub count: u64 }                         // #[non_exhaustive]（欄はほかに詰め物だけ）
 pub struct Warning { pub kind: WarningKind, pub position: Option<u64> }        // #[non_exhaustive]
 pub struct UnreadRef<'a> { pub href: &'a [u8], pub position: u64 }            // #[non_exhaustive]
 pub enum WarningKind { UnknownElement, InvalidValue, AtRule, ReferenceCycle, InvalidSelector, …, BrokenImage,   // 壊れた画像（ADR-180）
@@ -243,7 +243,7 @@ pub enum Error {
   複数のスレッドで同時に描ける
 - 出力は乗算済み。Kura はストレートに戻す式を自分の側で凍結する（determinism.md §1.4）
 - 列挙の型（`Resource`・`Feature`・`InvalidReason`・`Stage`・`WarningKind`・`SkipReason`・`ColorScheme`・`ImageError`）と、返すだけの
-  構造体（`Warning`・`UnreadRef`・`SkippedFace`）は `#[non_exhaustive]` にする。呼び手が作る設定の構造体（`ParseOptions`・`StyleDefaults`・
+  構造体（`Warning`・`UnreadRef`・`MissingChar`・`SkippedFace`）は `#[non_exhaustive]` にする。呼び手が作る設定の構造体（`ParseOptions`・`StyleDefaults`・
   `Limits`）は `..DEFAULT` で書けるように付けない
 
 ### 3.1 形と、誤りを決める段（ADR-37）
@@ -416,7 +416,7 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   （`style::text_values::TextAttrTable`。写しや字の節の数だけ属性をなめ直さない）
 - 型紙の中の `text` の写しの上限のために、読む段の重みに「文字の節の数 ＋ `text` の中の tspan・textPath・`a` の数 ＋ 1」を持つ
   （`doc::weights::text_parts`）
-- ここまでで `estimate_build` が返せる：展開の数・文字の数（とフォントの索引から決まる組版の手間の上限。§7.1）・パスの量
+- ここまでで `estimate_build` が返せる：展開の数・パスの量・文字を組む手間（木を作る段と同じ関数で実際に組んで数える。§4.4）
 
 ### 4.4 木（段 4）
 
@@ -513,13 +513,19 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   - 画面の単位の線（non-scaling-stroke）は、図形と違い、太さ・破線・位相を画面への倍率 1 つで割ったふつうの線にする（縦と横の倍率が違えば、
     太さも向きで違う。Chrome と同じ）。破線は節の `path_length` に割る数を置き、`Tree::dash_value` が割る。書いた要素の直の字だけに効く
   - 見える `text` が子（`use` の参照先も）にある clipPath は、空の文字でも、子ごとの型で描く（Chrome と同じ）
-  - 文字の中の効果：`tspan` と文字の中の `a` の不透明度・混ぜ方・clip-path・mask・filter は、図形の要素と同じ群にする（箱は `text` 全体）
-  - 見積もり：木を作る段と同じ順に、文字のある節（`use`・feImage の参照先まで含めて `text` に届く節）だけをたどって実際に組み、払った
-    手間・確保の山・持ち続ける量を足す。作ったものは捨てる。文字のほかの分だけで上限を超える文書では組まない
+  - 文字の中の効果：`tspan` と文字の中の `a` の不透明度・混ぜ方・clip-path・mask・filter は、図形の要素と同じ群にする（箱は `text` 全体）。
+    中の節が 1 つだけの不透明度の群も、文字の節では α に畳まない（1 つの節の中で字が重なりうる）
+  - 中身のない文字の filter：`text` は、箱（`text` 全体の外接矩形）に面積がなければ描かない（隠れた字・残る空白・書体にない字でも、
+    面積があれば描く）。`tspan`・`a` は、中に見える字（幅のない字も。大きさ 0 の字は除く）が 1 つもなければ描かない（Chrome と同じ）
+  - feImage の参照先に、描く木に入る `text` があれば（空でも、隠れていても）、% の長さがなくても `Template::rel` を立てる（Chrome と同じ）
+  - たどる段は `text` の中に降りない：中に置いた型紙（clipPath・mask・グラデーションなど）は使えず、中の要素を指す feImage は何も描かない
+    （Chrome と同じ）
+  - 見積もり：木を作る段と同じ順に、文字のある節（`use`・feImage の参照先まで含めて `text` に届く節）だけをたどって実際に組み、続きごとの
+    塗りも解いて、払った手間・確保の山・持ち続ける量を足す。作ったものは捨てる。文字のほかの分だけで上限を超える文書では組まない
   - 断る所：まだ描かない書き方（textPath・飾りの線・基準線・縦書き・右から左・`morx` の並べ替え）は、見積もりの段で断る。使われない
-    型紙の中のものでは断らない
+    型紙の中のものでは断らない。使われる pattern・marker・feImage の参照先の中のものは、見積もりでなく `build` が断る（図形と同じ。ADR-151）
 - 報告（使ったフォント・見つからなかった文字・使った画像のデコーダ・警告）は木と一緒に持つ。文字の警告（壊れた字形・組版の上限・
-  対応しない文字体系）は `text` の要素ごとに種類 1 つにつき 1 度（`use` の写しでも足さない）。見つからなかった文字の数は、描く木に
+  対応しない文字体系とカラーの絵文字）は `text` の要素ごとに種類 1 つにつき 1 度（`use` の写しでも足さない）。見つからなかった文字の数は、描く木に
   入りうる写しの数だけ数える
 - 入れ子の `Box` を持つ型を作らない（捨てるとき・`derive` の `Debug`・`Clone`・`PartialEq` で再帰する）。平らな配列と番号だけ
 
