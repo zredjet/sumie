@@ -50,7 +50,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             for (side, near) in [(beside::AFTER, k.checked_add(1)), (beside::BEFORE, k.checked_sub(1))] {
                 let Some(near) = near.filter(|_| item.beside & side != 0) else { continue };
                 let after = side == beside::AFTER;
-                let Some((border, missing)) = crossed(self, glyphs, &item, after)? else { continue };
+                let Some((border, missing)) = crossed(budget, glyphs, &item, after)? else { continue };
                 let (Some(own), Some(other)) = (keeps.get(k).copied(), items.items.get(near).copied()) else {
                     continue;
                 };
@@ -107,7 +107,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
 
 /// 間の区切りが字を全部渡して、同じ書体の区切りが続いた所を、1 つの区切りにする：Chrome 159 は、足りない字の続きをまとめて後ろの書体で組むので、
 /// 間のカーニングが効く（`fi` の合字を持ち U+0331 を持たない書体での `f̱fi̱`）。縮んだ区切りは、もとのまま組んで外を捨てるので、つなげない。
-fn join_touching(
+pub(super) fn join_touching(
     budget: &Budget<'_>,
     items: &mut [TextItem],
     keeps: &mut [TextRange],
@@ -147,8 +147,8 @@ fn join_touching(
 
 /// `item` の境を 1 つのまとまりの字形がまたいでいれば、そのまとまりの反対の端と、足りない字があるか（またがなければ `None`）。`glyphs` は、隣の
 /// まとまりと一緒に組んだもの。
-fn crossed(
-    shaper: &Shaper<'_, '_>,
+pub(super) fn crossed(
+    budget: &Budget<'_>,
     glyphs: &[RunGlyph],
     item: &TextItem,
     after: bool,
@@ -158,7 +158,7 @@ fn crossed(
     // またいだ字形のまとまり、その次のまとまり、足りない字があるか
     let (mut joined, mut next, mut missing) = (None, None, false);
     for g in glyphs {
-        shaper.budget.spend(cost::OP_STEP)?;
+        budget.spend(cost::OP_STEP)?;
         if g.cluster == edge {
             return Ok(None);
         }

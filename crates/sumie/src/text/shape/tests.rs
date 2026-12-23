@@ -228,6 +228,9 @@ fn marks_are_placed_from_glyph_boxes() {
     assert_eq!(show("a\u{302}\u{315}"), "0:1+307 4+0@-254,162 5+0@-25,42");
     // 重ねる記号は、横だけ
     assert_eq!(show("a\u{338}"), "0:1+307 6+0@-154,0");
+    // 積み直すかは、クラスでなく置き場で見る：U+064B（27）と U+0301（230）はどちらも上の真ん中なので、続けて積む
+    let two = boxes("a\u{64b}\u{301}", &[[0, 0, 500, 500], [0, 400, 200, 450], [10, 600, 110, 700]].map(Some));
+    assert_eq!(plain(two, "a\u{64b}\u{301}"), "0:1+307 2+0@-254,162 3+0@-214,74");
     // 基の字形がなければ、置かない。結合の記号の送りは 0（ずらさない）
     assert_eq!(show("\u{301}a"), "0:2+0@-314,0 1+307");
 }
@@ -646,6 +649,8 @@ fn some_hidden_characters_are_not_skipped() {
     // U+034F が、上の記号（230）を下の記号（220）の前に留めている
     assert!(!joined('\u{301}', '\u{34f}', '\u{323}'));
     assert!(joined('\u{323}', '\u{34f}', '\u{301}'));
+    // 後ろが記号でなければ、並べ替えは起きず、留めてもいない
+    assert!(joined('\u{301}', '\u{34f}', 'b'));
     // タイ文字の U+0E38（103）は、並べ替えでは 3 とみる（U+0E3A は 9）
     assert!(joined('\u{e38}', '\u{34f}', '\u{e3a}'));
     assert!(!joined('\u{e3a}', '\u{34f}', '\u{e38}'));
@@ -744,8 +749,9 @@ fn chws_replaces_halt_inside_a_run() {
 #[test]
 fn track_counts_treat_flags_and_joined_pictures_as_one() {
     let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
-    let font =
-        main("\u{1f1ef}\u{2603}\u{200d}\u{1f3fb}").table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let font = main("\u{1f1ef}\u{2603}\u{200d}\u{1f3fb}\u{ff71}\u{ff9e}\u{ff9f} ")
+        .table(b"trak", aat::trak(Some(&track), None))
+        .table(b"STAT", stat());
     let seen = |text: &str| {
         with(&one(text, |s| s.size = 12.0), &font_set(core::slice::from_ref(&font)), |out| {
             out.glyphs.as_slice().iter().map(|g| g.flags & glyph_flags::TRACKED != 0).collect::<Vec<_>>()
@@ -755,6 +761,10 @@ fn track_counts_treat_flags_and_joined_pictures_as_one() {
     assert_eq!(seen("\u{2603}\u{200d}\u{2603}\u{2603}"), [true, false, false, true]);
     // 肌の色の印は、頭にあれば足す
     assert_eq!(seen("\u{1f3fb}\u{2603}\u{1f3fb}"), [true, true, false]);
+    // 半角の濁点と半濁点も、前の字と 1 つ
+    assert_eq!(seen("\u{ff71}\u{ff9e}\u{ff71}\u{ff9f}\u{ff71}"), [true, false, true, false, true]);
+    // 見えない字（空白の字形を幅 0 で描く）には足さない
+    assert_eq!(seen("\u{2603}\u{200b}\u{2603}"), [true, false, true]);
 }
 
 /// `trak` の量は、書いた文字の大きさで決まる（`font-size-adjust` の倍率を掛ける前。Chrome 159 で、`system-ui` の 9・12・30 px の長さを測った）。
@@ -840,6 +850,91 @@ fn dropped_widths_take_their_track_and_fraction_along() {
     let (em, glyphs) = seen("a\u{2004}a");
     assert!(em > 1_000);
     assert_eq!((glyphs[1].0, glyphs[1].2, glyphs[1].3), (0, false, 0));
+    // 左へ戻した字に付く記号は、戻す前の頭から置く（Chrome 159 の絵。`hb-shape` は、戻した分だけ記号も戻す）。
+    // 戻した 1 回分（-1）は、回数の和に入れない
+    let spec = Spec { gdef: marked(&[(1, 1), (2, 3), (3, 3)]), ..Spec::default() };
+    let list = [[0, 0, 500, 500], [0, 0, 400, 400], [10, 600, 110, 700]].map(Some);
+    let font = spec.tables(boxes("ab\u{301}", &list));
+    let font = font.table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let set = font_set(&[font]);
+    let seen = |text: &str| {
+        with(&one(text, |s| s.size = 12.0), &set, |out| {
+            out.glyphs.as_slice().iter().map(|g| (g.id.0, g.pos.x_offset, g.tracks)).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(seen("aab\u{301}a"), [(1, 0, 0), (1, 0, 1), (2, -314, 1), (3, 97, 2), (1, 0, 2)]);
+    // 並びの頭で戻しても、回数は 0 より小さくならない
+    assert_eq!(seen("ba"), [(2, -314, 0), (1, 0, 0)]);
+}
+
+/// 境をまたいだまとまりの「足りない字」は、そのまとまりのものだけを見る。
+#[test]
+fn a_crossed_border_looks_at_its_own_cluster_only() {
+    let glyph = |cluster: u32, missing: bool| RunGlyph {
+        id: GlyphId(u16::from(!missing)),
+        flags: if missing { glyph_flags::MISSING } else { 0 },
+        cluster,
+        source: cluster,
+        pos: GlyphPos::default(),
+        tracks: 0,
+    };
+    let item = item_of(0, TextRange { from: 0, to: 3 });
+    let crossed = |glyphs: &[RunGlyph]| border::crossed(&budget(), glyphs, &item, true).unwrap();
+    assert_eq!(crossed(&[glyph(0, true), glyph(1, false), glyph(4, false)]), Some((1, false)));
+    assert_eq!(crossed(&[glyph(0, false), glyph(1, false), glyph(1, true), glyph(4, false)]), Some((1, true)));
+    assert_eq!(crossed(&[glyph(1, true), glyph(3, true)]), None);
+}
+
+/// 書体 `face` の、字 `chars` の区切り（続きの途中）。
+fn item_of(face: u32, chars: TextRange) -> TextItem {
+    TextItem {
+        chars,
+        clusters: chars,
+        face: FaceNo(face),
+        style: 0,
+        marks: 0,
+        script: Script::LATN,
+        caps: CapsWay::Own,
+        upper: false,
+        single: false,
+        opens: false,
+        joins: false,
+        beside: 0,
+        substitute: false,
+    }
+}
+
+/// 間の区切りが消えて続いた 2 つを 1 つに組むのは、描き方が全部同じで、どちらも縮んでも広がってもいないときだけ。
+#[test]
+fn touching_runs_join_only_when_everything_agrees() {
+    // 字 0〜2・（全部移った 2〜3）・3〜5。2 つ目の境は動いて、初めの区切りは 0〜3 に広がっている
+    type Change = fn(&mut [TextItem; 3], &mut [TextRange; 3], &mut [CoordsNo; 3]);
+    let joined = |change: Change| {
+        let at = |from, to| TextRange { from, to };
+        let mut items = [item_of(7, at(0, 3)), item_of(8, at(2, 3)), item_of(7, at(3, 5))];
+        let mut keeps = [at(0, 3), at(3, 3), at(3, 5)];
+        let mut coords = [CoordsNo(4), CoordsNo(5), CoordsNo(4)];
+        change(&mut items, &mut keeps, &mut coords);
+        border::join_touching(&budget(), &mut items, &mut keeps, &coords).unwrap();
+        (keeps[0], keeps[2], items[0].chars) == (at(0, 5), at(5, 5), at(0, 5))
+    };
+    assert!(joined(|_, _, _| ()));
+    let apart: [Change; 10] = [
+        |i, _, _| i[2].face = FaceNo(9),
+        |i, _, _| i[2].marks = marks::EMBOLDEN,
+        |i, _, _| i[2].caps = CapsWay::Synthetic,
+        |i, _, _| i[2].upper = true,
+        |i, _, _| i[2].opens = true,
+        |i, _, _| (i[0].single, i[2].single) = (true, true),
+        |_, _, c| c[2] = CoordsNo(6),
+        // 初めの区切りが前の端で縮んだ、後ろの区切りが後ろの端で縮んだ、間に字が残った
+        |_, k, _| k[0].from = 1,
+        |_, k, _| k[2].to = 4,
+        |i, k, _| (i[0].chars.to, k[0].to, k[1]) = (2, 2, TextRange { from: 2, to: 3 }),
+    ];
+    for (k, change) in apart.into_iter().enumerate() {
+        assert!(!joined(change), "{k}");
+    }
 }
 
 /// 半角空白の字形に替わった全角空白（`proportional-width` など）は、主な書体でなければ 1 em のまま（Chrome 159 で、`Helvetica, "Hiragino Sans"` の
