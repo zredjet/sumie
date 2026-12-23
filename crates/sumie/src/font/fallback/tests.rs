@@ -147,7 +147,7 @@ fn many_kinds_of_clusters_are_not_quadratic() {
             for k in 0..n {
                 // 7,919 は素数なので、同じ字は 2 度出ない
                 let c = char::from_u32(0x4e00 + k * 7919 % 20000).unwrap();
-                assert_eq!(x.pick(font, &[c]).unwrap(), Pick { face: FaceNo(0), missing: Base });
+                assert_eq!(x.pick(font, &[c]).unwrap(), Pick { face: FaceNo(0), substitute: false, missing: Base });
             }
         }
         b.work() - before
@@ -225,6 +225,70 @@ fn substitutes_are_searched_in_order() {
         ask.language = Some(l);
         assert_eq!(ask.one(&s, "漢"), (k, Nothing), "{l:?}");
     }
+}
+
+/// 代わりの書体の印：`font-family` の家と主な書体は偽、代わりの並びと集まりの順は真。覚えに当たったときも、別の指定のあとでも同じ。
+#[test]
+fn substitutes_are_marked() {
+    let s = set(&[
+        face("Main", "Regular", 400, "A"),
+        face("Second", "Regular", 400, "B"),
+        face("Usual", "Regular", 400, "ABCD"),
+        face("Tongue", "Regular", 400, "D\u{302}"),
+        face("Far", "Regular", 400, "EF\u{301}"),
+    ]);
+    let b = budget();
+    let of = |names: &[&str]| FamilyNames::of(&b, names).unwrap();
+    let (usual, tongue, none) = (of(&["Usual"]), of(&["Tongue"]), of(&[]));
+    let by_language = [tongue.families(), none.families(), none.families(), none.families()];
+    let mut x = FontSelector::new(&b, &s, Fallbacks { usual: usual.families(), by_language });
+    let (named, lost) = (of(&["Main", "Second"]), of(&["Nowhere"]));
+    let japanese = Ask { language: Some(CjkLang::Japanese), ..Ask::default() };
+    let clusters = ["D\u{302}", "A", "B", "C", "D", "E", "E\u{302}", "G", "\u{200b}", "A\u{301}"];
+    // 主な書体の早い道を通らないまとまり・名指しの主な書体・名指しの 2 つ目・いつもの並び・言語の並び・集まりの順・基の字だけ・どこにもない・見えない字・記号だけがない
+    let named_want = [
+        (3, true),
+        (0, false),
+        (1, false),
+        (2, true),
+        (3, true),
+        (4, true),
+        (4, true),
+        (0, false),
+        (0, false),
+        (0, false),
+    ];
+    // 主な書体（Tongue）を代わりの並びから取ったとき：主な書体のままなら偽
+    let lost_want = [
+        (3, false),
+        (2, true),
+        (2, true),
+        (2, true),
+        (3, false),
+        (4, true),
+        (4, true),
+        (3, false),
+        (3, false),
+        (2, true),
+    ];
+    for _ in 0..3 {
+        for (families, want) in [(&named, named_want), (&lost, lost_want)] {
+            let font = x.font(&japanese.spec(families.families())).unwrap();
+            let got = clusters.map(|c| {
+                let p = x.pick(&font, &c.chars().collect::<Vec<_>>()).unwrap();
+                (p.face.0, p.substitute)
+            });
+            assert_eq!(got, want);
+        }
+    }
+    // 主な書体を集まりの順から取ったとき
+    let mut x = FontSelector::new(&b, &s, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
+    let font = x.font(&Ask::default().spec(lost.families())).unwrap();
+    let got = ["A", "A\u{302}", "B", "A"].map(|c| {
+        let p = x.pick(&font, &c.chars().collect::<Vec<_>>()).unwrap();
+        (p.face.0, p.substitute)
+    });
+    assert_eq!(got, [(0, false), (0, false), (1, true), (0, false)]);
 }
 
 /// 主な書体：`font-family` の最初の当たり → 言語の並び → いつもの並び → 集まりで最初の、字を持つ書体の家。
@@ -349,9 +413,9 @@ fn memos_are_kept_apart_by_round() {
     let japanese = x.font(&ask.spec(families.families())).unwrap();
     let plain = x.font(&Ask::default().spec(families.families())).unwrap();
     let cluster = ['A', '\u{e000}'];
-    assert_eq!(x.pick(&japanese, &cluster).unwrap(), Pick { face: FaceNo(2), missing: Nothing });
-    assert_eq!(x.pick(&plain, &cluster).unwrap(), Pick { face: FaceNo(1), missing: Marks });
-    assert_eq!(x.pick(&japanese, &cluster).unwrap(), Pick { face: FaceNo(2), missing: Nothing });
+    assert_eq!(x.pick(&japanese, &cluster).unwrap(), Pick { face: FaceNo(2), substitute: true, missing: Nothing });
+    assert_eq!(x.pick(&plain, &cluster).unwrap(), Pick { face: FaceNo(1), substitute: true, missing: Marks });
+    assert_eq!(x.pick(&japanese, &cluster).unwrap(), Pick { face: FaceNo(2), substitute: true, missing: Nothing });
 }
 
 /// 合成した形と分解した形のどちらで持っていても、持つとみる。

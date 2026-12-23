@@ -61,6 +61,10 @@ pub(crate) struct Font {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pick {
     pub(crate) face: FaceNo,
+    /// 代わりの書体として選んだか（可変の軸を、CSS の数でなく名前つきの段の値にする。`Coords::locate` にそのまま渡す）。真になるのは、
+    /// 代わりの並び（言語の並び・いつもの並び）と集まりの順で見つけた、主な書体でない書体だけ。`font-family` に書いた家の書体と、主な
+    /// 書体（代わりの並びや集まりの順から取ったときも、字が足りずに .notdef で描くときも）は偽
+    pub(crate) substitute: bool,
     pub(crate) missing: Missing,
 }
 
@@ -461,27 +465,27 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             && self.set.record(font.main).is_some_and(usable)
             && self.set.has(self.budget, font.main, *c)?
         {
-            return Ok(Pick { face: font.main, missing: Missing::Nothing });
+            return Ok(Pick { face: font.main, substitute: false, missing: Missing::Nothing });
         }
         let (no, row) = self.cluster(cluster)?;
         if row.whole.n == 0 {
-            return Ok(Pick { face: font.main, missing: Missing::Nothing });
+            return Ok(Pick { face: font.main, substitute: false, missing: Missing::Nothing });
         }
         if row.pair[0] != NONE
-            && let Some(face) = self.search(font, no, &row, Round::Variant)?
+            && let Some((face, substitute)) = self.search(font, no, &row, Round::Variant)?
         {
-            return Ok(Pick { face, missing: Missing::Nothing });
+            return Ok(Pick { face, substitute, missing: Missing::Nothing });
         }
-        if let Some(face) = self.search(font, no, &row, Round::Whole)? {
-            return Ok(Pick { face, missing: Missing::Nothing });
+        if let Some((face, substitute)) = self.search(font, no, &row, Round::Whole)? {
+            return Ok(Pick { face, substitute, missing: Missing::Nothing });
         }
         // 要る字が 1 つなら、基の字で探しても同じ
         if row.whole.n > 1
-            && let Some(face) = self.search(font, no, &row, Round::Base)?
+            && let Some((face, substitute)) = self.search(font, no, &row, Round::Base)?
         {
-            return Ok(Pick { face, missing: Missing::Marks });
+            return Ok(Pick { face, substitute, missing: Missing::Marks });
         }
-        Ok(Pick { face: font.main, missing: Missing::Base })
+        Ok(Pick { face: font.main, substitute: false, missing: Missing::Base })
     }
 
     /// 名前の並びを解いた番号（同じ並びは 1 度だけ解く）。同じ当たりは 1 度だけ残す。
@@ -589,10 +593,16 @@ impl<'a, 'b> FontSelector<'a, 'b> {
         Ok(face)
     }
 
-    /// `round` のものを持つ書体を、並びの順に探す。
-    fn search(&mut self, font: &Font, no: u32, row: &ClusterRow, round: Round) -> Result<Option<FaceNo>, Error> {
+    /// `round` のものを持つ書体を、並びの順に探す（書体と、[`Pick::substitute`]）。
+    fn search(
+        &mut self,
+        font: &Font,
+        no: u32,
+        row: &ClusterRow,
+        round: Round,
+    ) -> Result<Option<(FaceNo, bool)>, Error> {
         if let Some(face) = self.search_own(font, no, row, round)? {
-            return Ok(Some(face));
+            return Ok(Some((face, false)));
         }
         let found = match self.search_near(font, no, row, round)? {
             Some(found) => found,
@@ -602,7 +612,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                     && usable(r)
                     && self.holds(font.main, r, row, round)?
                 {
-                    return Ok(Some(font.main));
+                    return Ok(Some((font.main, false)));
                 }
                 let private = if round == Round::Base { row.private_base } else { row.private };
                 let far = if private { None } else { self.search_far(no, row, round)? };
@@ -610,7 +620,8 @@ impl<'a, 'b> FontSelector<'a, 'b> {
                 Found { place: Place::family(self.set, face), substitute: true, pad: [0; 3] }
             }
         };
-        self.matching(no, round, found, &font.want)
+        // 主な書体を代わりの並びから取ったときは、それがここでも見つかる
+        Ok(self.matching(no, round, found, &font.want)?.map(|face| (face, face != font.main)))
     }
 
     /// `font-family` の並び：家ごとに、照合で選んだ 1 書体だけを見る。

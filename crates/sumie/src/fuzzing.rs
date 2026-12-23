@@ -3826,6 +3826,8 @@ pub struct FontPick {
     /// 主な書体と、選んだ書体
     pub main: u32,
     pub face: u32,
+    /// 代わりの書体として選んだか
+    pub substitute: bool,
     /// 足りないもの（0 はない・1 は記号・2 は基の字）
     pub missing: u8,
     /// 選んだ書体の太さ（16.16）・求めた太さに軸が届いたか・太字の書体か・斜体の書体か・傾きの軸を持つか・軸で傾くか
@@ -3845,7 +3847,7 @@ struct PickRow {
     main: u32,
     face: u32,
     weight: i32,
-    /// 下の 2 ビットが足りないもの、その上に印 5 つ
+    /// 下の 2 ビットが足りないもの、その上に印 6 つ（最後が、代わりの書体）
     flags: u32,
 }
 
@@ -3933,7 +3935,7 @@ fn run_queries<'b>(
             let chars = at.and_then(|(a, b)| q.text.get(a..b)).unwrap_or(&[]);
             let pick = selector.pick(&font, chars)?;
             let Some(s) = selector.style(pick.face, &font) else { continue };
-            let flags = [s.reached, s.bold, s.sloped, s.slant_axis, s.slants];
+            let flags = [s.reached, s.bold, s.sloped, s.slant_axis, s.slants, pick.substitute];
             let flags = flags.iter().rev().fold(0u32, |v, &f| (v << 1) | u32::from(f));
             rows.push(PickRow {
                 place: [c.start, c.end],
@@ -3965,7 +3967,8 @@ pub fn font_picks(
         if r.place[0] == 0 {
             now = left.next().map_or(now, |(k, _)| k);
         }
-        let [reached, bold, sloped, slant_axis, slants] = [4, 8, 16, 32, 64].map(|bit| r.flags & bit != 0);
+        let [reached, bold, sloped, slant_axis, slants, substitute] =
+            [4, 8, 16, 32, 64, 128].map(|bit| r.flags & bit != 0);
         out(
             now,
             FontPick {
@@ -3973,6 +3976,7 @@ pub fn font_picks(
                 end: r.place[1],
                 main: r.main,
                 face: r.face,
+                substitute,
                 missing: (r.flags & 3) as u8,
                 weight: r.weight,
                 reached,
@@ -4094,7 +4098,7 @@ fn run_font_select<'b>(
         for c in clusters.as_slice() {
             let at = usize::try_from(c.start).ok().zip(usize::try_from(c.end).ok());
             let chars = at.and_then(|(a, b)| q.text.get(a..b)).unwrap_or(&[]);
-            let (face, missing) = naive.pick(chars)?;
+            let (face, substitute, missing) = naive.pick(chars)?;
             let Some(r) = rows.next() else {
                 return Ok(Check::Violation("答えの数が、まとまりの数と違う"));
             };
@@ -4103,6 +4107,9 @@ fn run_font_select<'b>(
             }
             if (r.face, r.flags & 3) != (face, missing) {
                 return Ok(Check::Violation("選んだ書体が、書いてあるとおりに絞った答えと違う"));
+            }
+            if (r.flags & 128 != 0) != substitute {
+                return Ok(Check::Violation("代わりの書体かの印が、書いてあるとおりに探した答えと違う"));
             }
         }
     }
@@ -4390,8 +4397,8 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         false
     }
 
-    /// まとまりの書体と、足りないもの（0 はない・1 は記号・2 は基の字）。
-    fn pick(&self, cluster: &[char]) -> Result<(u32, u32), Error> {
+    /// まとまりの書体と、代わりの書体か、足りないもの（0 はない・1 は記号・2 は基の字）。
+    fn pick(&self, cluster: &[char]) -> Result<(u32, bool, u32), Error> {
         use crate::unicode::{Category as C, props};
         let seen = |c: char| !props(c).ignorable() && !matches!(props(c).category(), C::Cc | C::Zl | C::Zp);
         let mut chars: MVec<'b, char> = MVec::new(self.budget);
@@ -4402,7 +4409,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         }
         let mut joined: MVec<'b, char> = MVec::new(self.budget);
         crate::unicode::norm::nfc(self.budget, cluster.iter().copied(), &mut joined)?;
-        let Some(&first) = chars.get(0) else { return Ok((self.main, 0)) };
+        let Some(&first) = chars.get(0) else { return Ok((self.main, false, 0)) };
         let base = chars.as_slice().iter().copied().find(|&c| !props(c).category().is_mark()).unwrap_or(first);
         // 絵の表を持つ書体には、1 字だけ（合成して 1 字になるものも）のまとまりと、国旗しか任せない
         let flag = chars.as_slice().iter().all(|&c| ('\u{1f1e6}'..='\u{1f1ff}').contains(&c));
@@ -4424,27 +4431,27 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             let found = self.search(chars.as_slice().iter().copied().any(private), |f| {
                 whole(f) && font_variant(self.set, usize_of(f), c, s).is_some()
             })?;
-            if let Some(f) = found {
-                return Ok((f, 0));
+            if let Some((f, substitute)) = found {
+                return Ok((f, substitute, 0));
             }
         }
-        if let Some(f) = self.search(chars.as_slice().iter().copied().any(private), whole)? {
-            return Ok((f, 0));
+        if let Some((f, substitute)) = self.search(chars.as_slice().iter().copied().any(private), whole)? {
+            return Ok((f, substitute, 0));
         }
         let one = chars.as_slice().iter().all(|&c| c == first);
         match self.search(private(base), |f| fit(f) && self.held(f, base))? {
-            Some(f) if !one => Ok((f, 1)),
-            _ => Ok((self.main, 2)),
+            Some((f, substitute)) if !one => Ok((f, substitute, 1)),
+            _ => Ok((self.main, false, 2)),
         }
     }
 
-    /// `holds` が真の書体を、主な書体・並び・集まりの順に探す。
-    fn search(&self, private: bool, holds: impl Fn(u32) -> bool) -> Result<Option<u32>, Error> {
+    /// `holds` が真の書体を、主な書体・並び・集まりの順に探す。代わりの並びか集まりの順で見つけたら、2 つ目は真。
+    fn search(&self, private: bool, holds: impl Fn(u32) -> bool) -> Result<Option<(u32, bool)>, Error> {
         if self.nothing {
             return Ok(None);
         }
         if holds(self.main) {
-            return Ok(Some(self.main));
+            return Ok(Some((self.main, false)));
         }
         for k in 0..self.ends.len() {
             // `font-family` の家では、照合で選んだ 1 書体だけを見る
@@ -4453,8 +4460,8 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
             } else {
                 self.choose(self.group(k), &holds)?
             };
-            if found.is_some() {
-                return Ok(found);
+            if let Some(f) = found {
+                return Ok(Some((f, k >= self.own)));
             }
         }
         if private {
@@ -4462,7 +4469,7 @@ impl<'a, 'b> NaiveFonts<'a, 'b> {
         }
         for k in 0..self.count() {
             if self.usable(k) && holds(k) {
-                return self.choose_in_family(k, &holds);
+                return Ok(self.choose_in_family(k, &holds)?.map(|f| (f, true)));
             }
         }
         Ok(None)
