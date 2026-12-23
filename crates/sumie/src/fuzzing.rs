@@ -5730,7 +5730,7 @@ const PLACE_CHARS: [char; 16] = [
     'h',
 ];
 const PLACE_ADVANCES: [i32; 16] =
-    [500, 250, 1000, 333, 612, 0, -200, 721, 1, 88, 2048, 501, 499, 777, i32::MAX, i32::MIN];
+    [500, 250, 1000, 333, 652, 0, -200, 670, 1, 88, 2048, 501, 499, 777, i32::MAX, i32::MIN];
 const PLACE_NUMBERS: [f64; 32] = [
     0.0,
     10.0,
@@ -5739,10 +5739,10 @@ const PLACE_NUMBERS: [f64; 32] = [
     100.0,
     -40.0,
     7.25,
-    30.0,
-    0.0,
+    84.865,
+    1.8933912,
     1.0,
-    250.0,
+    286.69,
     90.0,
     -90.0,
     45.0,
@@ -5766,7 +5766,7 @@ const PLACE_NUMBERS: [f64; 32] = [
     -1e9,
 ];
 const PLACE_SCALES: [f64; 16] =
-    [1.0, 2.0, 0.5, 1.5, 3.7, 16.0, 0.21, 1.0, f64::NAN, 0.0, f64::INFINITY, 1e-30, 1e30, -2.0, 1e-10, 1e10];
+    [1.0, 2.0, 0.5, 1.5, 3.7, 16.0, 0.21, 1.7, f64::NAN, 0.0, f64::INFINITY, 1e-30, 1e30, -2.0, 1e-10, 1e10];
 
 /// バイト列から数を順に読む（終わりの後ろは 0）。
 struct PlaceBytes<'a> {
@@ -6179,6 +6179,8 @@ fn run_text_layout<'b>(
         return Ok(Check::Violation("かけらかまとまりの数が、素朴な求め方と違う"));
     }
     let far = |a: f64, b: f64| math::max(a - b, b - a) > 1e-5 + naive.reach * 1e-14;
+    // かけらの中の長さは、寄せにも `textLength` にも動かされない：送りの丸め方（1/65,536 px）が違えば分かるように、細かく見る
+    let off = |a: f64, b: f64| math::max(a - b, b - a) > 1e-9 * (1.0 + math::max(b, -b));
     for (p, n) in laid.pieces.as_slice().iter().zip(naive.pieces.as_slice()) {
         if (p.chars.from, p.chars.to) != (n.from, n.to) {
             return Ok(Check::Violation("かけらの字が、素朴な求め方と違う"));
@@ -6207,7 +6209,7 @@ fn run_text_layout<'b>(
         }
     }
     for (c, n) in laid.cells.as_slice().iter().zip(naive.cells.as_slice()) {
-        if (c.chars.from, c.chars.to) != (n.from, n.to) || far(c.from, n.start) || far(c.to, n.end) {
+        if (c.chars.from, c.chars.to) != (n.from, n.to) || off(c.from, n.start) || off(c.to, n.end) {
             return Ok(Check::Violation("まとまりの字か送りが、素朴な求め方と違う"));
         }
     }
@@ -6302,6 +6304,8 @@ struct NaivePiece {
     rest: f64,
     rest_end: f64,
     y: f64,
+    /// 長さ（画面の px と、ユーザー単位）
+    on_screen: f64,
     length: f64,
     width: f64,
     stretch: f64,
@@ -6572,7 +6576,7 @@ fn naive_layout<'b>(
                 (late_x, late_y) = (0.0, 0.0);
             } else if pieces.is_empty() || cut(from) || late {
                 if let Some(p) = pieces.last_mut() {
-                    p.width = (f64::from((p.length * piece_scale) as f32) * 64.0).ceil() / 64.0 / piece_scale;
+                    p.width = (f64::from(p.on_screen as f32) * 64.0).ceil() / 64.0 / piece_scale;
                     pen += p.width;
                 }
                 piece_scale = s;
@@ -6586,6 +6590,7 @@ fn naive_layout<'b>(
                     rest: pen,
                     rest_end: pen,
                     y: 0.0,
+                    on_screen: 0.0,
                     length: 0.0,
                     width: 0.0,
                     stretch: 1.0,
@@ -6629,23 +6634,30 @@ fn naive_layout<'b>(
                 for g in own() {
                     let u = start + gone / s + f64::from(g.pos.x_offset) * unit;
                     points.push(NaivePoint { u, v: -f64::from(g.pos.y_offset) * unit })?;
-                    gone += fixed(f64::from(g.pos.x_advance) * f64::from(px as f32) / f64::from(run.em));
+                    // 1 em が 256 px を超えると、1 em に対する比を先に f32 に丸める
+                    let (units, em) = (f64::from(g.pos.x_advance), f64::from(run.em));
+                    let of_px = f64::from(px as f32);
+                    gone += fixed(if px > 256.0 { f64::from((units / em) as f32) * of_px } else { of_px / em * units });
                 }
-                let track = if own().next().is_some() { run.track } else { 0.0 };
-                p.length += gone / s + track * unit;
+                if own().next().is_some() {
+                    gone += run.track * unit * s;
+                }
                 let c = input.chars.get(from as usize).map_or('a', |c| c.c);
                 // 大きさ 0 の字の間は、倍率を掛けない
-                let grow = if style.size == 0.0 { 1.0 } else { s };
-                let letter = fixed(style.letter_spacing * grow) / s;
+                let grow = if style.size == 0.0 { 1.0 } else { f64::from(s as f32) };
+                let space = |v: f64| fixed(f64::from(v as f32) * grow);
                 if tail {
                     // 字の間は、まとまりに 1 度だけ（前の部分で足した）
                 } else if matches!(c, ' ' | '\u{a0}') {
-                    p.length += letter + fixed(style.word_spacing * grow) / s;
+                    gone += space(style.letter_spacing) + space(style.word_spacing);
                 } else if !matches!(c, '\u{200b}'..='\u{200d}' | '\u{fffc}')
                     && run.marks & crate::text::layout::JOINED_SCRIPT == 0
                 {
-                    p.length += letter;
+                    gone += space(style.letter_spacing);
                 }
+                p.length += gone / s;
+                // 倍率のまざるかけらは、かけらの頭の倍率の px で足す
+                p.on_screen += if s == piece_scale { gone } else { gone / s * piece_scale };
                 cells.push(NaiveCell { from, to, start, end: p.length })?;
                 p.to = to;
             }
@@ -6653,7 +6665,7 @@ fn naive_layout<'b>(
         }
     }
     if let Some(p) = pieces.last_mut() {
-        p.width = (f64::from((p.length * piece_scale) as f32) * 64.0).ceil() / 64.0 / piece_scale;
+        p.width = (f64::from(p.on_screen as f32) * 64.0).ceil() / 64.0 / piece_scale;
     }
     let (mut dx, mut dy) = (0.0, 0.0);
     for p in pieces.as_mut_slice() {

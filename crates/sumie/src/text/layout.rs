@@ -358,12 +358,11 @@ struct Advance {
 struct Ruler {
     /// 書体の単位 1 つ
     unit: f64,
-    /// 1 em の大きさ（画面の px。f32）と、画面への倍率・1 em の単位の数
+    /// 1 em の大きさ（画面の px。f32）と、1 em の単位の数
     px: f64,
-    scale: f64,
     em: u32,
+    /// `trak` で足す長さ（画面の px）と、字の間・語の間（画面の px。[`cut_step`] の値）
     track: f64,
-    /// 字の間と語の間（画面の px。[`cut_step`] の値）
     letter: f64,
     word: f64,
 }
@@ -377,18 +376,16 @@ impl Ruler {
         Ruler {
             unit: if run.em == 0 { 0.0 } else { px / s / f64::from(run.em) },
             px: narrow(px),
-            scale: s,
             em: run.em,
-            track: bounded(run.track),
+            track: if run.em == 0 { 0.0 } else { bounded(run.track) * (px / f64::from(run.em)) },
             letter: style.map_or(0.0, |s| gap(s.letter_spacing)),
             word: style.map_or(0.0, |s| gap(s.word_spacing)),
         }
     }
 
-    /// 進んだ長さ。`shift` は字形のずれ（書体の単位）。`trak` の足し方を直すのはここだけ。
-    fn length(&self, a: &Advance, shift: i32) -> f64 {
-        (a.px + f64::from(a.letters) * self.letter + f64::from(a.words) * self.word) / self.scale
-            + (f64::from(shift) + f64::from(a.tracks) * self.track) * self.unit
+    /// 進んだ長さ（画面の px）。`trak` の足し方を直すのはここだけ。
+    fn length(&self, a: &Advance) -> f64 {
+        a.px + f64::from(a.letters) * self.letter + f64::from(a.words) * self.word + f64::from(a.tracks) * self.track
     }
 
     /// 字形 1 つの送り（画面の px）。[`BIG_PX`] を超える字は、1 em に対する比を f32 に丸めてから掛ける。その下は f64 で、割ってから掛ける
@@ -485,8 +482,9 @@ struct Builder<'a, 'b> {
     sunk: CharPlace,
     /// 前のまとまりが、節の境から始まる字形のない残りだった（[`Builder::run`]）
     glue: bool,
-    /// いまのかけらの中の長さ
+    /// いまのかけらの中の長さ（画面の px）と、その px の倍率
     length: f64,
+    length_scale: f64,
 }
 
 /// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
@@ -519,6 +517,7 @@ pub(crate) fn arrange_text<'b>(
         sunk: CharPlace::EMPTY,
         glue: false,
         length: 0.0,
+        length_scale: 1.0,
     };
     let screen = usable_scale(place.scale);
     for (no, run) in shaped.runs.as_slice().iter().enumerate() {
@@ -558,7 +557,7 @@ impl<'b> Builder<'_, 'b> {
         let mut glyph_toll = Toll::new(glyphs.len(), cost::PLACE_GLYPH);
         let (mut from, mut g) = (run.chars.from, 0usize);
         // かけらの中の、この区切りの始まりまでの長さと、そこからの進み
-        let (mut base, mut gone) = (self.length, Advance::default());
+        let (mut base, mut gone) = (self.length_on(s), Advance::default());
         // いまのまとまりが、前のまとまりの残りか
         let mut tail = false;
         while from < end {
@@ -571,14 +570,14 @@ impl<'b> Builder<'_, 'b> {
             // まとまりの字 [from, next)：字形のない字は前のまとまりに入る（区切りの頭なら次のまとまりに）
             let key = glyphs.get(g).map_or(from, |x| x.cluster.max(from));
             let piece = number(self.budget, self.works.len().saturating_sub(1))?;
-            let start = base + ruler.length(&gone, 0);
+            let start = (base + ruler.length(&gone)) / s;
             let first = g;
             while let Some(glyph) = glyphs.get(g) {
                 if tail || (glyph.cluster > key && glyph.cluster < end) {
                     break;
                 }
                 glyph_toll.step(self.budget)?;
-                let x = base + ruler.length(&gone, glyph.pos.x_offset);
+                let x = (base + ruler.length(&gone)) / s + f64::from(glyph.pos.x_offset) * ruler.unit;
                 let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
                 let source = number(self.budget, at(run.glyphs.from).saturating_add(g))?;
                 self.out.glyphs.push(PlacedGlyph { x, y, glyph: source, run: no, piece, pad: 0 })?;
@@ -592,7 +591,7 @@ impl<'b> Builder<'_, 'b> {
                 gone.letters = gone.letters.saturating_add(u32::from(letter));
                 gone.words = gone.words.saturating_add(u32::from(word));
             }
-            self.length = base + ruler.length(&gone, 0);
+            (self.length, self.length_scale) = (base + ruler.length(&gone), s);
             let next = glyphs.get(g).map_or(end, |x| x.cluster);
             let to = self.pass_chars(from, next, &mut char_toll)?;
             self.out.cells.push(PlacedCell {
@@ -600,12 +599,18 @@ impl<'b> Builder<'_, 'b> {
                 run: no,
                 piece,
                 from: bounded(start),
-                to: bounded(self.length),
+                to: bounded(self.length / s),
             })?;
             tail = to < next;
             from = to;
         }
         Ok(())
+    }
+
+    /// いまのかけらの長さを、倍率 `s` の画面の px で。倍率が同じなら、割って掛け戻さない（f64 の終わりの桁が動くだけで、幅の切り上げが
+    /// 1 目盛り変わることがある）。
+    fn length_on(&self, s: f64) -> f64 {
+        if s == self.length_scale { self.length } else { self.length / self.length_scale * s }
     }
 
     /// `from` から始まるまとまりの前で、かけらを切るか（切らずに前のかけらに続くなら、書いた `dx`・`dy` は後ろの字だけを動かす）。
@@ -668,7 +673,7 @@ impl<'b> Builder<'_, 'b> {
             stretch: 1.0,
             width: 0.0,
         })?;
-        self.length = 0.0;
+        (self.length, self.length_scale) = (0.0, s);
         Ok(())
     }
 
@@ -676,8 +681,9 @@ impl<'b> Builder<'_, 'b> {
     fn close_piece(&mut self) -> Result<(), Error> {
         let glyphs = number(self.budget, self.out.glyphs.len())?;
         let cells = number(self.budget, self.out.cells.len())?;
+        let length = self.length_on(self.scale);
         let (Some(work), Some(piece)) = (self.works.last_mut(), self.out.pieces.last_mut()) else { return Ok(()) };
-        let px = cut_width(self.length * self.scale);
+        let px = cut_width(length);
         work.width = px / self.scale;
         piece.width = bounded(work.width);
         piece.glyphs.to = glyphs;
