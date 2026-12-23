@@ -12,7 +12,7 @@ use crate::font::outline::{Outlines, Scratch, State};
 use crate::font::set::FontSet;
 use crate::font::var::Variations;
 use crate::font::{FaceNo, OutlineKey};
-use crate::geom::Rect;
+use crate::geom::{self, PathRef, PathSeg, Point, Rect};
 use crate::mem::{Interner, MVec};
 use crate::text::OutlineNo;
 
@@ -89,6 +89,13 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
             let drawn = outlines.draw(budget, &mut self.scratch, key.glyph, &mut deltas, verbs, coords)?;
             (bounds, broken) = (drawn.bounds, drawn.state != State::Read);
         }
+        if key.synth.slant != 0 {
+            let path = PathRef {
+                verbs: self.verbs.as_slice().get(v0..).unwrap_or(&[]),
+                coords: self.coords.as_slice().get(c0..).unwrap_or(&[]),
+            };
+            bounds = slanted_bounds(budget, path, f64::from(key.synth.slant) / 65536.0)?;
+        }
         self.rows.push(OutlineRec {
             verbs: [place(v0)?, place(self.verbs.len().saturating_sub(v0))?],
             coords: [place(c0)?, place(self.coords.len().saturating_sub(c0))?],
@@ -114,4 +121,23 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
         self.next = self.next.checked_add(1).filter(|&n| n < FACES).unwrap_or(0);
         Ok(outlines)
     }
+}
+
+/// 横に `slant` × 高さだけずらした輪郭の外接矩形（字形の輪郭は直線と曲線だけ）。
+fn slanted_bounds(budget: &Budget<'_>, path: PathRef<'_>, slant: f64) -> Result<Rect, Error> {
+    let lean = |p: Point| Point::new(p.x + slant * p.y, p.y);
+    let mut out = Rect::EMPTY;
+    for seg in path.segments() {
+        budget.spend(cost::GLYPH_POINT)?;
+        let seg = match seg {
+            PathSeg::Move(p) => PathSeg::Move(lean(p)),
+            PathSeg::Line(a, b) => PathSeg::Line(lean(a), lean(b)),
+            PathSeg::Quad(a, b, c) => PathSeg::Quad(lean(a), lean(b), lean(c)),
+            PathSeg::Cubic(a, b, c, d) => PathSeg::Cubic(lean(a), lean(b), lean(c), lean(d)),
+            PathSeg::Close(a, b) => PathSeg::Close(lean(a), lean(b)),
+            PathSeg::ArcTo(..) => continue,
+        };
+        geom::add_bounds(&mut out, &seg);
+    }
+    Ok(out)
 }

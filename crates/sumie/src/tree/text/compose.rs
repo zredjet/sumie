@@ -705,17 +705,16 @@ fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), (from, to): (f64
     }
 }
 
-/// 字の形の箱を足す：合成の太字は線の幅の半分だけ広げ、斜体は横にずらす。
+/// 字の形の箱を足す（合成の太字は、線の幅の半分だけ広げる）。
 fn add_shape(out: &mut Rect, rec: &super::OutlineRec, m: [f64; 4], (x, y): (f64, f64)) {
     let b = rec.bounds;
     if b.is_empty() {
         return;
     }
-    let slant = f64::from(rec.synth.slant) / 65536.0;
     let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0;
     let at = Transform { a: m[0], b: m[1], c: m[2], d: m[3], e: x, f: y };
-    for (px, py) in [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)] {
-        let grow = |v: f64, lo: f64| if v == lo { v - bold } else { v + bold };
-        out.add(at.apply(Point { x: grow(px, b.x0) + slant * py, y: grow(py, b.y0) }));
+    let (x0, y0, x1, y1) = (b.x0 - bold, b.y0 - bold, b.x1 + bold, b.y1 + bold);
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        out.add(at.apply(Point { x, y }));
     }
 }
