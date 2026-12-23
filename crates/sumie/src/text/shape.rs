@@ -598,8 +598,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
             };
             pos.push(GlyphPos { x_advance: advance, ..GlyphPos::default() })?;
             extra.push(rest)?;
-            let takes = way.tracked && (k == 0 || g.flags & INNER == 0) && g.flags & IGNORABLE == 0;
-            owns.push(takes.into())?;
+            // 消した字形は送りがないので、`trak` の回数にも入らない
+            let takes = g.id != DELETED && (k == 0 || g.flags & INNER == 0) && g.flags & IGNORABLE == 0;
+            owns.push((way.tracked && takes).into())?;
         }
 
         // 位置
@@ -1076,7 +1077,7 @@ impl Placed<'_> {
         tracks: &mut u32,
         out: &mut MVec<'_, RunGlyph>,
     ) -> Result<(), Error> {
-        // 字形の前までの、量の個数と端数の和（消した字形の分も入る）
+        // 字形の前までの、量の個数と端数の和
         let mut before: MVec<'_, Sums> = MVec::new(budget);
         if !self.roots.is_empty() {
             let mut sum = Sums::default();

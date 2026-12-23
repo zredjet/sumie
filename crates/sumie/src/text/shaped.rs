@@ -40,7 +40,8 @@ pub(crate) mod glyph_flags {
     pub(crate) const MISSING: u16 = 1 << 0;
     /// 描くものがない（見えない字・空白の幅だけの字）。輪郭を読まなくてよい
     pub(crate) const BLANK: u16 = 1 << 1;
-    /// この字形の後ろに [`super::ShapedRun::track`] を足す
+    /// この字形の送りに [`super::ShapedRun::track`] を足す。足すどの字形にも立てる（区切りの最後の字形だけではない）ので、区切りの頭からの旗の数が、
+    /// そこまでに足した回数になる
     pub(crate) const TRACKED: u16 = 1 << 2;
 }
 
@@ -66,7 +67,7 @@ pub(crate) struct ShapedRun {
     /// 文字の大きさに掛ける倍率。縮めた大文字（[`marks::SMALL`]）の区切りでは 0.7 だけ、ほかの区切りでは `font-size-adjust` の倍率（合成の縮めた
     /// 大文字は `font-size-adjust` を見ない。Chrome 159 の実測）。丸めずに渡す（L が、大きさを 0.01 px に切り捨てる前に掛ける）
     pub(crate) scale: f64,
-    /// 1 つの字に見える並びごとに 1 度足す、書体の `trak` の量（[`ShapedRun::em`] の単位。端数のまま）
+    /// [`glyph_flags::TRACKED`] の字形の送りに 1 つずつ足す、書体の `trak` の量（[`ShapedRun::em`] の単位。端数のまま）
     pub(crate) track: f64,
 }
 
@@ -91,9 +92,9 @@ pub(crate) struct RunGlyph {
     pub(crate) source: u32,
     /// 送りとずれ（[`ShapedRun::em`] の単位）
     pub(crate) pos: GlyphPos,
-    /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から数える）。ほかの字形に付く字形（記号）では、付いた先の字形の前までの
-    /// 回数：`pos` のずれは書体の単位だけなので、間に足した分だけ相手から離れないように戻してある（先の字形に付くこともあり、相手が隣の書体の側で
-    /// この並びにないこともある）
+    /// この字形の前までに、[`ShapedRun::track`] を足した回数（区切りの頭から、この字形より前の [`glyph_flags::TRACKED`] の数）。ほかの字形に付く字形
+    /// （記号）では、付いた先の字形の前までの回数：`pos` のずれは書体の単位だけなので、間に足した分だけ相手から離れないように戻してある（先の字形に
+    /// 付くこともある。相手が隣の書体の側でこの並びになければ、頭の 0 で止める）
     pub(crate) tracks: u32,
 }
 

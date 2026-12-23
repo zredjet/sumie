@@ -622,6 +622,40 @@ fn track_counts_treat_flags_and_joined_pictures_as_one() {
     assert_eq!(seen("\u{1f3fb}\u{2603}\u{1f3fb}"), [true, true, false]);
 }
 
+/// 消した字形は、`trak` の回数に入らない。消した字形をまたいで付いた字形（`kerx` の形 4）の回数も、付いた先より前の旗の数。
+#[test]
+fn track_counts_leave_out_deleted_glyphs() {
+    let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(2, 0xffff)], 2, 7));
+    let hook = Machine {
+        classes: 6,
+        glyphs: vec![(1, 4), (3, 5)],
+        form: 2,
+        states: vec![vec![0, 0, 0, 0, 1, 2]; 2],
+        entries: vec![(0, 0, vec![0xffff]), (0, 0x8000, vec![0xffff]), (0, 0, vec![0])],
+    };
+    let hooked = aat::kerx4(&hook, &aat::Attach::Places(vec![[30, 40, 0, 0]]), 7);
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
+    let font = main("abc")
+        .table(b"morx", aat::morx(&[Chain { default: 1, subtables: vec![gone], ..Chain::default() }]))
+        .table(b"kerx", aat::kerx(2, &[(4, hooked)]))
+        .table(b"trak", aat::trak(Some(&track), None))
+        .table(b"STAT", stat());
+    let set = font_set(&[font]);
+    let seen = |text: &str| {
+        with(&one(text, |s| s.size = 12.0), &set, |out| {
+            let one = |g: &RunGlyph| {
+                let own = if g.flags & glyph_flags::TRACKED != 0 { "'" } else { "." };
+                format!("{}{own}{}@{}", g.id.0, g.tracks, g.pos.x_offset)
+            };
+            out.glyphs.as_slice().iter().map(one).collect::<Vec<_>>().join(" ")
+        })
+    };
+    assert_eq!(seen("aba"), "1'0@0 1'1@0");
+    // `c` は `a` の頭（回数 1）へ戻る
+    assert_eq!(seen("aaca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
+    assert_eq!(seen("aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
+}
+
 /// `morx` の書体では、同じ種類の設定は先に求めたものが勝つ：値・設定（名前の順）・`font-variant-position` の順（Chrome 159 で、Hoefler Text・
 /// Apple Chancery・Skia・Zapfino などに同じ組を当てて読んだ。`hb-shape` 15.2.0 は後のものが勝つ）。
 #[test]
