@@ -1487,6 +1487,9 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     当てるかは、文字の種類で決まる（ラテンなどは位置のあと、ミャンマー・ジャワなどは前、ハングル・クメールはしない）
   - 位置を決める表のない書体の結合の記号は、字形の箱（描く点のすべて。曲線の操作点も数え、1 点だけの輪郭は数えない）から置く（`shape::place`）。
     `hb-shape` は `glyf` の頭の箱を使うので、箱の数が中身と違う書体（Times・Hoefler Text など）では違う。Chrome 159 に合わせる
+  - 書体にない斜体と太字（合成）は、記号の箱・約物の分類の箱・`font-size-adjust: ex-height` の `x` の上の端に入れる：点（操作点も）ごとに、縦の
+    1/4 だけ右へ傾け、太字は傾けたあとの輪郭に太さ 1/32 em の線（角は尖らせ、比の上限 4）を足した箱にする。操作点は太らせない。文字の大きさには
+    依らない（Chrome 159 で、手作りの書体の箱の端を 1/1000 em ずつ動かして測った。描くときの太さは大きさで変わる。L）。`cap-height` は合成を見ない
   - feature の組（`shape::wish`）は、いつも当てる 17 個・`font-kerning`・`optimizeSpeed`・`chws`・`font-variant-*`・`letter-spacing`・小型の大文字・
     `font-feature-settings` の順に並べ、同じ名前は後のものが勝つ。`letter-spacing` が 0 でなければ `liga`・`clig`・`calt`・`dlig`・`hlig` をやめ、
     `font-variant-ligatures` に書いた値にも勝つ（`font-feature-settings` だけが勝つ）。`optimizeSpeed` も同じ 5 つをやめるが、書いた値に負ける。

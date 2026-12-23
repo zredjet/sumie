@@ -2,14 +2,14 @@
 //!
 //! 決まりは Chrome 159 の実測（手作りの書体 28 個と、macOS の書体 480 面）：
 //!
-//! - `ex-height`：字形 `x` の上の端。`x` がなければ `OS/2` の x の高さ、それもなければ上の高さの 2/3
+//! - `ex-height`：字形 `x` の上の端（太字の合成のあと。ほかの寸法は合成に依らない）。`x` がなければ `OS/2` の x の高さ、それもなければ上の高さの 2/3
 //! - `cap-height`：`OS/2` の大文字の高さ。なければ `H` と `O` の上の端の平均（片方がなければ 0 とみる）、どちらもなければ上の高さの 8/9
 //! - `ch-width`：`0` の送り（なければ 0.5 em）、`ic-width`：`水` の送り（なければ 1 em）、`ic-height`：1 em（縦の送りの表は読まない）
 //! - 0 以下になったら 1 em。表から作る値は、書体の単位に切り捨てる
 //! - `font-family` に書いた 2 つ目からの書体は、自分の寸法でなく、主な書体の寸法で決まる。代わりの書体は自分の寸法で決まる
 //! - `opsz` と `trak` は、倍率を掛ける前の大きさで決まる（[`super::Shaper`] が `font-size` をそのまま渡す）
 
-use super::{Shaper, TextDocs, TextInput, TextItem, TextStyle, single};
+use super::{SYNTH, Shaper, TextDocs, TextInput, TextItem, TextStyle, single, synth_marks};
 use crate::error::Error;
 use crate::font::outline::Outlines;
 use crate::font::var::Variations;
@@ -32,15 +32,17 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if metric == AdjustMetric::None {
             return Ok(1.0);
         }
-        let own = self.aspect(docs.variations, item.face, coords, metric)?;
+        let own = self.aspect(docs.variations, (item.face, coords, item.marks & SYNTH), metric)?;
         let numbers = docs.book.numbers(input, docs.selector, style)?;
-        let main = numbers.font(input, docs.selector, style)?.main;
+        let font = numbers.font(input, docs.selector, style)?;
+        let main = font.main;
         let first = if main == item.face {
             own
         } else {
             let main_item = TextItem { face: main, substitute: false, ..*item };
             let at = self.item_coords(docs.variations, input, &main_item, style, &numbers)?;
-            self.aspect(docs.variations, main, at, metric)?
+            let synth = synth_marks(docs.selector.style(main, &font), style);
+            self.aspect(docs.variations, (main, at, synth), metric)?
         };
         let used = if item.substitute { own } else { first };
         let value = if style.adjust_from_font { first } else { f64::from(single(style.adjust)) };
@@ -52,22 +54,21 @@ impl<'a, 'b> Shaper<'a, 'b> {
     fn aspect(
         &mut self,
         variations: &mut Variations<'b>,
-        no: FaceNo,
-        coords: CoordsNo,
+        (no, coords, synth): (FaceNo, CoordsNo, u32),
         metric: AdjustMetric,
     ) -> Result<f64, Error> {
         let budget = self.budget;
         let Some(parts) = self.parts(no)? else { return Ok(1.0) };
-        if let Some(known) = self.aspects.get(&[no.0, coords.0, metric as u32])? {
+        if let Some(known) = self.aspects.get(&[no.0, coords.0, synth, metric as u32])? {
             return Ok(known);
         }
         let heights = variations.heights(parts.face, coords);
         let upem = f64::from(parts.face.record().upem);
         let Shaper { advances, boxes, .. } = self;
-        let mut top = |variations: &mut Variations<'b>, c: char| {
+        let mut top = |variations: &mut Variations<'b>, c: char, synth: u32| {
             let Some(id) = parts.face.glyph(budget, c)? else { return Ok(None) };
             let Some(outlines) = Outlines::open(budget, parts.face)? else { return Ok(Some(0.0)) };
-            let drawn = boxes.trace_box(budget, variations, (parts.face, &outlines), coords, id)?;
+            let drawn = boxes.trace_box(budget, variations, (parts.face, &outlines), (coords, synth), id)?;
             Ok::<_, Error>(Some(if drawn.is_empty() { 0.0 } else { drawn.y1 * upem }))
         };
         let mut advance = |variations: &mut Variations<'b>, c: char| {
@@ -75,13 +76,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
             Ok::<_, Error>(Some(f64::from(advances.advance_at(budget, variations, &parts, coords, id)?)))
         };
         let units = match metric {
-            AdjustMetric::ExHeight => match top(variations, 'x')? {
+            AdjustMetric::ExHeight => match top(variations, 'x', synth)? {
                 Some(top) => top,
                 None if heights.x_height > 0 => heights.x_height.into(),
                 None => (f64::from(heights.ascent) * 2.0 / 3.0).floor(),
             },
             AdjustMetric::CapHeight if heights.cap_height > 0 => heights.cap_height.into(),
-            AdjustMetric::CapHeight => match (top(variations, 'H')?, top(variations, 'O')?) {
+            AdjustMetric::CapHeight => match (top(variations, 'H', 0)?, top(variations, 'O', 0)?) {
                 (None, None) => (f64::from(heights.ascent) * 8.0 / 9.0).floor(),
                 (h, o) => ((h.unwrap_or(0.0) + o.unwrap_or(0.0)) / 2.0).floor(),
             },

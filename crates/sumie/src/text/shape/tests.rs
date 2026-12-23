@@ -16,7 +16,7 @@ use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, sbix, stat};
 use super::*;
 use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
-use crate::text::input::{AdjustMetric, Kerning, TextRendering};
+use crate::text::input::{AdjustMetric, Kerning, Posture, TextRendering};
 use crate::text::tests::{Doc, budget, font_set};
 
 /// 組んで `f` に渡す。代わりの並びは「Fall」。
@@ -191,6 +191,81 @@ fn mark_boxes_count_control_points_but_not_lone_points() {
     let font = drawn("a\u{301}", &glyphs, &[0, -300]);
     // 上の端は、曲線の 300 でなく、操作点の 600。記号の箱は 0〜100・600〜700
     assert_eq!(plain(font, "a\u{301}"), "0:1+307 2+0@-204,62");
+}
+
+/// 書体にない太字と斜体（合成）は、記号と約物を見る箱を変える：点ごとに縦の 1/4 ずつ傾け、太さ 1/32 em の線で太らせる。
+fn bold(s: &mut TextStyle) {
+    s.weight = 700.0;
+}
+
+fn slanted(s: &mut TextStyle) {
+    s.posture = Posture::Italic;
+}
+
+/// 合成した字形の記号の置き場（Chrome 159 の絵の墨は、横の始まりが 250（斜体でも）、縦の始まりが 563 と 579）。
+#[test]
+fn marks_follow_the_synthesized_boxes() {
+    let boxes = || {
+        let font = boxes("a\u{301}", &[Some([100, 0, 500, 500]), Some([0, 560, 100, 700])]);
+        font.table(
+            b"hmtx",
+            Be::new().u16(600).i16(0).u16(600).i16(100).u16(300).i16(0).u16(0).i16(0).u16(0).i16(0).u16(0).i16(0).0,
+        )
+    };
+    let at = |set: fn(&mut TextStyle)| show(&one("a\u{301}", set), &font_set(&[boxes()]));
+    assert_eq!(at(|_| {}), "0:1+600 2+0@-350,2");
+    assert_eq!(at(slanted), "0:1+600 2+0@-508,2");
+    assert_eq!(at(bold), "0:1+600 2+0@-350,34");
+    // 合成を断れば、変わらない
+    assert_eq!(at(|s| (s.posture, s.synth_style) = (Posture::Italic, false)), "0:1+600 2+0@-350,2");
+}
+
+/// 約物の半分に墨が収まるか：右の端を 1/1000 em ずつ動かした書体で、Chrome 159 が「、」を詰めた、いちばん右の端。
+#[test]
+fn synthesized_ink_decides_the_halves() {
+    let (on, off) = (|x, y| (x, y, true), |x, y| (x, y, false));
+    let square = |r| simple(&[&[on(100, 100), on(100, 500), on(r, 500), on(r, 100)]]);
+    let corner = |r| simple(&[&[on(100, 100), on(100, 500), on(r, 100)]]);
+    let low = |r| simple(&[&[on(100, -120), on(100, -20), on(r, -20), on(r, -120)]]);
+    let diamond = |r| simple(&[&[on(100, 300), on(r / 2 + 50, 500), on(r, 300), on(r / 2 + 50, 100)]]);
+    let hull = |r| simple(&[&[on(100, 100), on(100, 500), off(r, 300)]]);
+    let round = |r| {
+        let (a, b) = (on(r - 60, 500), on(r - 60, 100));
+        simple(&[&[on(100, 100), on(100, 500), a, off(r, 500), on(r, 300), off(r, 100), b]])
+    };
+    let halves = Spec {
+        gpos: layout(&[(b"halt", 0)], vec![Lookup::new(1, vec![Sub::Values(4, vec![(1, Value::advance(-500))])])]),
+        ..Spec::default()
+    };
+    let closes = |glyph: Vec<u8>, set: fn(&mut TextStyle)| {
+        let list = [glyph, boxed(Some([100, 0, 400, 700]))];
+        let hmtx = (0..6).fold(Be::new(), |b, _| b.u16(1000).i16(100));
+        let font = halves.tables(drawn("、」", &list, &[]).table(b"hmtx", hmtx.0));
+        match show(&one("、」", set), &font_set(&[font])).as_str() {
+            "0:1+500 2+1000" => true,
+            "0:1+1000 2+1000" => false,
+            other => panic!("{other}"),
+        }
+    };
+    let both: fn(&mut TextStyle) = |s| {
+        bold(s);
+        slanted(s);
+    };
+    type Shape<'x> = (&'x dyn Fn(i16) -> Vec<u8>, [i16; 4]);
+    let rows: [Shape<'_>; 6] = [
+        (&square, [500, 375, 484, 354]),
+        (&corner, [500, 475, 464, 446]),
+        (&low, [500, 505, 484, 484]),
+        (&diamond, [500, 425, 478, 405]),
+        // 操作点は傾けるが、太らせない
+        (&hull, [500, 425, 500, 425]),
+        (&round, [500, 375, 484, 375]),
+    ];
+    for (k, (glyph, rights)) in rows.iter().enumerate() {
+        for (set, &right) in [|_: &mut TextStyle| {}, slanted, bold, both].into_iter().zip(rights) {
+            assert_eq!((closes(glyph(right), set), closes(glyph(right + 1), set)), (true, false), "{k} {right}");
+        }
+    }
 }
 
 /// 合字の部分ごとの置き場と、基の字形がカーニングで受けたずれ。
@@ -439,6 +514,13 @@ fn size_adjust_measures_match_chrome() {
         assert_eq!(scale(font, *metric, 1.0), 1.0 / aspect, "{k}");
     }
     assert_eq!(scale(&all, ExHeight, 1e30), 65_536.0);
+    // 合成の太字は `x` の上の端に効き（400 ＋ 1/64 em）、`H`・`O` には効かない
+    let synth = |font: &FontBuilder, metric: AdjustMetric| {
+        let doc = one("a", |s| (s.adjust_metric, s.adjust, s.weight) = (metric, 1.0, 700.0));
+        with(&doc, &font_set(core::slice::from_ref(font)), |out| out.runs.as_slice()[0].scale)
+    };
+    assert_eq!(synth(&all, ExHeight), 1.0 / 0.415_625);
+    assert_eq!(synth(&font("aHO", &[400, 650, 661], 0, 0), CapHeight), 1.0 / 0.655);
 }
 
 /// どの書体の寸法で決まるか（Chrome 159）：`font-family` の 2 つ目からの書体は主な書体の寸法、代わりの書体は自分の寸法。縮めた大文字は見ない。

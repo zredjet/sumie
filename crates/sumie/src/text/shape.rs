@@ -25,7 +25,7 @@ use super::book::{StyleBook, StyleNumbers};
 use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ};
 use super::caps::CapsWay;
 use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange, TextStyle, single};
-use super::item::{CapsQuery, TextItem, TextItems};
+use super::item::{CapsQuery, TextItem, TextItems, synth_marks};
 use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
 use super::ot::gdef::{Combining, MARK};
@@ -47,7 +47,8 @@ use crate::font::set::FontSet;
 use crate::font::sfnt::Tag;
 use crate::font::var::Variations;
 use crate::font::{CoordsNo, FaceNo, GlyphId};
-use crate::geom::Rect;
+use crate::geom::sbox::{Pen, add_stroke_bounds};
+use crate::geom::{PathRef, Point, Rect};
 use crate::mem::MVec;
 use crate::unicode::{Break, Script, props};
 use place::GlyphBox;
@@ -144,6 +145,8 @@ struct RunWay<'a, 'x> {
     script: Script,
     scripts: ScriptTags,
     langs: LangTags,
+    /// 合成の印（[`SYNTH`]）
+    synth: u32,
     /// 書いた言語の札
     lang: &'x [u8],
     ways: ScriptWays,
@@ -319,7 +322,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
     ) -> Result<PunctShapes, Error> {
         let budget = self.budget;
         let Some(parts) = self.parts(item.face)? else { return Ok(PunctShapes::NONE) };
-        let key = [item.face.0, coords.0, row.lang, u32::from(row.script.number())];
+        let synth = item.marks & SYNTH;
+        let key = [item.face.0, coords.0, row.lang, u32::from(row.script.number()), synth];
         if let Some(known) = self.puncts.get(&key)? {
             return Ok(known);
         }
@@ -343,7 +347,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let id = buffer.glyphs().first().map_or(id, |g| g.id);
             let advance = advances.advance_at(budget, variations, &parts, coords, id)?;
             let drawn = match &outlines {
-                Some(o) => Some(boxes.trace_box(budget, variations, (parts.face, o), coords, id)?),
+                Some(o) => Some(boxes.trace_box(budget, variations, (parts.face, o), (coords, synth), id)?),
                 None => None,
             };
             let ink = drawn.filter(|b| !b.is_empty()).map_or((0.0, 0.0), |b| (b.x0, b.x1));
@@ -430,6 +434,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             script: item.script,
             scripts,
             langs: row.tags,
+            synth: item.marks & SYNTH,
             lang: input.lang(style),
             ways: script_ways(item.script, chosen),
             kern,
@@ -679,7 +684,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 k.map_or(0, |n| props(n.c).ccc())
             };
             place::set_marks(budget, glyphs, pos.as_mut_slice(), gap, class, |id| {
-                boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords), id)
+                boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords, way.synth), id)
             })?
         } else {
             roots
@@ -703,6 +708,15 @@ const SMALL_SCALE: f64 = 0.7;
 
 /// 墨の箱を測る細かさ。
 const INK_PARTS: i32 = 256;
+
+/// 輪郭に掛ける合成の印。
+const SYNTH: u32 = marks::EMBOLDEN | marks::SLANT;
+
+/// 斜体の合成の傾き（縦 1 に対する横のずれ。Chrome 159）。
+const SLANT: f64 = 0.25;
+
+/// 太字の合成を、箱を測るときに太らせる線：太さ 1/32 em（1 em の座標）で、角はとがらせる。描くときの太さは、文字の大きさで変わる（L）。
+const EMBOLDENING: Pen = Pen { half: 1.0 / 64.0, cap: 0, join: 0, miter_limit: 4.0 };
 
 /// 箱の端が整数かを見る余裕（書体の単位）。
 const SLACK: f64 = 1.0 / 1024.0;
@@ -976,26 +990,36 @@ impl<'b> Boxes<'b> {
 
     /// 字形を読んで、描くものの点の箱（1 em の座標。なければ空）を返す。
     ///
-    /// 曲線の操作点も数え、1 点だけの輪郭（取り付けの目印）は数えない。Chrome 159 が結合の記号を置くのに使う箱（2048 px で測った。
-    /// Apple Chancery・Baskerville の斜体は操作点の分だけ、曲線の箱と違う）。
+    /// 曲線の操作点も数え、1 点だけの輪郭（取り付けの目印）は数えない。`synth` の合成のあとの形で、点ごとに傾けてから、[`EMBOLDENING`] の線で太らせる
+    /// （操作点は太らせない）。Chrome 159 が結合の記号と約物を見る箱（2048 px で測った。Apple Chancery・Baskerville の斜体は操作点の分だけ、曲線の
+    /// 箱と違う。合成は、手作りの書体の箱の端を 1/1000 em ずつ動かして測り、文字の大きさに依らない）。
     fn trace_box(
         &mut self,
         budget: &Budget<'_>,
         variations: &mut Variations<'b>,
         (face, outlines): (Face<'_>, &Outlines<'_>),
-        coords: CoordsNo,
+        (coords, synth): (CoordsNo, u32),
         id: GlyphId,
     ) -> Result<Rect, Error> {
         self.verbs.clear();
         self.points.clear();
         let mut vary = variations.deltas(face, coords);
         let drawn = outlines.draw(budget, &mut self.scratch, id, &mut vary, &mut self.verbs, &mut self.points)?;
-        let mut found = drawn.bounds;
-        let mut rest = self.points.as_slice();
+        if drawn.bounds.is_empty() {
+            return Ok(Rect::EMPTY);
+        }
+        let slant = if synth & marks::SLANT != 0 { SLANT } else { 0.0 };
+        let mut found = Rect::EMPTY;
+        let mut rest = self.points.as_mut_slice();
         while let [x, y, tail @ ..] = rest {
             budget.spend(cost::GLYPH_POINT)?;
-            found = found.union(&Rect { x0: *x, y0: *y, x1: *x, y1: *y });
+            *x += *y * slant;
+            found.add(Point::new(*x, *y));
             rest = tail;
+        }
+        if synth & marks::EMBOLDEN != 0 {
+            let path = PathRef { verbs: self.verbs.as_slice(), coords: self.points.as_slice() };
+            add_stroke_bounds(&mut found, path, &EMBOLDENING, budget)?;
         }
         Ok(found)
     }
@@ -1006,18 +1030,18 @@ impl<'b> Boxes<'b> {
         budget: &Budget<'_>,
         (variations, advances): (&mut Variations<'b>, &mut Advances<'b>),
         parts: &FaceParts<'_>,
-        (no, coords): (FaceNo, CoordsNo),
+        (no, coords, synth): (FaceNo, CoordsNo, u32),
         id: GlyphId,
     ) -> Result<Option<GlyphBox>, Error> {
         if id == DELETED {
             return Ok(None);
         }
-        if let Some(known) = self.known.get(&[no.0, coords.0, id.0.into()])? {
+        if let Some(known) = self.known.get(&[no.0, coords.0, synth, id.0.into()])? {
             return Ok(Some(known));
         }
         let advance = advances.advance_at(budget, variations, parts, coords, id)?;
         let bounds = match Outlines::open(budget, parts.face)? {
-            Some(o) => self.trace_box(budget, variations, (parts.face, &o), coords, id)?,
+            Some(o) => self.trace_box(budget, variations, (parts.face, &o), (coords, synth), id)?,
             None => Rect::EMPTY,
         };
         let upem = f64::from(parts.face.record().upem);

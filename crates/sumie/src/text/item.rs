@@ -24,6 +24,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::FaceNo;
 use crate::font::fallback::{Font, FontSelector, Missing, counts};
+use crate::font::select::FaceStyle;
 use crate::font::set::FontSet;
 use crate::mem::{MVec, Plain};
 use crate::unicode::case::CaseLang;
@@ -587,20 +588,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
                 opens = false;
             }
         }
-        if let Some(face) = self.selector.style(pick.face, &font) {
-            // 続けて組むかと同じく、f32 に丸めて比べる
-            if style.synth_weight && f64::from(single(style.weight)) > BOLD_ABOVE && !face.bold && !face.reached {
-                found |= marks::EMBOLDEN;
-            }
-            let leans = match style.posture {
-                Posture::Normal => false,
-                Posture::Italic => true,
-                Posture::Oblique => single(style.angle) != 0.0,
-            };
-            if style.synth_style && leans && !face.sloped && !face.slants {
-                found |= marks::SLANT;
-            }
-        }
+        found |= synth_marks(self.selector.style(pick.face, &font), style);
         self.out.items.push(TextItem {
             chars: range,
             clusters: TextRange { from: at, to: end },
@@ -642,6 +630,20 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         }
         Ok(true)
     }
+}
+
+/// 書体 `face` に、値の組 `style` の太字と斜体を合成するか（[`marks::EMBOLDEN`]・[`marks::SLANT`]）。
+pub(super) fn synth_marks(face: Option<FaceStyle>, style: &TextStyle) -> u32 {
+    let Some(face) = face else { return 0 };
+    // 続けて組むかと同じく、f32 に丸めて比べる
+    let bold = style.synth_weight && f64::from(single(style.weight)) > BOLD_ABOVE && !face.bold && !face.reached;
+    let leans = match style.posture {
+        Posture::Normal => false,
+        Posture::Italic => true,
+        Posture::Oblique => single(style.angle) != 0.0,
+    };
+    let slant = style.synth_style && leans && !face.sloped && !face.slants;
+    (if bold { marks::EMBOLDEN } else { 0 }) | if slant { marks::SLANT } else { 0 }
 }
 
 /// 太字を合成しはじめる太さ（これを超える太さを求めたとき。Chrome と同じ）。
