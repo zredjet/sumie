@@ -1,15 +1,16 @@
-//! Unicode の表と、それで決まる区切り・分解と合成・大文字への写し（architecture.md §7.2）。
+//! Unicode の表と、それで決まる区切り・分解と合成・大文字と小文字への写し（architecture.md §7.2）。
 //!
 //! 表（[`tables`]）は、Unicode 18.0.0 の文字のデータベースから `sumie-tools` の `gen-unicode` が作る（手で変えない。出どころと
 //! ライセンスは `README.md`）。std の Unicode の関数は版がツールチェーンで変わるので使わない（determinism.md §4.3）。
 //!
-//! - 字 1 つの属性：[`props`]（種類・結合のクラス・文字の種類・見えない字・右から左の字）
+//! - 字 1 つの属性：[`props`]（種類・結合のクラス・文字の種類・見えない字・双方向の種類・接続の種類・縦書きの向き）と、鏡の字
+//!   （[`mirror`]）
 //! - 字のまとまりの区切り：[`cluster::clusters`]（UAX #29 の拡張書記素クラスタ）
 //! - 正準の分解と合成・結合の記号の並べ替え：[`norm`]（UAX #15。互換の分解はしない）
 //! - 大文字への写し：[`case::upper`]（1 → 多と、トルコ語・アゼルバイジャン語の i）・小文字 [`case::lower`]・語頭の大文字 [`case::title`]
 //!
 //! 長さに比例する仕事をする口（区切り・並べ替え・文字列の分解と合成）は自分で手間を払う。字 1 つを引く口は払わないので、呼び手が
-//! `cost` の「U」の係数で払う。
+//! `cost` の係数（「U」・「S」の `UNICODE_CASE`・「B」の `UNICODE_MIRROR`）で払う。
 
 pub(crate) mod case;
 pub(crate) mod cluster;
@@ -233,19 +234,146 @@ impl Plain for Conjunct {}
 
 static CONJUNCTS: [Conjunct; 4] = [Conjunct::None, Conjunct::Consonant, Conjunct::Extend, Conjunct::Linker];
 
+/// 双方向の種類（Bidi_Class）。並びは表の中の番号（`gen-unicode` の `BIDI_CLASSES` と同じ）。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Bidi {
+    /// 左から右の強い字
+    L,
+    /// 右から左の強い字（ヘブライ文字など）
+    R,
+    /// 右から左の強い字（アラビア文字など。後ろの EN を AN にする）
+    Al,
+    /// ヨーロッパの数字
+    En,
+    /// 数字の間の `+` `-`
+    Es,
+    /// 数字の前後の `$` `%` など
+    Et,
+    /// アラビアの数字
+    An,
+    /// 数字の間の `,` `.` `:` など
+    Cs,
+    /// 前の字に従う結合の記号
+    Nsm,
+    /// 何もしない制御の字（ZWJ など）
+    Bn,
+    /// 段落の区切り
+    B,
+    /// 欄の区切り（タブ）
+    S,
+    /// 空白
+    Ws,
+    /// そのほかの中立の字
+    On,
+    // 向きを変える制御の字：埋め込み・上書き・その終わり・囲み・その終わり
+    Lre,
+    Lro,
+    Rle,
+    Rlo,
+    Pdf,
+    Lri,
+    Rli,
+    Fsi,
+    Pdi,
+}
+
+impl Plain for Bidi {}
+
+static BIDIS: [Bidi; 23] = [
+    Bidi::L,
+    Bidi::R,
+    Bidi::Al,
+    Bidi::En,
+    Bidi::Es,
+    Bidi::Et,
+    Bidi::An,
+    Bidi::Cs,
+    Bidi::Nsm,
+    Bidi::Bn,
+    Bidi::B,
+    Bidi::S,
+    Bidi::Ws,
+    Bidi::On,
+    Bidi::Lre,
+    Bidi::Lro,
+    Bidi::Rle,
+    Bidi::Rlo,
+    Bidi::Pdf,
+    Bidi::Lri,
+    Bidi::Rli,
+    Bidi::Fsi,
+    Bidi::Pdi,
+];
+
+/// 接続の種類（Joining_Type と、シリア文字の形を選ぶのに要る 2 つの Joining_Group）。並びは表の中の番号。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Joining {
+    /// つながらない（U）
+    None,
+    /// 前の字とはつながらず、後ろの字とだけつながる（L）
+    Left,
+    /// 前の字とだけつながる（R）
+    Right,
+    /// 両側とつながる（D）
+    Dual,
+    /// 両側をつなぐだけで形は変わらない（C。ZWJ・タトウィール）
+    Causing,
+    /// 飛ばして見る（T。結合の記号など）
+    Transparent,
+    /// シリア文字のアラフ（Joining_Type は R。前の字で終わりの形が 3 つに分かれる）
+    Alaph,
+    /// シリア文字のダラト・リシュ（Joining_Type は R。後ろのアラフの形を変える）
+    DalathRish,
+}
+
+impl Plain for Joining {}
+
+static JOININGS: [Joining; 8] = [
+    Joining::None,
+    Joining::Left,
+    Joining::Right,
+    Joining::Dual,
+    Joining::Causing,
+    Joining::Transparent,
+    Joining::Alaph,
+    Joining::DalathRish,
+];
+
+/// 縦書きの向き（Vertical_Orientation）。並びは表の中の番号。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Vertical {
+    /// 時計回りに 90 度回す（R。英字など）
+    Rotated,
+    /// 立てたまま（U。漢字など）
+    Upright,
+    /// 縦の字形に替え、なければ回す（Tr。長音・かっこなど）
+    ReplacedOrRotated,
+    /// 縦の字形に替え、なければ立てたまま（Tu。句読点・小書きの仮名など）
+    ReplacedOrUpright,
+}
+
+impl Plain for Vertical {}
+
+static VERTICALS: [Vertical; 4] =
+    [Vertical::Rotated, Vertical::Upright, Vertical::ReplacedOrRotated, Vertical::ReplacedOrUpright];
+
 // 属性の旗（`gen-unicode` の `FLAG_*` と同じ）
 const IGNORABLE: u8 = 1;
-const RTL: u8 = 2;
+const MIRROR: u8 = 2;
 const PICTOGRAPHIC: u8 = 4;
 const DECOMPOSES: u8 = 8;
 const UPPER: u8 = 16;
 const UPPER_MANY: u8 = 32;
 
-/// 字 1 つの属性（表の 1 行：種類・結合のクラス・文字の種類・Script_Extensions の番号・区切り・子音のつながり・旗）。
+/// 字 1 つの属性（表の 1 行：種類・結合のクラス・文字の種類・Script_Extensions の番号・区切り・子音のつながり・旗・双方向の種類・
+/// 接続の種類（下の 4 ビット）と縦書きの向き）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Props {
-    row: [u8; 7],
+    row: [u8; 9],
 }
 
 impl Plain for Props {}
@@ -260,7 +388,7 @@ pub(crate) fn props(c: char) -> Props {
     let block = tables::TOP.get(c >> 9).copied().map_or(0, usize::from);
     let block = tables::MIDDLE.get((block << 5) | ((c >> 4) & 31)).copied().map_or(0, usize::from);
     let row = tables::LEAF.get((block << 4) | (c & 15)).copied().map_or(0, usize::from);
-    Props { row: tables::ROWS.get(row).copied().unwrap_or([0; 7]) }
+    Props { row: tables::ROWS.get(row).copied().unwrap_or([0; 9]) }
 }
 
 impl Props {
@@ -310,11 +438,36 @@ impl Props {
         self.flag(IGNORABLE)
     }
 
+    /// 双方向の種類（Bidi_Class）。
+    pub(crate) fn bidi(self) -> Bidi {
+        BIDIS.get(usize::from(self.row[7])).copied().unwrap_or(Bidi::L)
+    }
+
+    /// 接続の種類（Joining_Type と、シリア文字の 2 つの組）。
+    pub(crate) fn joining(self) -> Joining {
+        JOININGS.get(usize::from(self.row[8] & 15)).copied().unwrap_or(Joining::None)
+    }
+
+    /// 縦書きの向き（Vertical_Orientation）。
+    pub(crate) fn vertical(self) -> Vertical {
+        VERTICALS.get(usize::from(self.row[8] >> 4)).copied().unwrap_or(Vertical::Rotated)
+    }
+
+    /// 対の括弧（Bidi_Paired_Bracket_Type）なら、開く括弧か。BidiBrackets.txt を持たず、その頭の決め（UAX #44）で導く：種類が Ps か
+    /// Pe、双方向の種類が ON で、鏡の字を持つ字。相手の括弧は鏡の字（[`mirror`]）。
+    pub(crate) fn bracket(self) -> Option<bool> {
+        match self.category() {
+            Category::Ps if self.flag(MIRROR) && self.bidi() == Bidi::On => Some(true),
+            Category::Pe if self.flag(MIRROR) && self.bidi() == Bidi::On => Some(false),
+            _ => None,
+        }
+    }
+
     /// 双方向の並べ替えが要る字か：Bidi_Class が R・AL・AN・RLE・RLO・RLI。左から右の段落は、このどれもなければ、どの字の段も
     /// 偶数のままで、書いた順に並ぶ（UAX #9。FSI は中に R・AL があるときだけ右から左になる）。AN だけでも、間の空白や記号が右から左に
-    /// なって順が入れ替わりうるので入れる。M6 までは、この字のある文字を断る印に使う。
+    /// なって順が入れ替わりうるので入れる。M6 の Y がつなぐまでは、この字のある文字を断る印に使う。
     pub(crate) fn rtl(self) -> bool {
-        self.flag(RTL)
+        matches!(self.bidi(), Bidi::R | Bidi::Al | Bidi::An | Bidi::Rle | Bidi::Rlo | Bidi::Rli)
     }
 
     /// 絵文字になりうる字（Extended_Pictographic）か。
@@ -328,9 +481,19 @@ impl Props {
     }
 }
 
+/// 右から左に置くときの鏡の字（Bidi_Mirroring_Glyph。「(」なら「)」。UAX #9 の L4）。手間は
+/// [`crate::cost::UNICODE_MIRROR`] を呼び手が払う。
+pub(crate) fn mirror(c: char) -> Option<char> {
+    if !props(c).flag(MIRROR) {
+        return None;
+    }
+    find_packed(&tables::MIRROR, u64::from(u32::from(c)), 21).and_then(|r| unpack(r, 0))
+}
+
 /// 字 1 つの属性の全部を、決まった順のバイトで渡す（表と元のデータを照らす口。`gen-unicode --check` と試験が使う）：種類の名前・
 /// 結合のクラス・文字の種類の名前・Script_Extensions の名前の並び・区切り・子音のつながり・旗（見えない・右から左・絵文字）・
-/// 1 段の分解・大文字（言語なし・トルコ語）・小文字・語頭の大文字（言語なし）。並びの前には数、符号位置は大きい桁が先の 4 バイト。
+/// 双方向の種類・接続の種類・縦書きの向き・対の括弧か・1 段の分解・大文字（言語なし・トルコ語）・小文字・語頭の大文字（言語なし）・鏡の字。
+/// 並びの前には数、符号位置は大きい桁が先の 4 バイト。
 pub(crate) fn describe(c: char, out: &mut dyn FnMut(&[u8])) {
     let p = props(c);
     out(CATEGORIES.get(p.category() as usize).map_or(b"??", |x| &x.1));
@@ -342,6 +505,7 @@ pub(crate) fn describe(c: char, out: &mut dyn FnMut(&[u8])) {
     }
     out(&[p.grapheme_break() as u8, p.conjunct() as u8]);
     out(&[u8::from(p.ignorable()), u8::from(p.rtl()), u8::from(p.pictographic())]);
+    out(&[p.bidi() as u8, p.joining() as u8, p.vertical() as u8, u8::from(p.bracket().is_some())]);
     let mut chars = |s: &[char]| {
         out(&[u8::try_from(s.len()).unwrap_or(u8::MAX)]);
         for &c in s {
@@ -357,6 +521,7 @@ pub(crate) fn describe(c: char, out: &mut dyn FnMut(&[u8])) {
     chars(case::upper(c, case::CaseLang::Turkic).as_slice());
     chars(case::lower(c, case::CaseLang::Root).as_slice());
     chars(case::title(c, case::CaseLang::Root).as_slice());
+    chars(mirror(c).as_slice());
 }
 
 /// 符号位置を 21 ビットずつ詰めた行（小さい順）の並びから、下の `shift` ビットを除いた上の部分（鍵）が `key` に

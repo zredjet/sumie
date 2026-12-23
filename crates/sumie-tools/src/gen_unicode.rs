@@ -8,7 +8,7 @@
 //! - `gen-unicode --check`：コミットした表が作り直したものと同じか。さらに、組み込んだライブラリの答えを、全部の字の属性・公式の
 //!   試験（GraphemeBreakTest・NormalizationTest の全件）と照らす
 //!
-//! 表は使うものだけを出す（双方向・接続・縦書きの向きは M6）。元のデータは手元にしかないので、CI では、書いたファイルのダイジェストと
+//! 表は使うものだけを出す。元のデータは手元にしかないので、CI では、書いたファイルのダイジェストと
 //! 全部の字の属性のダイジェスト（`DIGESTS.txt`）を、ライブラリの試験が照らす。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,8 +25,13 @@ const VERSION: &str = "18.0.0";
 /// 書き出す所（workspace の根から）。
 const OUT: &str = "crates/sumie/src/unicode";
 
-/// 読むファイルと SHA-256（2026-12-22 に `https://www.unicode.org/Public/18.0.0/ucd/` から取って測った値）。
-const SOURCES: [(&str, &str); 14] = [
+/// 読むファイルと SHA-256（2026-12-22 と、双方向・接続・縦書きの 6 つは 2026-12-23 に `https://www.unicode.org/Public/18.0.0/ucd/` から
+/// 取って測った値）。
+const SOURCES: [(&str, &str); 20] = [
+    ("ArabicShaping.txt", "8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83"),
+    ("BidiCharacterTest.txt", "045b24d2c8ab066951bd32fe8c6b4de34647f72b5b1c7df0265f24ab53573e01"),
+    ("BidiMirroring.txt", "cd54810ebf52f0e61a730c8b9cb25975de6c85f6d788a559b416afd548923fd6"),
+    ("BidiTest.txt", "9af2f882a4ab50912e388f069a673b94eacd82fa6d07d20a3ff7f3c759e905aa"),
     ("CompositionExclusions.txt", "c759b100e9ae8960ae6b50fc5765950a7581fd9f30d4ef95f68f25a6d97e818e"),
     ("DerivedCoreProperties.txt", "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9"),
     ("DerivedNormalizationProps.txt", "98ac7f67d985fe781e317f6182e885e94cabb0c314769e6dd73e48b226931ccd"),
@@ -37,10 +42,12 @@ const SOURCES: [(&str, &str); 14] = [
     ("Scripts.txt", "0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a"),
     ("SpecialCasing.txt", "8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2"),
     ("UnicodeData.txt", "0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950"),
+    ("VerticalOrientation.txt", "0803e09669d7aa7137de678e55b848bd418c6632694fa1b05f0b40941103c748"),
     ("auxiliary/GraphemeBreakProperty.txt", "0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a"),
     ("auxiliary/GraphemeBreakTest.txt", "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"),
     ("emoji/emoji-data.txt", "80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1"),
     ("extracted/DerivedBidiClass.txt", "d9e23222522551348ea1ccfbb4f62efbf98982afb95840f8959c08ed992c5607"),
+    ("extracted/DerivedJoiningType.txt", "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed"),
 ];
 
 /// 符号位置の数。
@@ -70,17 +77,27 @@ const BREAKS: [&str; 14] = [
 ];
 /// 子音のつながりの属性の名前（`unicode::Conjunct` と同じ順）。
 const CONJUNCTS: [&str; 4] = ["None", "Consonant", "Extend", "Linker"];
-/// 双方向の種類（Bidi_Class）の名前の全部（UAX #44。知らない値は誤りにする）。
+/// 双方向の種類（Bidi_Class）の名前の全部（`unicode::Bidi` と同じ順。UAX #9 の表 4 の並び。知らない値は誤りにする）。
 const BIDI_CLASSES: [&str; 23] = [
-    "AL", "AN", "B", "BN", "CS", "EN", "ES", "ET", "FSI", "L", "LRE", "LRI", "LRO", "NSM", "ON", "PDF", "PDI", "R",
-    "RLE", "RLI", "RLO", "S", "WS",
+    "L", "R", "AL", "EN", "ES", "ET", "AN", "CS", "NSM", "BN", "B", "S", "WS", "ON", "LRE", "LRO", "RLE", "RLO", "PDF",
+    "LRI", "RLI", "FSI", "PDI",
 ];
+/// 双方向の種類ごとの、公式の試験（BidiTest.txt は種類の名前だけを書く）に使う字。
+const BIDI_SAMPLES: [char; 23] = [
+    'a', '\u{5d0}', '\u{627}', '0', '+', '#', '\u{661}', ',', '\u{300}', '\u{ad}', '\u{2029}', '\t', ' ', '!',
+    '\u{202a}', '\u{202d}', '\u{202b}', '\u{202e}', '\u{202c}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+];
+/// 接続の種類（`unicode::Joining` と同じ順）：Joining_Type の 6 つと、シリア文字の形を選ぶのに要る Joining_Group の 2 つ（どちらも
+/// Joining_Type は R）。
+const JOININGS: [&str; 8] = ["U", "L", "R", "D", "C", "T", "ALAPH", "DALATH RISH"];
+/// 縦書きの向きの名前（`unicode::Vertical` と同じ順）。
+const VERTICALS: [&str; 4] = ["R", "U", "Tr", "Tu"];
 /// 双方向の並べ替えが要る字の種類（`unicode::Props::rtl` の説明）。
 const RTL_CLASSES: [&str; 6] = ["R", "AL", "AN", "RLE", "RLO", "RLI"];
 
 // 属性の旗（`unicode` の定数と同じ）
 const FLAG_IGNORABLE: u8 = 1;
-const FLAG_RTL: u8 = 2;
+const FLAG_MIRROR: u8 = 2;
 const FLAG_PICTOGRAPHIC: u8 = 4;
 const FLAG_DECOMPOSES: u8 = 8;
 const FLAG_UPPER: u8 = 16;
@@ -127,7 +144,13 @@ impl Sources {
             if got != sha {
                 return Err(format!("{} の SHA-256 が違う（{got}、期待 {sha}）", path.display()));
             }
-            texts.insert(name, std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            // 途中で切れたファイルの SHA-256 を書いてしまわないように、終わりの印も見る（この 2 つには印がない）
+            let ended = ["# EOF", "#EOF"].iter().any(|x| text.trim_end().ends_with(x));
+            if !ended && !["UnicodeData.txt", "ReadMe.txt"].contains(&name) {
+                return Err(format!("{} が「# EOF」で終わっていない", path.display()));
+            }
+            texts.insert(name, text);
         }
         let src = Sources { texts };
         if !src.text("ReadMe.txt").contains(&format!("version {VERSION} of the")) {
@@ -221,7 +244,11 @@ struct Ucd {
     conjunct: Vec<u8>,
     ignorable: Vec<bool>,
     pictographic: Vec<bool>,
-    rtl: Vec<bool>,
+    bidi: Vec<u8>,
+    joining: Vec<u8>,
+    vertical: Vec<u8>,
+    /// 鏡の字（Bidi_Mirroring_Glyph）
+    mirror: BTreeMap<u32, u32>,
     /// 大文字（言語なし。自分と同じものは載せない）
     upper: BTreeMap<u32, Vec<u32>>,
     /// トルコ語・アゼルバイジャン語で違うもの
@@ -253,7 +280,7 @@ fn fill<T: Clone>(line: Line, at: &mut [T], seen: &mut [bool], (lo, hi): (usize,
 
 impl Ucd {
     fn parse(src: &Sources) -> Result<Ucd, String> {
-        let (category, ccc, bidi, decomposition, mut cases) = unicode_data(src)?;
+        let UnicodeData { category, ccc, bidi, mirrored, decomposition, mut cases } = unicode_data(src)?;
         let (scripts, script, script_sets, script_set) = script_data(src)?;
         let one_default = |name: &'static str, want: &[&str]| {
             let all: Vec<_> = src.missing(name)?.into_iter().filter(|m| m.2.len() == want.len()).collect();
@@ -306,7 +333,25 @@ impl Ucd {
                 return Err(format!("{name}の属性の行がない"));
             }
         }
-        let rtl = bidi_data(src, &bidi)?;
+        let bidi = bidi_data(src, &bidi)?;
+        let joining = joining_data(src, &category)?;
+        let mirror = mirror_data(src, &mirrored)?;
+        let is = |c: usize, names: &[&str]| names.contains(&CATEGORIES[category[c] as usize]);
+        // 開く・閉じる種類の鏡になる中立の字は、どれも鏡の字を持つ（対で落ちた行を見つける）
+        for (c, _) in mirrored.iter().enumerate().filter(|x| *x.1) {
+            if is(c, &["Ps", "Pe"]) && BIDI_CLASSES[bidi[c] as usize] == "ON" && !mirror.contains_key(&(c as u32)) {
+                return Err(format!("U+{c:04X} が BidiMirroring.txt にない"));
+            }
+        }
+        one_default("VerticalOrientation.txt", &["R"])?;
+        let (mut vertical, mut seen) = (vec![0u8; CODES], vec![false; CODES]);
+        for (line, f) in src.rows("VerticalOrientation.txt") {
+            let [range, name] = f[..] else { return line.bad("欄の数") };
+            fill(line, &mut vertical, &mut seen, line.range(range)?, line.index(&VERTICALS, name)?)?;
+        }
+        if let Some(c) = (0..CODES).find(|&c| !seen[c] && !is(c, &["Cn"])) {
+            return Err(format!("U+{c:04X} が VerticalOrientation.txt にない"));
+        }
         let excluded = exclusions(src, &decomposition, &ccc)?;
         let upper_turkic = special_casing(src, &mut cases)?;
         let Cases { upper, lower, title } = cases;
@@ -323,7 +368,10 @@ impl Ucd {
             conjunct,
             ignorable,
             pictographic,
-            rtl,
+            bidi,
+            joining,
+            vertical,
+            mirror,
             upper,
             upper_turkic,
             lower,
@@ -374,11 +422,41 @@ impl Ucd {
         if self.upper_turkic.values().any(|u| u.len() != 1) {
             return Err("トルコ語の大文字が 1 字でない".into());
         }
+        // 対の括弧は BidiBrackets.txt を読まずに、その頭に書いてある決め（UAX #44）で導く：開く・閉じる種類（Ps・Pe）の中立の字（ON）
+        // で、鏡の字を持つもの。鏡の字は反対の種類で、互いに相手を指す
+        let brackets: Vec<(u32, u32)> =
+            self.mirror.iter().map(|(&c, &m)| (c, m)).filter(|x| self.bracket(x.0)).collect();
+        for &(c, m) in &brackets {
+            if !self.bracket(m)
+                || self.category[c as usize] == self.category[m as usize]
+                || self.mirror.get(&m) != Some(&c)
+            {
+                return Err(format!("U+{c:04X} の対の括弧が、反対の種類の括弧でない"));
+            }
+        }
+        // 正準に同じ括弧は 1 組だけ（UAX #9 の BD16。増えないと約束されている）
+        let same: Vec<_> = brackets.iter().filter_map(|x| Some((x.0, self.decomposition.get(&x.0)?.clone()))).collect();
+        if same != [(0x2329, vec![0x3008]), (0x232a, vec![0x3009])] {
+            return Err(format!("正準に分解する括弧が U+2329・U+232A だけでない：{same:x?}"));
+        }
         // GB11 と GB9 は絵文字と Extend が重ならないとして状態を持つ
         if (0..CODES).any(|c| self.pictographic[c] && self.grapheme[c] != 0) {
             return Err("絵文字の区切りの属性が Other でない".into());
         }
         Ok(())
+    }
+
+    /// 対の括弧の字か（Bidi_Paired_Bracket_Type が None でない）。
+    fn bracket(&self, c: u32) -> bool {
+        let k = c as usize;
+        matches!(CATEGORIES[self.category[k] as usize], "Ps" | "Pe")
+            && BIDI_CLASSES[self.bidi[k] as usize] == "ON"
+            && self.mirror.contains_key(&c)
+    }
+
+    /// 双方向の並べ替えが要る字か（`unicode::Props::rtl`）。
+    fn rtl(&self, c: usize) -> bool {
+        RTL_CLASSES.contains(&BIDI_CLASSES[self.bidi[c] as usize])
     }
 
     /// 正準の分解の全部（並べ替えない）。
@@ -407,7 +485,8 @@ impl Ucd {
             out.extend(self.scripts[s as usize].bytes());
         }
         out.extend([self.grapheme[k], self.conjunct[k]]);
-        out.extend([self.ignorable[k], self.rtl[k], self.pictographic[k]].map(u8::from));
+        out.extend([self.ignorable[k], self.rtl(k), self.pictographic[k]].map(u8::from));
+        out.extend([self.bidi[k], self.joining[k], self.vertical[k], u8::from(self.bracket(c))]);
         let mut chars = |v: &[u32]| {
             out.push(v.len() as u8);
             v.iter().for_each(|x| out.extend(x.to_be_bytes()));
@@ -427,6 +506,7 @@ impl Ucd {
         let own = vec![c];
         chars(self.lower.get(&c).unwrap_or(&own));
         chars(self.title.get(&c).unwrap_or(&own));
+        chars(self.mirror.get(&c).map_or(&[], std::slice::from_ref));
         out
     }
 
@@ -446,14 +526,22 @@ impl Ucd {
     }
 }
 
-type UnicodeData = (Vec<u8>, Vec<u8>, Vec<Option<String>>, BTreeMap<u32, Vec<u32>>, Cases);
+/// UnicodeData.txt：種類・結合のクラス・双方向の種類（照らすだけ）・右から左で鏡になるか（照らすだけ）・正準の分解・1 → 1 の大文字と小文字と
+/// 語頭の大文字。
+struct UnicodeData {
+    category: Vec<u8>,
+    ccc: Vec<u8>,
+    bidi: Vec<Option<String>>,
+    mirrored: Vec<bool>,
+    decomposition: BTreeMap<u32, Vec<u32>>,
+    cases: Cases,
+}
 
-/// UnicodeData.txt：種類・結合のクラス・双方向の種類（照らすだけ）・正準の分解・1 → 1 の大文字と小文字と語頭の大文字。
 fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
     let name = "UnicodeData.txt";
     let (mut category, mut ccc, mut bidi) = (vec![0u8; CODES], vec![0u8; CODES], vec![None; CODES]);
     let (mut decomposition, mut cases) = (BTreeMap::new(), Cases::default());
-    let mut seen = vec![false; CODES];
+    let (mut mirrored, mut seen) = (vec![false; CODES], vec![false; CODES]);
     // `<…, First>` の行の、続きを待っている始まり
     let mut first: Option<(usize, String)> = None;
     for (n, l) in src.text(name).lines().enumerate() {
@@ -481,6 +569,11 @@ fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
         fill(line, &mut category, &mut seen, (from, code as usize), gc)?;
         ccc[from..=code as usize].fill(class);
         bidi[from..=code as usize].fill(Some(f[4].to_string()));
+        match f[9] {
+            "Y" => mirrored[from..=code as usize].fill(true),
+            "N" => {}
+            _ => return line.bad("鏡になるかの欄"),
+        }
         let mapped = !f[5].is_empty() || f[12..].iter().any(|x| !x.is_empty());
         if mapped && from != code as usize {
             return line.bad("範囲の行に写しがある");
@@ -503,7 +596,7 @@ fn unicode_data(src: &Sources) -> Result<UnicodeData, String> {
     if first.is_some() {
         return Err(format!("{name}：First の行のまま終わった"));
     }
-    Ok((category, ccc, bidi, decomposition, cases))
+    Ok(UnicodeData { category, ccc, bidi, mirrored, decomposition, cases })
 }
 
 type ScriptData = (Vec<String>, Vec<u8>, Vec<Vec<u8>>, Vec<u8>);
@@ -571,8 +664,8 @@ fn script_data(src: &Sources) -> Result<ScriptData, String> {
     Ok((scripts, script, sets, set))
 }
 
-/// 双方向の並べ替えが要る字（DerivedBidiClass.txt。載っていない符号位置は @missing の行の値）。UnicodeData.txt の値とも照らす。
-fn bidi_data(src: &Sources, listed: &[Option<String>]) -> Result<Vec<bool>, String> {
+/// 双方向の種類（DerivedBidiClass.txt。載っていない符号位置は @missing の行の値）。UnicodeData.txt の値とも照らす。
+fn bidi_data(src: &Sources, listed: &[Option<String>]) -> Result<Vec<u8>, String> {
     let name = "extracted/DerivedBidiClass.txt";
     let mut class = vec![""; CODES];
     for (lo, hi, v) in src.missing(name)? {
@@ -596,7 +689,60 @@ fn bidi_data(src: &Sources, listed: &[Option<String>]) -> Result<Vec<bool>, Stri
             return Err(format!("{name}：U+{c:04X} の値が UnicodeData.txt と違うか、ない"));
         }
     }
-    Ok(class.into_iter().map(|c| RTL_CLASSES.contains(&c)).collect())
+    class.into_iter().map(|c| Line(name, 0).index(&BIDI_CLASSES, c)).collect()
+}
+
+/// 接続の種類（DerivedJoiningType.txt。載っていなければ U）と、シリア文字の 2 つの組（ArabicShaping.txt）。ArabicShaping.txt の値と、
+/// その頭の決め（載っていない字は、種類が Mn・Me・Cf なら T、ほかは U）とも照らす。
+fn joining_data(src: &Sources, category: &[u8]) -> Result<Vec<u8>, String> {
+    let name = "extracted/DerivedJoiningType.txt";
+    if src.missing(name)? != [(0, 0x10_ffff, vec!["Non_Joining"])] {
+        return Err(format!("{name}：載っていない符号位置の値が Non_Joining の 1 行でない"));
+    }
+    let (mut joining, mut seen) = (vec![0u8; CODES], vec![false; CODES]);
+    for (line, f) in src.rows(name) {
+        let [range, v] = f[..] else { return line.bad("欄の数") };
+        fill(line, &mut joining, &mut seen, line.range(range)?, line.index(&JOININGS[..6], v)?)?;
+    }
+    let mut want: Vec<u8> =
+        category.iter().map(|&g| if matches!(CATEGORIES[g as usize], "Mn" | "Me" | "Cf") { 5 } else { 0 }).collect();
+    let (mut groups, mut listed) = (Vec::new(), vec![false; CODES]);
+    for (line, f) in src.rows("ArabicShaping.txt") {
+        let [code, _, kind, group] = f[..] else { return line.bad("欄の数") };
+        let (c, kind) = (line.code(code)? as usize, line.index(&JOININGS[..6], kind)?);
+        fill(line, &mut want, &mut listed, (c, c), kind)?;
+        if let Some(g) = JOININGS[6..].iter().position(|&g| g == group) {
+            if JOININGS[kind as usize] != "R" {
+                return line.bad("シリア文字の組の接続の種類が R でない");
+            }
+            groups.push((c, g as u8 + 6));
+        }
+    }
+    if let Some(c) = (0..CODES).find(|&c| joining[c] != want[c]) {
+        return Err(format!("U+{c:04X} の接続の種類が、DerivedJoiningType.txt と ArabicShaping.txt で違う"));
+    }
+    if (6..8).any(|g| !groups.iter().any(|x| x.1 == g)) {
+        return Err("ArabicShaping.txt にシリア文字の組がない".into());
+    }
+    groups.into_iter().for_each(|(c, g)| joining[c] = g);
+    Ok(joining)
+}
+
+/// 鏡の字（BidiMirroring.txt）。UnicodeData.txt の「右から左で鏡になる」字だけが持つ。
+fn mirror_data(src: &Sources, mirrored: &[bool]) -> Result<BTreeMap<u32, u32>, String> {
+    let mut out = BTreeMap::new();
+    for (line, f) in src.rows("BidiMirroring.txt") {
+        let [c, m] = f[..] else { return line.bad("欄の数") };
+        let (c, m) = (line.code(c)?, line.code(m)?);
+        if !mirrored[c as usize] || c == m || out.insert(c, m).is_some() {
+            return line.bad("鏡にならない字か、自分か、2 度出る字");
+        }
+    }
+    // どの行も互いに相手を指す（片側だけなら、行が落ちているか、相手が違う）
+    if let Some((c, m)) = out.iter().find(|&(c, m)| out.get(m) != Some(c)) {
+        return Err(format!("BidiMirroring.txt：U+{c:04X} の相手 U+{m:04X} が、U+{c:04X} を指さない"));
+    }
+    if out.is_empty() { Err("BidiMirroring.txt に行がない".into()) } else { Ok(out) }
 }
 
 /// 合成の除外（DerivedNormalizationProps.txt の Full_Composition_Exclusion）。UAX #15 §5.1 の 4 つの種類（CompositionExclusions.txt に
@@ -701,6 +847,7 @@ fn render(src: &Sources, ucd: &Ucd) -> Result<Vec<(&'static str, String)>, Strin
         ("tables.rs", render_tables(ucd)?),
         ("testdata/graphemes.txt", grapheme_excerpt(src)?),
         ("testdata/normalization.txt", normalization_excerpt(src)?),
+        ("testdata/bidi.txt", bidi_excerpt(src)?),
     ];
     let mut d = format!(
         "# gen-unicode が書く（手で変えない）。Unicode {VERSION}\n# source：元のデータと SHA-256。output：書いたファイルと BLAKE3。\
@@ -738,21 +885,30 @@ fn pack(v: &[u32]) -> u64 {
 }
 
 fn render_tables(ucd: &Ucd) -> Result<String, String> {
-    let mut rows: Vec<[u8; 7]> = Vec::new();
-    let mut ids: BTreeMap<[u8; 7], u16> = BTreeMap::new();
+    let mut rows: Vec<[u8; 9]> = Vec::new();
+    let mut ids: BTreeMap<[u8; 9], u16> = BTreeMap::new();
     let mut leaf = Vec::with_capacity(CODES);
     for k in 0..CODES {
         let c = k as u32;
         let flag = |on: bool, bit: u8| if on { bit } else { 0 };
         let upper = ucd.upper.get(&c).map_or(0, Vec::len);
         let flags = flag(ucd.ignorable[k], FLAG_IGNORABLE)
-            | flag(ucd.rtl[k], FLAG_RTL)
+            | flag(ucd.mirror.contains_key(&c), FLAG_MIRROR)
             | flag(ucd.pictographic[k], FLAG_PICTOGRAPHIC)
             | flag(ucd.decomposition.contains_key(&c), FLAG_DECOMPOSES)
             | flag(upper == 1, FLAG_UPPER)
             | flag(upper > 1, FLAG_UPPER_MANY);
-        let row =
-            [ucd.category[k], ucd.ccc[k], ucd.script[k], ucd.script_set[k], ucd.grapheme[k], ucd.conjunct[k], flags];
+        let row = [
+            ucd.category[k],
+            ucd.ccc[k],
+            ucd.script[k],
+            ucd.script_set[k],
+            ucd.grapheme[k],
+            ucd.conjunct[k],
+            flags,
+            ucd.bidi[k],
+            ucd.joining[k] | (ucd.vertical[k] << 4),
+        ];
         let id = *ids.entry(row).or_insert_with(|| {
             rows.push(row);
             (rows.len() - 1) as u16
@@ -829,9 +985,10 @@ fn render_tables(ucd: &Ucd) -> Result<String, String> {
     table("次の 5 ビットから `LEAF` の塊（16 個ずつ）の番号。", "MIDDLE", "u16", dec(&middle));
     table("下の 4 ビットから `ROWS` の行の番号。", "LEAF", "u16", dec(&leaf));
     table(
-        "属性の行：種類・結合のクラス・文字の種類・Script_Extensions の組（0 は載っていない）・区切り・子音のつながり・旗。",
+        "属性の行：種類・結合のクラス・文字の種類・Script_Extensions の組（0 は載っていない）・区切り・子音のつながり・旗・双方向の種類・\
+         接続の種類（下の 4 ビット）と縦書きの向き。",
         "ROWS",
-        "[u8; 7]",
+        "[u8; 9]",
         rows.iter().map(|r| format!("{r:?}")).collect(),
     );
     table(
@@ -885,6 +1042,8 @@ fn render_tables(ucd: &Ucd) -> Result<String, String> {
         "[u32; 4]",
         several(&title).iter().map(|r| format!("[{}]", hex(r).join(", "))).collect(),
     );
+    let mirror: Vec<u64> = ucd.mirror.iter().map(|(&c, &m)| pack(&[c, m])).collect();
+    table("右から左の鏡の字（`UPPER` と同じ形）。", "MIRROR", "u64", hex(&mirror));
     Ok(s)
 }
 
@@ -969,6 +1128,132 @@ fn normalization_excerpt(src: &Sources) -> Result<String, String> {
             let _ = writeln!(s, "{}", v.iter().map(col).collect::<Vec<_>>().join(";"));
         }
         *n += 1;
+    }
+    Ok(s)
+}
+
+/// 双方向の試験の 1 件。
+struct BidiCase {
+    line: Line,
+    chars: Vec<u32>,
+    /// 段落の向き（0：左から右・1：右から左・2：初めの強い字）
+    base: u32,
+    /// 段落の段（BidiCharacterTest だけが書く）
+    paragraph: Option<u32>,
+    /// 字ごとの段（取り除く字は `None`）
+    levels: Vec<Option<u8>>,
+    /// 見た目の順（取り除く字を除いた番号）
+    order: Vec<u32>,
+}
+
+impl BidiCase {
+    /// 抜き出しの行：字; 向き; 段落の段（書いてなければ空）; 段; 順
+    fn row(&self) -> String {
+        let join = |v: Vec<String>| v.join(" ");
+        format!(
+            "{};{};{};{};{}",
+            join(self.chars.iter().map(|c| format!("{c:04X}")).collect()),
+            self.base,
+            self.paragraph.map(|p| p.to_string()).unwrap_or_default(),
+            join(self.levels.iter().map(|l| l.map_or("x".into(), |l| l.to_string())).collect()),
+            join(self.order.iter().map(u32::to_string).collect()),
+        )
+    }
+}
+
+/// 段の並び（`x` は取り除く字）と、見た目の順を読む。段のある字がちょうど 1 度ずつ順に出ることも確かめる。
+fn bidi_answer(line: Line, levels: &str, order: &str) -> Result<(Vec<Option<u8>>, Vec<u32>), String> {
+    let mut v = Vec::new();
+    for x in levels.split_ascii_whitespace() {
+        v.push(if x == "x" { None } else { Some(x.parse().or_else(|_| line.bad("段"))?) });
+    }
+    let mut o: Vec<u32> = Vec::new();
+    for x in order.split_ascii_whitespace() {
+        o.push(x.parse().or_else(|_| line.bad("順"))?);
+    }
+    let mut sorted = o.clone();
+    sorted.sort_unstable();
+    if !sorted.into_iter().eq((0u32..).zip(&v).filter(|x| x.1.is_some()).map(|x| x.0)) {
+        return line.bad("順に出る番号が、段のある字と合わない");
+    }
+    Ok((v, o))
+}
+
+/// BidiTest.txt：種類の並びを、種類ごとの字（[`BIDI_SAMPLES`]）に直す。1 行が、向きの数だけの試験になる。
+fn bidi_class_tests(src: &Sources) -> Result<Vec<BidiCase>, String> {
+    let name = "BidiTest.txt";
+    let (mut out, mut levels, mut order, mut answer) = (Vec::new(), None, None, None);
+    for (line, f) in src.rows(name) {
+        if let Some(x) = f[0].strip_prefix("@Levels:") {
+            (levels, answer) = (Some(x), None);
+            continue;
+        }
+        if let Some(x) = f[0].strip_prefix("@Reorder:") {
+            (order, answer) = (Some(x), None);
+            continue;
+        }
+        let ([classes, bits], Some(l), Some(o)) = (&f[..], levels, order) else { return line.bad("行の形") };
+        if answer.is_none() {
+            answer = Some(bidi_answer(line, l, o)?);
+        }
+        let Some((levels, order)) = &answer else { return line.bad("答えがない") };
+        let mut chars = Vec::new();
+        for c in classes.split_ascii_whitespace() {
+            chars.push(u32::from(BIDI_SAMPLES[line.index(&BIDI_CLASSES, c)? as usize]));
+        }
+        let bits = u32::from_str_radix(bits, 16).or_else(|_| line.bad("向きのビット"))?;
+        if chars.len() != levels.len() || bits == 0 || bits > 7 {
+            return line.bad("字の数か、向きのビット");
+        }
+        for (bit, base) in [(1, 2), (2, 0), (4, 1)] {
+            if bits & bit != 0 {
+                let (chars, levels, order) = (chars.clone(), levels.clone(), order.clone());
+                out.push(BidiCase { line, chars, base, paragraph: None, levels, order });
+            }
+        }
+    }
+    if out.is_empty() { Err(format!("{name} に試験がない")) } else { Ok(out) }
+}
+
+fn bidi_character_tests(src: &Sources) -> Result<Vec<BidiCase>, String> {
+    let name = "BidiCharacterTest.txt";
+    let mut out = Vec::new();
+    for (line, f) in src.rows(name) {
+        let [chars, base, paragraph, levels, order] = f[..] else { return line.bad("欄の数") };
+        let chars = line.codes(chars)?;
+        let (levels, order) = bidi_answer(line, levels, order)?;
+        let (Ok(base @ 0..=2), Ok(p @ 0..=1)) = (base.parse(), paragraph.parse()) else { return line.bad("向き") };
+        if chars.len() != levels.len() {
+            return line.bad("字の数");
+        }
+        out.push(BidiCase { line, chars, base, paragraph: Some(p), levels, order });
+    }
+    if out.is_empty() { Err(format!("{name} に試験がない")) } else { Ok(out) }
+}
+
+/// 決まった種のハッシュで `every` 件に 1 件を選ぶ。
+fn picked(row: &str, every: u64) -> bool {
+    let h = blake3::hash(format!("sumie bidi {row}").as_bytes());
+    h.as_bytes()[..8].iter().fold(0u64, |x, &b| (x << 8) | u64::from(b)).is_multiple_of(every)
+}
+
+fn bidi_excerpt(src: &Sources) -> Result<String, String> {
+    let what = "手で書かれた例の全部と、ほかから決まった種のハッシュで抜いた行（欄は 字; 向き 0 左から右・1 右から左・2 初めの強い字; 段落の段（BidiTest.txt の行は、元に書いていないので空）; 段（x は X9 で取り除く字）; 見た目の順）";
+    let mut s = excerpt_head("BidiCharacterTest.txt・BidiTest.txt", what);
+    // 手で書かれた例（括弧の並べ替えの節より前）は全部、機械で作られた例はまばらに
+    let made = src.text("BidiCharacterTest.txt").lines().position(|l| l.starts_with("# Permutations of sequences"));
+    let made = made.ok_or("BidiCharacterTest.txt の節の見出しが変わった")?;
+    for t in bidi_character_tests(src)? {
+        let row = t.row();
+        if t.line.1 <= made || picked(&row, 400) {
+            let _ = writeln!(s, "{row}");
+        }
+    }
+    for t in bidi_class_tests(src)? {
+        let row = t.row();
+        if picked(&row, 1500) {
+            let _ = writeln!(s, "{row}");
+        }
     }
     Ok(s)
 }

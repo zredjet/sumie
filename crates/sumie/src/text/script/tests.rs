@@ -12,6 +12,7 @@ use crate::budget::CANCEL_INTERVAL;
 use crate::cancel::Never;
 use crate::error::Stage;
 use crate::text::tests::{digest, every_char};
+use crate::unicode::mirror;
 
 fn budget(work: u64) -> Budget<'static> {
     Budget::new(Stage::Build, work, 1 << 30, &Never)
@@ -358,6 +359,23 @@ fn work_is_linear_and_paid() {
     let b = budget(100);
     let mut out = MVec::new(&b);
     assert!(script_runs(&b, &['漢'; 1000], |&c| c, |_| false, &mut out).is_err());
+}
+
+/// 括弧の対が、双方向の計算と鏡の字に使う表（`unicode` の生成した表）と合う。自分の種類を持つ 3 組は、こちらでは対にしない。
+#[test]
+fn brackets_match_the_generated_tables() {
+    let mut pairs = 0;
+    for c in every_char() {
+        let p = props(c);
+        let common = p.script() == Script::COMMON;
+        assert_eq!(bracket(c, p).map(|b| b.0), p.bracket().filter(|_| common), "{c:?}");
+        if let Some((true, _)) = bracket(c, p) {
+            let close = mirror(c).unwrap();
+            assert_eq!(bracket(close, props(close)).map(|b| b.1), bracket(c, p).map(|b| b.1), "{c:?}");
+            pairs += 1;
+        }
+    }
+    assert_eq!(pairs, 62);
 }
 
 /// 版に入る表を凍らせる：括弧の対・全角の開き・種類の順と札。

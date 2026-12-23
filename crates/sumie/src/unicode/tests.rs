@@ -15,7 +15,9 @@
 use super::case::{CaseLang, MAX_UPPER, lower, title, upper};
 use super::cluster::clusters;
 use super::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose, decompose_step, nfc, nfd};
-use super::{Break, Category, Cluster, Conjunct, MAX_SCRIPTS, Script, describe, props};
+use super::{
+    Bidi, Break, Category, Cluster, Conjunct, Joining, MAX_SCRIPTS, Script, Vertical, describe, mirror, props,
+};
 use crate::Never;
 use crate::budget::{Budget, chunk_len};
 use crate::cost;
@@ -25,6 +27,7 @@ use crate::mem::{MVec, Plain};
 const DIGESTS: &str = include_str!("DIGESTS.txt");
 const GRAPHEMES: &str = include_str!("testdata/graphemes.txt");
 const NORMALIZATION: &str = include_str!("testdata/normalization.txt");
+const BIDI: &str = include_str!("testdata/bidi.txt");
 
 fn budget() -> Budget<'static> {
     Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never)
@@ -69,10 +72,11 @@ fn s(text: &str) -> Vec<char> {
 
 #[test]
 fn generated_files_are_unchanged() {
-    let files: [(&str, &[u8]); 3] = [
+    let files: [(&str, &[u8]); 4] = [
         ("output tables.rs", include_bytes!("tables.rs")),
         ("output testdata/graphemes.txt", GRAPHEMES.as_bytes()),
         ("output testdata/normalization.txt", NORMALIZATION.as_bytes()),
+        ("output testdata/bidi.txt", BIDI.as_bytes()),
     ];
     for (name, bytes) in files {
         assert_eq!(
@@ -498,6 +502,57 @@ fn properties() {
     for c in ['a', '1', ' ', '(', '\u{301}', '漢', '\u{200e}', '\u{202a}', '\u{2066}', '\u{2068}', '\u{6f1}'] {
         assert!(!props(c).rtl(), "{c:?}");
     }
+    // 双方向・鏡・対の括弧・接続・縦書きの向き
+    assert!(super::BIDIS.iter().enumerate().all(|(i, b)| *b as usize == i));
+    assert!(super::JOININGS.iter().enumerate().all(|(i, j)| *j as usize == i));
+    assert!(super::VERTICALS.iter().enumerate().all(|(i, v)| *v as usize == i));
+    let mut brackets = [0; 2];
+    for c in '\0'..=char::MAX {
+        let p = props(c);
+        if let Some(open) = p.bracket() {
+            // 鏡の字は互いに相手を指し、反対の向きの括弧
+            let m = mirror(c).unwrap();
+            assert!(mirror(m) == Some(c) && props(m).bracket() == Some(!open), "{c:?}");
+            brackets[usize::from(open)] += 1;
+        }
+        if matches!(p.joining(), Joining::Transparent) {
+            assert!(matches!(p.category(), Category::Mn | Category::Me | Category::Cf | Category::Lm), "{c:?}");
+        }
+    }
+    // BidiBrackets.txt の頭の決めで導いた 65 組（ファイルそのものとは照らしていない）
+    assert_eq!(brackets, [65, 65]);
+    assert_eq!((mirror('('), mirror('»'), mirror('a'), mirror('∑')), (Some(')'), Some('«'), None, None));
+    assert_eq!((props('<').bracket(), props('「').bracket(), props('﴾').bracket()), (None, Some(true), None));
+    assert_eq!((props('\u{61c}').bidi(), props('€').bidi(), props('\u{7ff}').bidi()), (Bidi::Al, Bidi::Et, Bidi::R));
+    let joining =
+        ['\u{628}', '\u{627}', '\u{640}', '\u{64b}', '\u{710}', '\u{715}', '\u{717}', '\u{a872}', 'a', '\u{200c}'];
+    assert_eq!(
+        joining.map(|c| props(c).joining()),
+        [
+            Joining::Dual,
+            Joining::Right,
+            Joining::Causing,
+            Joining::Transparent,
+            Joining::Alaph,
+            Joining::DalathRish,
+            Joining::Right,
+            Joining::Left,
+            Joining::None,
+            Joining::None
+        ]
+    );
+    assert_eq!(props('\u{200d}').joining(), Joining::Causing);
+    assert_eq!(
+        ['a', '漢', 'ー', '。', '（', '℃'].map(|c| props(c).vertical()),
+        [
+            Vertical::Rotated,
+            Vertical::Upright,
+            Vertical::ReplacedOrRotated,
+            Vertical::ReplacedOrUpright,
+            Vertical::ReplacedOrRotated,
+            Vertical::Upright
+        ]
+    );
     assert!(props('\u{1f600}').pictographic() && props('\u{a9}').pictographic() && !props('1').pictographic());
     assert_eq!(props('\u{1f1ef}').grapheme_break(), Break::RegionalIndicator);
     assert_eq!(props('\u{94d}').conjunct(), Conjunct::Linker);

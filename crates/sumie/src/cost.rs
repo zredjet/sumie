@@ -679,6 +679,9 @@ pub(crate) const TEXT_SHARE: u64 = 48;
 // M6 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）
 
 // B：双方向の段と見た目の順
+/// 右から左の鏡の字を引く手間（字の属性と 2 分の探索。仮。R で校正する）。1 字ずつ引く口は払わないので、呼び手がこれで払う。
+#[allow(dead_code, reason = "B の計算と J が使う")]
+pub(crate) const UNICODE_MIRROR: u64 = 24;
 
 // M：AAT の並べ替え・挿入・右から左
 

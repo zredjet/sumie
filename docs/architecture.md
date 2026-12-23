@@ -68,7 +68,7 @@ RGBA8（乗算済み）
 
 | 層 | モジュール |
 |---|---|
-| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表と、それで決まる字の区切り・分解と合成・大文字）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
+| 0 基礎 | `math`・`fixed`・`mem`・`budget`・`cost`・`error`・`limits`（上限）・`cancel`（中止の印）・`report`・`unicode`（生成した表と、それで決まる字の区切り・分解と合成・大文字と小文字）・`pixmap`（画素の置き場と大きさ）・`image`（画像のデコーダの口と data: の URL の読み。ADR-172） |
 | 1 幾何の型 | `geom`（変形・パス・平坦化・線の外形・破線。字句を知らない） |
 | 2 読み取り | `xml` → `css` → `values`（`geom` の型を作る）→ `style` → `doc` |
 | 3 フォントと文字 | `font` → `text` |
@@ -1275,8 +1275,8 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     写す（Chrome と同じ）。小文字と語頭の大文字への写し（`text-transform` 用）も同じ形。リトアニア語の点の決まり（前の字を見る）は持たない（Chrome は持つ。既知の差）。Chrome は `lang="el"` で
     ギリシャ語のアクセントを落とし、こちらも合わせる。前後の字で決まるのでこの口では表せず、H が足す
   - 右から左の字の印（`Props::rtl`）は、Bidi_Class が R・AL・AN・RLE・RLO・RLI の字。このどれもない左から右の段落は、並べ替えが起きない（UAX #9）。
-    M6 までは断る印に使う
-  - 字 1 つを引く口は手間を払わない。呼び手が `cost` の「U」の係数で払う
+    M6 の Y が並べ替えをつなぐまでは断る印に使う
+  - 字 1 つを引く口は手間を払わない。呼び手が `cost` の係数（「U」・「S」の `UNICODE_CASE`・「B」の `UNICODE_MIRROR`）で払う
 
 - O（OpenType の組版。ADR-237）：`text/ot/`（表の読み `table`・分類 `gdef`・計画 `plan`・可変の条件 `variations`・照合と文脈の lookup `context`・置き換え
   `gsub`・位置 `gpos`・`kern` 表 `kern`）。左から右の横書きだけ（右から左と縦書きは M6）。仕様で決まらない所は、本家の HarfBuzz（手元の
@@ -1539,17 +1539,13 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 | DerivedCoreProperties.txt | Default_Ignorable_Code_Point・Indic_Conjunct_Break | ZWJ・異体字セレクタなどを描かない・まとまりの区切り（GB9c） |
 | auxiliary/GraphemeBreakProperty.txt | Grapheme_Cluster_Break | まとまりの区切り |
 | emoji/emoji-data.txt | Extended_Pictographic | まとまりの区切り（GB11） |
-| extracted/DerivedBidiClass.txt | Bidi_Class（M5 は右から左の字の印だけ） | M6 まで断る印。UAX #9 |
-
-試験だけに使うもの：auxiliary/GraphemeBreakTest.txt・NormalizationTest.txt。M6 で足すもの（使うまで表に出さない）：
-
-| UCD のファイル | 属性 | 使い道 |
-|---|---|---|
-| extracted/DerivedBidiClass.txt | Bidi_Class の全部の値 | UAX #9 |
-| BidiBrackets.txt | Bidi_Paired_Bracket・Bidi_Paired_Bracket_Type | UAX #9 の N0 |
-| BidiMirroring.txt | Bidi_Mirroring_Glyph | 右から左の鏡の文字 |
-| extracted/DerivedJoiningType.txt・ArabicShaping.txt | Joining_Type（載らない Mn・Me・Cf を T とする規則を含む）・Joining_Group | アラビア文字の接続 |
+| extracted/DerivedBidiClass.txt | Bidi_Class（UnicodeData.txt の値と照らす） | UAX #9 |
+| BidiMirroring.txt | Bidi_Mirroring_Glyph | 右から左の鏡の文字。UAX #9 の対の括弧（N0） |
+| extracted/DerivedJoiningType.txt・ArabicShaping.txt | Joining_Type（2 つを互いに照らす。載らない Mn・Me・Cf を T とする規則を含む）・Joining_Group（ALAPH・DALATH RISH だけ） | アラビア文字の接続 |
 | VerticalOrientation.txt | Vertical_Orientation | 縦書き（UAX #50） |
+
+試験だけに使うもの：auxiliary/GraphemeBreakTest.txt・NormalizationTest.txt・BidiTest.txt・BidiCharacterTest.txt。BidiBrackets.txt は使わず、
+その頭に書いてある決め（種類が Ps か Pe、Bidi_Class が ON で、鏡の字を持つ字。相手は鏡の字）で導く（65 組）。
 
 ---
 
