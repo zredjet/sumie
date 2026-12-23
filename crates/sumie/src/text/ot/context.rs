@@ -10,8 +10,13 @@
 //!
 //! 歩数：規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。lookup の中身 1 つを開いて字形 1 つがカバレッジに
 //! あるかを見るのは軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）：16 個ずつ先に数えるので、途中で当たっても、その 16 個の分を引く。ほかに、
-//! 字の範囲で値の変わる feature 1 つを見る・記号の付いた合字を探して 1 つさかのぼる・合字の後ろの記号 1 つを付け替える・つなぎの結び 1 つを
-//! たどるか逆にする・可変の差分の列 1 つを足すごとに 1 歩。大きな表の 2 分の探索は、歩数に数えず、手間だけを払う（[`super::table`]）。
+//! どれも 1 つごとに 1 歩：
+//! - 文脈の規則の記録を当てる・その記録で増えた場所（64 まで）・字の範囲で値の変わる feature を見る
+//! - GSUB：型 8 で字形を見る・1 → 多で字形を書く（2 つ以上のとき）・合字にまとめた並びかまとまりをそろえた字形（多い方）・消した字の
+//!   まとまりを入れた字形・記号の付いた合字を探してさかのぼる・合字の後ろの記号を付け替える
+//! - GPOS：記号の付く相手を探して見る・つなぎの結びをたどるか逆にする・可変の差分の列を足す
+//!
+//! 大きな表の 2 分の探索は、歩数に数えず、手間だけを払う（[`super::table`]）。
 
 use super::gdef::Gdef;
 use super::plan::{FeatureRange, Plan, Planned, Side};
@@ -506,6 +511,9 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let from = (f.spots as usize).saturating_add(f.spot as usize).saturating_add(1);
         let Some(&at) = from.checked_sub(1).and_then(|k| spots.get(k)) else { return Ok(()) };
         let (before, now) = (f.before, short(total));
+        if before == now {
+            return Ok(());
+        }
         if let Some(lost) = before.checked_sub(now) {
             // 並びの終わりは、当てた場所より前には来ない
             let lost = lost.min(f.end.saturating_sub(at));

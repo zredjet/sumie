@@ -85,7 +85,7 @@ fn required_features_always_apply() {
     assert_eq!(by(&[(TEST, 1, 1, false), (*b"need", 0, 1, false)]), "12.0");
 }
 
-/// 同じ名前が書体の言語の系に 2 度あれば前のもの、求めに 2 度あれば後のもの。
+/// 同じ名前が書体の言語の系に 2 度あれば前のもの、求めに 2 度あれば後のものの値。段は初めのもの（値は `hb-shape` 15.2.0 と同じ）。
 #[test]
 fn repeated_names() {
     let script = Script { tag: *b"DFLT", default: Some(lang(None, &[1, 0])), langs: Vec::new() };
@@ -93,6 +93,12 @@ fn repeated_names() {
     assert_eq!(glyphs(&spec, "a"), "11.0");
     let by = |v: [u32; 2]| glyphs_by(&spec, "a", Try { features: &v.map(|v| (TEST, v, 0, false)), ..PLAIN });
     assert_eq!((by([1, 0]), by([0, 1])), ("1.0".into(), "11.0".into()));
+    // 段 0 の `rvrn` が a を b にしてから、段 1 の合字が当たる
+    let join = Lookup::new(4, vec![Sub::Ligatures(vec![(2, vec![(20, vec![2])])])]);
+    let gsub = LayoutSpec::simple(&[(*b"liga", vec![0]), (*b"rvrn", vec![1])], vec![join, single(&[(1, 2)])]);
+    let spec = Spec { gsub: Some(gsub), ..Spec::default() };
+    let asked = [(*b"liga", 1, 1, false), (*b"rvrn", 1, 0, false), (*b"rvrn", 1, 1, false)];
+    assert_eq!([2, 3].map(|n| glyphs_by(&spec, "ab", Try { features: &asked[..n], ..PLAIN })), ["20.0", "20.0"]);
 }
 
 /// 字の範囲の feature：範囲の中はその値、外は全体の値。合字は 1 つ目の字、型 3 は値で選ぶ。

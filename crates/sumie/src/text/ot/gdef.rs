@@ -12,6 +12,7 @@ use crate::font::varstore::{MAX_REGIONS, VarStore};
 use crate::font::{Coord, GlyphId};
 use crate::mem::MVec;
 use crate::text::buffer::Glyph;
+use crate::unicode::Category;
 
 /// 字形の旗（[`Glyph::flags`]。下の 4 つの桁は `buffer` のもの）：基本の字形・合字・結合の記号（GDEF の分類の 1・2・3）。
 pub(crate) const BASE: u16 = 0x10;
@@ -23,6 +24,31 @@ pub(super) const MULTIPLIED: u16 = 0x80;
 /// もとの字が送りのない結合の記号（分類と違い、置き換えても変わらない。ほかの字と合字にまとめたときだけ外す）。位置を決める表の
 /// ない書体で、送りを 0 にするかに使う。
 pub(super) const COMBINING: u16 = 0x100;
+/// もとの字が、ほかの結合の記号（[`Combining::Other`]。[`COMBINING`] と同じく、合字にまとめたときだけ外す）。
+pub(super) const OTHER_COMBINING: u16 = 0x200;
+
+/// もとの字の、結合の記号としての種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Combining {
+    /// 結合の記号でない
+    No,
+    /// 送りのない記号（一般カテゴリ Mn。異体字セレクタ U+FE00〜FE0F・U+E0100〜E01EF は除く）
+    Spaceless,
+    /// ほかの記号（Mc・Me と異体字セレクタ）：自分は送りを残すが、続く記号を重ねる字にはならない
+    Other,
+}
+
+impl Combining {
+    #[allow(dead_code, reason = "H が Layout::classify に渡す")]
+    pub(crate) fn of_char(c: char, category: Category) -> Combining {
+        match (c, category) {
+            ('\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}', _) => Combining::Other,
+            (_, Category::Mn) => Combining::Spaceless,
+            (_, Category::Mc | Category::Me) => Combining::Other,
+            _ => Combining::No,
+        }
+    }
+}
 
 /// GDEF の表。
 #[derive(Debug, Clone, Copy, Default)]

@@ -26,8 +26,8 @@ pub(crate) const MAX_PLAN_STEPS: u64 = 1 << 14;
 /// feature の値の、見る桁（HarfBuzz と同じく下の 8 桁。256 は切ったのと同じ）。
 const VALUE_BITS: u32 = 0xff;
 
-/// 当てたい feature 1 つ。同じ名前を 2 度求めると、後のものが段と `keep_*` も合わせて勝つ：利用者の求めを後ろに足すときは、値のほかを
-/// 元のものから写す。
+/// 当てたい feature 1 つ。同じ名前を 2 度求めると、値と `ranged` は後のもの、段と `keep_*` は初めのものになる：利用者の求めは、既定の組の
+/// 後ろに足せばよい（HarfBuzz を動かした結果と同じ）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FontFeature {
@@ -64,9 +64,9 @@ impl Plain for FeatureRange {}
 pub(crate) struct Ask<'r> {
     /// 書体の文字の種類の名前（試す順。どれもなければ `DFLT` など）
     pub(crate) scripts: &'r [Tag],
-    /// 書体の言語の系の名前（試す順。どれもなければ既定の系）
+    /// 書体の言語の系の名前（試す順。どれもなければ、名前が `dflt` のもの、既定の系）
     pub(crate) langs: &'r [Tag],
-    /// 当てたい feature（同じ名前が 2 度あれば、後のもの）
+    /// 当てたい feature（同じ名前が 2 度あれば、後のものの値）
     pub(crate) features: &'r [FontFeature],
     /// 正規化した可変の座標（既定の実体なら空でよい）
     pub(crate) coords: &'r [Coord],
@@ -345,7 +345,7 @@ fn wanted<'b>(budget: &'b Budget<'b>, features: &[FontFeature]) -> Result<MVec<'
     let mut out: MVec<'b, Wanted> = MVec::with_capacity(budget, all.len())?;
     for &w in all.as_slice() {
         match out.last_mut().filter(|o| o.feature.tag == w.feature.tag) {
-            Some(o) => *o = w,
+            Some(o) => (o.feature.value, o.feature.ranged) = (w.feature.value, w.feature.ranged),
             None => out.push(w)?,
         }
     }

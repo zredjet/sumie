@@ -387,7 +387,20 @@ fn marks_keep_their_part_in_nested_ligatures() {
     assert_eq!(attached(vec![join(1, &[2], 10), marks(0)], "abcd"), "10 13:2");
 }
 
-/// 1 → 多で増えた 2 つ目からの字形は、合字の 2 番目より後にまとめるとき、部分に数えない（値は `hb-shape` 15.2.0・Chrome 159 と同じ）。
+/// 文脈の記録が前の場所へ戻ったら、記号の付く相手を探し直す（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn records_that_go_back_look_for_the_base_again() {
+    let sub = Sub::Marks(1, vec![(3, 0, Anchor::new(0, 0))], vec![(1, vec![point(10, 300)])]);
+    let four = [1, 3, 1, 3].map(|g| Cover::of(&[g])).to_vec();
+    let back = Sub::Covers([vec![], four, vec![]], vec![(3, 1), (1, 1)]);
+    let spec = Spec {
+        gdef: classes(&[(1, 1), (3, 3)]),
+        ..gpos(&[0], vec![Lookup::new(7, vec![back]), Lookup::new(4, vec![sub])])
+    };
+    assert_eq!(places(&spec, "acac"), "1+503 3+0@-493,300 1+503 3+0@-493,300");
+}
+
+/// 1 → 多で増えた 2 つ目からの字形は、合字の 2 番目からにまとめるとき、部分に数えない（値は `hb-shape` 15.2.0・Chrome 159 と同じ）。
 #[test]
 fn later_glyphs_of_a_sequence_are_not_parts() {
     assert_eq!(attached(vec![split(1, &[5, 6]), join(5, &[6, 2], 10)], "acb"), "10 3:1");

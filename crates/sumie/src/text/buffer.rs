@@ -17,7 +17,8 @@ use crate::mem::{MVec, Plain};
 pub(crate) const IGNORABLE: u16 = 1;
 
 /// 見えない字のうち、つながない印（ZWNJ）・つなぐ印（ZWJ）・ほかの字に効いて飛ばしてはいけないもの（モンゴル文字の異体字の印・
-/// タグの字・CGJ）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合で飛ばすかを決めるのに見る。
+/// タグの字・記号の並べ替えを止めている CGJ（U+034F）：すぐ前の字の結合のクラスが、すぐ後ろの字の 0 でないクラスより大きいもの。ほかの
+/// CGJ は飛ばしてよい。`hb-shape` 15.2.0 の動き）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合で飛ばすかを決めるのに見る。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const ZWNJ: u16 = 2;
 #[allow(dead_code, reason = "H が付け、O が見る")]

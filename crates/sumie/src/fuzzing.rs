@@ -4904,7 +4904,7 @@ fn ot_run<'b>(
     use crate::font::{Coord, GlyphId};
     use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ};
     use crate::text::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
-    use crate::text::ot::{Layout, gpos::Placing, gsub};
+    use crate::text::ot::{Layout, gdef::Combining, gpos::Placing, gsub};
     use crate::text::steps::{Steps, glyph_limit};
     use crate::unicode::{Category, props};
 
@@ -4949,26 +4949,34 @@ fn ot_run<'b>(
     steps.take_remembered(plan.steps());
     let mut buffer = GlyphBuffer::new(budget, glyph_limit(chars as u64));
     let mut head = 0u32;
+    // 前の字の結合のクラスと、次の字
+    let (mut before, mut rest) = (0u8, input.text.chars().skip(1));
     for (i, c) in input.text.chars().enumerate() {
         budget.spend(cost::UNICODE_PROPS)?;
         let own = props(c);
+        let next = rest.next();
         let at = u32::try_from(i).unwrap_or(u32::MAX);
         let mut g = Glyph::new(face.glyph(budget, c)?.unwrap_or(GlyphId(0)), at);
         if input.join_marks && matches!(own.category(), Category::Mn | Category::Mc | Category::Me) {
             g.cluster = head;
         }
         head = g.cluster;
-        if own.ignorable() {
+        let shown = matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}' | '\u{1bca0}'..='\u{1bca3}');
+        if own.ignorable() && !shown {
+            // 記号の並べ替えを止めている CGJ
+            let after = if c == '\u{34f}' { next.map_or(0, |n| props(n).ccc()) } else { 0 };
+            let stops = after != 0 && before > after;
             g.flags = IGNORABLE
                 | match c {
                     '\u{200c}' => ZWNJ,
                     '\u{200d}' => ZWJ,
-                    '\u{34f}' | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0020}'..='\u{e007f}' => HIDDEN,
+                    '\u{34f}' if stops => HIDDEN,
+                    '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0020}'..='\u{e007f}' => HIDDEN,
                     _ => 0,
                 };
         }
-        let selector = matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
-        layout.classify(budget, &mut g, own.category() == Category::Mn && !selector)?;
+        before = own.ccc();
+        layout.classify(budget, &mut g, Combining::of_char(c, own.category()))?;
         buffer.push(g)?;
     }
     gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;

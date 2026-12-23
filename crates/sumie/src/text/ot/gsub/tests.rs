@@ -190,6 +190,15 @@ fn reverse_chained_substitution() {
     assert_eq!(glyphs(&reverse(&[3, 4], &[5]), "dcaecda"), "4.0 3.1 2.2 5.3 3.4 4.5 1.6");
 }
 
+/// 記録の lookup が字形を減らしても、並びの終わりは、当てた場所より前には来ない（値は `hb-shape` 15.2.0 と同じ）。
+#[test]
+fn a_shrinking_record_keeps_its_own_place() {
+    let first = Sub::Covers([vec![], vec![Cover::of(&[1, 4, 5])], vec![]], vec![(0, 1), (0, 2)]);
+    let join = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![2, 3])])])]);
+    let spec = gsub(&[0], vec![Lookup::new(5, vec![first]), join, single(&[(4, 5), (5, 6)])]);
+    assert_eq!(glyphs(&spec, "dabcd"), "5.0 10.1 5.4");
+}
+
 /// GDEF に分類のない書体で、合字を 1 → 多で分けた字形は、基本の字形とみなす（値は `hb-shape` 15.2.0 と同じ）。
 #[test]
 fn split_ligatures_become_bases_without_gdef() {
@@ -240,7 +249,7 @@ fn doubling_stops_at_the_limit() {
     assert!(seen.capped && out.len() <= 2 * 32 + 1024 && out.len() > 512);
 }
 
-/// 表の GSUB だけを読む：`layout` の空の並びは、何も当てない。
+/// lookup を 1 つも指さない feature は、求めても何も当てない。
 #[test]
 fn a_feature_without_lookups_does_nothing() {
     let spec = Spec { gsub: layout(&[], vec![single(&[(1, 9)])]), ..Spec::default() };

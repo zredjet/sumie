@@ -11,7 +11,7 @@
 
 use super::Layout;
 use super::context::{Cx, Fixed, Leaf, Stop, Target, View, Way, covered, settled};
-use super::gdef::{COMBINING, MARK, MULTIPLIED, SKIP_MARKS};
+use super::gdef::{COMBINING, MARK, MULTIPLIED, OTHER_COMBINING, SKIP_MARKS};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{IGNORE_MARKS, LookupProps, RIGHT_TO_LEFT, find16, glyph_class, pay_search, sub};
 use crate::budget::Budget;
@@ -125,14 +125,15 @@ impl<'g, 'b> Placing<'g, 'b> {
 
     /// 結合の記号（GDEF の分類）の送りを 0 にする。`pull`（位置を決める表のない書体。`!`[`Layout::places_marks`]）なら、もとの字が
     /// 結合の記号の字形も（GDEF がふつうの字に分類していても）0 にし、その分だけ左へずらす：送りの中に描いてある記号を、前の字に
-    /// 重ねる。重ねる字のない、並びの始めに続く記号は除く（HarfBuzz を動かした結果と同じ）。
+    /// 重ねる。GDEF が記号に分類していない字形は、並びの始めに続くもの（重ねる字がない）を除く。GDEF の記号は、始めでも除かない
+    /// （HarfBuzz を動かした結果と同じ）。
     pub(crate) fn drop_mark_advances(&mut self, budget: &Budget<'_>, pull: bool) -> Result<(), Error> {
-        // 前に、もとの字が結合の記号でない字形があったか
+        // 前に、もとの字が結合の記号（Mn・Mc・Me）でない字形があったか
         let mut based = false;
         for (g, p) in self.glyphs.iter().zip(self.pos.iter_mut()) {
             budget.spend(1)?;
             let combining = g.flags & COMBINING != 0;
-            based |= !combining;
+            based |= g.flags & (COMBINING | OTHER_COMBINING) == 0;
             if g.flags & MARK != 0 || (pull && combining && based) {
                 if pull {
                     p.x_offset = p.x_offset.saturating_sub(p.x_advance);

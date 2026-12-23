@@ -47,10 +47,10 @@ fn subtables(d: &[u8]) -> impl Iterator<Item = Subtable<'_>> {
     })
 }
 
-/// 並びと交わる向きに動かす副表があるか（副表は多くて数個。壊れた表でも、副表は 6 バイトずつ離れているとは限らないので、見る数を
-/// 限る）。
+/// 並びと交わる向きに動かす副表があるか。縦の並びの副表も数える（当てない副表でも、あれば記号をずらさない。HarfBuzz を動かした
+/// 結果と同じ）。副表は多くて数個で、壊れた表でも 6 バイトずつ離れているとは限らないので、見る数を限る。
 pub(super) fn has_cross_stream(d: &[u8]) -> bool {
-    subtables(d).take(MAX_SUBTABLES).any(|s| s.0 & (HORIZONTAL | CROSS_STREAM) == HORIZONTAL | CROSS_STREAM)
+    subtables(d).take(MAX_SUBTABLES).any(|s| s.0 & CROSS_STREAM != 0)
 }
 
 /// `kern` 表を当てる。計画の feature `kern` の値が 0 の字は詰めない。1 歩は、副表 1 つに
@@ -107,7 +107,7 @@ fn run_subtable(
         if !steps.take(budget, 1)? {
             break;
         }
-        // 結合の記号と見えない字は、組の 2 つ目にならない（並びの頭なら 1 つ目にはなる）
+        // 結合の記号と見えない字は、組の 2 つ目にならない（並びの頭か、`kern` を切った字のすぐ後なら、1 つ目にはなる）
         if before.is_some() && (g.flags & IGNORABLE != 0 || layout.gdef.skips(budget, SKIP_MARKS, g)?) {
             continue;
         }

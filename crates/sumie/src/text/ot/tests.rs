@@ -195,6 +195,15 @@ fn combining_characters_lose_their_advance_without_gpos() {
         let placed = Spec { gpos: layout(&[], vec![]), ..plain.clone() };
         assert_eq!(shape_font(marked(&placed), "a\u{301}b", false), [a, kept, b]);
     }
+    // 送りのある記号・囲む記号・異体字セレクタ・見えない記号も、重ねる字にはならない
+    for (c, on) in [('\u{903}', false), ('\u{20dd}', false), ('\u{fe0f}', false), ('\u{34f}', false), (' ', true)] {
+        let mut groups = [[0x61, 0x62, 1], [0x301, 0x301, 3], [c as u32, c as u32, 4]];
+        groups.sort_unstable();
+        let spec = Spec { gdef: classes(&[(1, 1)]), ..Spec::default() };
+        let font = spec.tables(lettered(&['a'], 24)).table(b"cmap", cmap(&[(3, 10, cmap12(12, &groups))])).build();
+        let seen = shape_font(font, &format!("{c}\u{301}b"), false);
+        assert_eq!(seen, [(4, 512, [0, 0]), if on { gone } else { kept }, b], "{c:?}");
+    }
     let joined = |rest: Vec<u16>| {
         let sub = Sub::Ligatures(vec![(3, vec![(7, rest)])]);
         marked(&Spec { gsub: layout(&[0], vec![Lookup::new(4, vec![sub])]), ..Spec::default() })
@@ -205,6 +214,12 @@ fn combining_characters_lose_their_advance_without_gpos() {
     let bare = |gpos| shape_font(marked(&Spec { gpos, ..Spec::default() }), "a\u{34f}\u{301}", false);
     assert_eq!(bare(layout(&[], vec![])), [a, (4, 512, [0, 0]), (3, 0, [0, 0])]);
     assert_eq!(bare(None), [a, (4, 0, [-512, 0]), gone]);
+    // 並びと交わる向きの `kern` があれば、縦の並びのものでも、ずらさない
+    for (flag, value) in [(1, gone), (8, gone), (4, (3, 0, [0, 0])), (12, (3, 0, [0, 0]))] {
+        let kern = vec![(flag, KernPairs::Sorted(vec![(9, 9, 1)]))];
+        let spec = Spec { gdef: classes(&[(3, 3)]), kern, ..Spec::default() };
+        assert_eq!(shape_font(marked(&spec), "a\u{301}b", false), [a, value, b], "{flag}");
+    }
     // 前の字が消えれば、並びの始め
     let deleted = Spec {
         gdef: classes(&[(3, 1)]),

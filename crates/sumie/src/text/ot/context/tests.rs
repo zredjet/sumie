@@ -25,11 +25,15 @@ fn offsets(spec: &Spec, tag: [u8; 4], k: usize) -> Vec<i32> {
 }
 
 fn between(spec: &Spec, tag: [u8; 4], k: usize) -> Vec<ShapedGlyph> {
-    let data = Arc::new(spec.tables(lettered(&CHARS, 24)).build());
+    written(spec, &CHARS, tag, &format!("a{}b", CHARS.get(k).unwrap()))
+}
+
+/// `chars` の字を字形 1 から持つ書体で、feature `tag` を当てて組んだ並び。
+fn written(spec: &Spec, chars: &[char], tag: [u8; 4], text: &str) -> Vec<ShapedGlyph> {
+    let data = Arc::new(spec.tables(lettered(chars, 24)).build());
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
-    let text = format!("a{}b", CHARS.get(k).unwrap());
     let input = OtInput {
-        text: &text,
+        text,
         scripts: &[],
         langs: &[],
         features: &[(tag, 1, 0, false)],
@@ -87,6 +91,22 @@ fn some_features_see_the_joiners() {
     };
     let up = |tag| [2, 3, 4, 5].map(|k| offsets(&attach(tag), tag, k).last() == Some(&70));
     assert_eq!([up(TEST), up(MARK)], [[true; 4], [true, false, true, true]]);
+}
+
+/// CGJ は、記号の並べ替えを止めている所でだけ、置き換える並びの邪魔をする。ハングルの埋め字は、見えない字ではない（値は `hb-shape`
+/// 15.2.0 と同じ）。
+#[test]
+fn a_joiner_that_stops_reordering_is_not_passed() {
+    const TEXT: [char; 6] = ['a', 'b', '\u{34f}', '\u{301}', '\u{323}', '\u{3164}'];
+    let ligature = Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(10, vec![2])])])]) };
+    let spec = Spec { gdef: classes(&[(1, 1), (2, 1), (4, 3), (5, 3)]), ..gsub(&[0], vec![ligature]) };
+    let joined = |text: &str| written(&spec, &TEXT, TEST, text).first().unwrap().glyph == 10;
+    let cgj = ["a\u{34f}b", "a\u{301}\u{34f}b", "a\u{323}\u{34f}\u{301}b", "a\u{301}\u{34f}\u{301}b"];
+    assert_eq!(cgj.map(joined), [true; 4]);
+    assert_eq!(
+        ["a\u{301}\u{34f}\u{34f}\u{323}b", "a\u{301}\u{34f}\u{323}b", "a\u{3164}b"].map(joined),
+        [true, false, false]
+    );
 }
 
 /// 見えない字も、求める字形に合えば使う。
