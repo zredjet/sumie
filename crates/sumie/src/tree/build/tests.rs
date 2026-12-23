@@ -8340,15 +8340,17 @@ fn vertical_groups_and_second_lengths() {
     assert_eq!(v("", "style=\"writing-mode:inherit;block-size:3px;inline-size:4px\""), (3.0, 4.0));
     // 物理の名前の中でも `!important` が勝つ
     assert_eq!(v("", "style=\"width:3px!important;width:9px;block-size:7px;height:4px\""), (3.0, 4.0));
-    // `use` の論理の大きさは組に入らない（中の要素が受け継いでも見えない）
+    // `use` の論理の大きさも、中の要素が受け継ぐ
     let used = |style: &str| {
         let r = "<defs><rect id=\"q\" width=\"5\" height=\"6\" style=\"width:inherit;height:inherit\"/></defs>";
         let g = format!(
             "{r}<g style=\"writing-mode:vertical-lr;width:8px;height:9px\"><use href=\"#q\" style=\"{style}\"/></g>"
         );
-        build(&svg(&g)).unwrap().nodes.as_slice().iter().filter(|n| n.owner == 0).count()
+        let t = build(&svg(&g)).unwrap();
+        let b = t.nodes.as_slice().iter().find(|n| n.owner == 0).map(|n| n.bounds);
+        b.map(|b| (b.x1 - b.x0, b.y1 - b.y0))
     };
-    assert_eq!((used("inline-size:3px;block-size:4px"), used("")), (0, 0));
+    assert_eq!((used("inline-size:3px;block-size:4px"), used("")), (Some((4.0, 3.0)), None));
     // 割合の混じった変形を受け継ぐ子・個別の変形のあと・奥行きの基準点
     let x = |style: &str| {
         let body = format!(
@@ -8402,4 +8404,122 @@ fn later_codes_keep_their_order() {
         assert_eq!(crate::tree::later_code(l), Some(i as u8 + 1));
     }
     assert_eq!(crate::tree::code_later(order.len() as u8 + 1), None);
+}
+
+/// 縦書きの要素が書いた `vi`・`vb` は、破線・CSS の形・グラデーション・pattern でも縦の向きで解く。受け継いだ値と href の先の値は、書いた
+/// 要素の向き（84 の組を Chrome 159 の絵と照らした）。
+#[test]
+fn vertical_lengths_in_strokes_shapes_and_paints() {
+    let grad = |attrs: &str| {
+        format!(
+            "<linearGradient id=\"g\" {attrs} x1=\"2@\" x2=\"9@\" gradientUnits=\"userSpaceOnUse\">\
+             <stop stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient>"
+        )
+    };
+    let pat = |attrs: &str| {
+        format!(
+            "<pattern id=\"g\" {attrs} x=\"2@\" width=\"8@\" height=\"7@\" patternUnits=\"userSpaceOnUse\">\
+             <rect width=\"5\" height=\"5\"/></pattern>"
+        )
+    };
+    let (v, h) = ("writing-mode=\"vertical-rl\"", "writing-mode=\"horizontal-tb\"");
+    let filled = "<rect width=\"90\" height=\"60\" fill=\"url(#g)\"/>";
+    let line = "d=\"M0 30H90\" stroke=\"red\" stroke-width=\"9\"";
+    let clip = |shape: &str| format!("<rect {v} width=\"90\" height=\"60\" style=\"clip-path:{shape}\"/>");
+    for body in [
+        format!("<path {v} {line} stroke-dasharray=\"10@ 5@\"/>"),
+        format!("<path {v} {line} stroke-dasharray=\"10@\" stroke-dashoffset=\"7@\"/>"),
+        format!("<g {v} stroke-dasharray=\"10@ 5@\"><path {h} {line}/></g>"),
+        format!("<g {v} stroke-dasharray=\"10@ 5@\"><path {h} {line} stroke-dasharray=\"inherit\"/></g>"),
+        clip("inset(1px 10@ 0 0)"),
+        clip("inset(0 round 9@)"),
+        clip("circle(9@ at 10@ 30px)"),
+        clip("ellipse(9@ 8@)"),
+        clip("polygon(0 0,20@ 0,5@ 50px)"),
+        format!(
+            "<g {v} style=\"clip-path:inset(1px 10@ 0 0)\"><rect {h} width=\"90\" height=\"60\" style=\"clip-path:inherit\"/></g>"
+        ),
+        grad(v) + filled,
+        grad(v).replace("\"g\"", "\"a\"") + &format!("<linearGradient id=\"g\" {v} href=\"#a\"/>") + filled,
+        pat(v) + filled,
+        pat(v).replace("\"g\"", "\"a\"") + &format!("<pattern id=\"g\" {v} href=\"#a\"/>") + filled,
+    ] {
+        let draw = |unit: &str| {
+            let head = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"60\">";
+            pixels(&format!("{head}{}</svg>", body.replace('@', unit)))
+        };
+        let (vh, vw) = (draw("vh"), draw("vw"));
+        assert!(vh != vw, "{body}");
+        assert!(draw("vi") == vh && draw("vb") == vw, "{body}");
+    }
+    // 横書きの鎖の頭は、縦書きの先から受け継いだ長さも横で解く
+    let head = grad(v).replace("\"g\"", "\"a\"") + &format!("<linearGradient id=\"g\" {h} href=\"#a\"/>") + filled;
+    let draw = |unit: &str| {
+        pixels(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"60\">{}</svg>",
+            head.replace('@', unit)
+        ))
+    };
+    assert!(draw("vi") == draw("vw") && draw("vi") != draw("vh"));
+}
+
+/// `use` の写しの中では `@layer` の順を見ず、詳細度と書いた順だけで決まる（Chrome 159 と同じ。`!important` も。元の要素は層の順）。
+#[test]
+fn layers_do_not_order_rules_in_use_copies() {
+    for (css, want) in [
+        (".p{width:30px} @layer a{rect.p{width:10px}}", [30.0, 10.0, 10.0]),
+        ("@layer a{.p{width:10px!important}} .p{width:30px!important}", [10.0, 30.0, 30.0]),
+        ("@layer lo,hi; @layer hi{.p{width:30px}} @layer lo{.p{width:12px}}", [30.0, 12.0, 12.0]),
+        ("@layer a{.p{width:12px}} .p{width:30px}", [30.0; 3]),
+        (".p{width:30px} @layer a{.p{width:12px}}", [30.0, 12.0, 12.0]),
+        ("@layer a{@layer b{.p{width:12px}} .p{width:30px}} @layer a{@layer b{.p{width:44px}}}", [30.0, 44.0, 44.0]),
+        ("@layer hi{.p{width:30px!important}} @layer lo{.p{width:12px!important}}", [30.0, 12.0, 12.0]),
+    ] {
+        let rect = |id: &str| format!("<rect {id}class=\"p\" height=\"8\"/>");
+        let t = build(&svg(&format!(
+            "<style>{css}</style>{}<defs>{}<g id=\"k\"><use href=\"#q\"/></g></defs><use href=\"#q\"/><use href=\"#k\"/>",
+            rect(""),
+            rect("id=\"q\" ")
+        )))
+        .unwrap();
+        let got: Vec<f64> = t.nodes.as_slice().iter().map(|n| n.bounds.x1 - n.bounds.x0).collect();
+        assert_eq!(got, want, "{css}");
+    }
+}
+
+/// 入れ子の svg・use・symbol に CSS で書いた大きさは、その要素の大きさにはならないが、子の `inherit` は受ける（Chrome 159 と 432 の組で
+/// 照らした）。
+#[test]
+fn css_sizes_of_nested_viewports_reach_children() {
+    let size = |body: &str| {
+        let t = build(&svg(body)).unwrap();
+        // 入れ子の svg の切り取りの節（60 × 50）は飛ばす
+        let b = t.nodes.as_slice().iter().map(|n| n.bounds).find(|b| b.x1 - b.x0 < 50.0).unwrap();
+        (b.x1 - b.x0, b.y1 - b.y0)
+    };
+    let (v, kid) = ("writing-mode:vertical-rl;", "<rect id=\"r\" width=\"7\" height=\"9\" style=\"@:inherit\"/>");
+    for (mode, own, take, want) in [
+        ("", "width", "width", (20.0, 9.0)),
+        ("", "height", "block-size", (7.0, 20.0)),
+        ("", "inline-size", "width", (20.0, 9.0)),
+        (v, "inline-size", "inline-size", (7.0, 20.0)),
+        (v, "block-size", "width", (20.0, 9.0)),
+        (v, "height", "inline-size", (7.0, 20.0)),
+    ] {
+        let (style, kid) = (format!("style=\"{mode}{own}:20px\""), kid.replace('@', take));
+        for body in [
+            format!("<svg width=\"60\" height=\"50\" {style}>{kid}</svg>"),
+            format!("<defs>{kid}</defs><use href=\"#r\" {style}/>"),
+            format!("<defs><symbol id=\"s\" {style}>{kid}</symbol></defs><use href=\"#s\"/>"),
+        ] {
+            assert_eq!(size(&body), want, "{body}");
+        }
+    }
+    // 自分の大きさは属性のまま
+    let clip = |style: &str| {
+        pixels(&svg(&format!(
+            "<svg width=\"10\" height=\"9\" style=\"{style}\"><rect width=\"50\" height=\"50\"/></svg>"
+        )))
+    };
+    assert!(clip("") == clip("width:3px;height:4px") && clip("") == clip("writing-mode:tb;inline-size:3px"));
 }

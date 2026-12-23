@@ -852,7 +852,8 @@ pub(crate) fn contextual(sheet: &Sheet, budget: &Budget<'_>) -> Result<(bool, bo
     if sheet.rules.is_empty() {
         return Ok((false, false));
     }
-    let mut any = false;
+    // 写しの中では `@layer` の順を見ない（[`crate::style::cascade`]）
+    let mut any = !sheet.layers.is_empty();
     for c in sheet.compounds.as_slice() {
         budget.spend(cost::OP_STEP)?;
         if c.prev != NONE {

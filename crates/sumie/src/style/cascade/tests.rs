@@ -315,18 +315,19 @@ fn style_attribute_takes_unitless_lengths() {
     assert_eq!(get(&out, "r", "transform-origin"), None);
 }
 
-/// use・symbol・入れ子の svg の width・height は CSS のプロパティにしない（外側の svg・rect は読む）。`font` の長い値は
-/// 宣言ごとに 1 度だけ分ける。
+/// use・symbol・入れ子の svg の width・height の属性は CSS のプロパティにしない（外側の svg・rect は読む）。規則と `style` 属性の値は、子が
+/// `inherit` で受けるので、どの要素も持つ。`font` の長い値は宣言ごとに 1 度だけ分ける。
 #[test]
 fn geometry_width_height_and_font_once() {
     let svg = format!(
         "<svg {SVG} id=\"o\" width=\"10\"><use id=\"u\" width=\"10\"/><svg id=\"n\" width=\"30\"/><rect id=\"r\" width=\"5\"/></svg>"
     );
-    let out = run(&svg, "use, svg, rect { width: 50px }");
-    assert_eq!(get(&out, "u", "width"), None);
-    assert_eq!(get(&out, "n", "width"), None);
-    assert_eq!(get(&out, "o", "width"), Some("50px"));
-    assert_eq!(get(&out, "r", "width"), Some("50px"));
+    let of = |css: &str| {
+        let out = run(&svg, css);
+        ["u", "n", "o", "r"].map(|id| get(&out, id, "width").map(String::from))
+    };
+    assert_eq!(of("use, svg, rect { width: 50px }"), [(); 4].map(|()| Some("50px".to_string())));
+    assert_eq!(of(""), [None, None, Some("10".to_string()), Some("5".to_string())]);
     // 長い font の値を多くの要素に当てても、手間は要素の数に比例する
     let fams = vec!["a"; 2000].join(",");
     let svg = format!("<svg {SVG}>{}</svg>", "<text/>".repeat(2000));

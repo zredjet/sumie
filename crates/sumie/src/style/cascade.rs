@@ -656,7 +656,7 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>)
 }
 
 /// 範囲（`scope`。[`Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
-/// 足す。`quiet` なら警告を出さない）。
+/// 足す。`shadow` なら `use` の写しの木：[`Out::shadow`]）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 fn cascade_scope<'b>(
     prep: &Prep<'b>,
@@ -666,7 +666,7 @@ fn cascade_scope<'b>(
     matcher: &mut Matcher<'_, 'b>,
     scope: Option<(u32, u32, u32)>,
     acc: Acc<'b>,
-    quiet: bool,
+    shadow: bool,
     budget: &'b Budget<'b>,
 ) -> Result<Acc<'b>, Error> {
     let (lo, hi) = scope.map_or((0, doc.nodes.len() as u32), |(r, e, _)| (r, e));
@@ -695,7 +695,7 @@ fn cascade_scope<'b>(
         warns: acc.warns,
         base: lo,
         idx_base,
-        quiet,
+        shadow,
         box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
         physical: [Slot::empty(); 2],
         logical: false,
@@ -898,8 +898,8 @@ struct Out<'a, 'b> {
     /// 範囲の頭の節（`index` は `idx_base` から、この節からの位置で書く）
     base: u32,
     idx_base: usize,
-    /// 壊れた値の警告を出さない（影の木：属性の値は文書の照合で確かめた。箱のプロパティの警告は出す）
-    quiet: bool,
+    /// `use` の写しの木か：壊れた値の警告を出さず（属性の値は文書の照合で確かめた。箱のプロパティの警告は出す）、`@layer` の順を見ない
+    shadow: bool,
     /// 範囲の節ごとの、CSS の箱のプロパティの効く印（`props::BOX_ROOT` など。`inherit` が親の印を受け継ぐ）
     box_bits: MVec<'b, u8>,
     /// この要素の、物理の名前だけで決めた幅と高さの勝ち（縦書きの組はこれと論理の名前から決める）
@@ -910,7 +910,7 @@ struct Out<'a, 'b> {
 
 impl Out<'_, '_> {
     fn warn_invalid(&mut self, w: Warn) -> Result<(), Error> {
-        if self.quiet {
+        if self.shadow {
             return Ok(());
         }
         self.warns.push(w)
@@ -1001,9 +1001,10 @@ impl Out<'_, '_> {
             return Ok(());
         }
         // 論理の大きさ（inline-size・block-size と -webkit- の名前）は width・height と同じ組でカスケードする（論理と物理の組。
-        // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく g・根の svg などにも写す
+        // 横書き。Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。rect・image・foreignObject だけでなく、どの要素にも写す
         // （子の `width: inherit`・`inline-size: inherit` が受け継ぐ。単位 B の 3・4 回目のレビュー）。入れ子の svg・use・symbol
-        // の width・height は属性なので写さない。縦書きの組（幅は block-size、高さは inline-size）は要素の終わりに決める
+        // も同じ（自分の大きさは属性だけで決まり、木を作る段は計算した値を見ない）。縦書きの組（幅は block-size、高さは
+        // inline-size）は要素の終わりに決める
         let [width, height] = self.short.sizes;
         let phys = match name {
             b"inline-size" | b"-webkit-logical-width" => width,
@@ -1013,8 +1014,6 @@ impl Out<'_, '_> {
         if let Some(id) = phys
             && let Some(n) = self.node()
             && n.ns == NS_SVG
-            && !(matches!(n.local.of(self.input), b"use" | b"symbol")
-                || (n.local.of(self.input) == b"svg" && n.parent != NONE))
         {
             self.logical = true;
             self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
@@ -1041,14 +1040,6 @@ impl Out<'_, '_> {
         if name == b"background-image" && spec.wide == WIDE_NONE {
             let flags = font.map_or(0, |r| r.pad[0]);
             return self.put(prop, key, Specified { pad: [BG_IMAGE_FROM_SHORTHAND | flags, 0, 0], ..spec });
-        }
-        // use・symbol・入れ子の svg の width・height は CSS のプロパティでない（木を作る段が属性として読む）
-        if (name == b"width" || name == b"height")
-            && let Some(n) = self.node()
-            && let local = n.local.of(self.input)
-            && (local == b"use" || local == b"symbol" || (local == b"svg" && n.parent != NONE))
-        {
-            return Ok(());
         }
         if let Some(k) = self.short.sizes.iter().position(|&x| x == Some(prop)) {
             // 横書きの組で論理の名前に負けても、物理の名前だけの勝ちは別に持つ（縦書きの組が使う）
@@ -1308,7 +1299,7 @@ impl Out<'_, '_> {
         let parent_bits = match n.parent {
             NONE => 0,
             p if p >= self.base => self.box_bits.get(p.saturating_sub(self.base) as usize).copied().unwrap_or(0),
-            _ if self.quiet => u8::MAX,
+            _ if self.shadow => u8::MAX,
             _ => 0,
         };
         let mut bits = 0u8;
@@ -1492,8 +1483,8 @@ impl MatchSink for Out<'_, '_> {
     fn rule(&mut self, rule: u32, spec: u32) -> Result<(), Error> {
         let sheet = self.sheet;
         let Some(r) = sheet.rules.as_slice().get(rule as usize) else { return Ok(()) };
-        // 層のない規則は最も強い
-        let rank = if r.layer == NONE {
+        // 層のない規則は最も強い。`use` の写しの中では層を見ず、詳細度と順だけで決める（Chrome と同じ）
+        let rank = if self.shadow || r.layer == NONE {
             u32::MAX
         } else {
             let canon = sheet.layers.as_slice().get(r.layer as usize).map_or(NONE, |l| l.canon);
