@@ -97,7 +97,13 @@ impl SumieFonts {
             system_ui: if system { &[".SF NS"] } else { &[] },
             math: if system { &["STIX Two Math"] } else { &[] },
         };
-        let style = sumie::StyleDefaults { font_family: generic[0].1, generic: families, ..sumie::StyleDefaults::USVG };
+        // 代わりの並びは、Chrome への注ぎ込みと同じに「指定がないときの書体 → フォルダの順」（後ろは、並びのあとに sumie が見る集まりの順）
+        let style = sumie::StyleDefaults {
+            font_family: generic[0].1,
+            generic: families,
+            fallback: one(0),
+            ..sumie::StyleDefaults::USVG
+        };
         Ok(SumieFonts { set, set_ms, style })
     }
 
@@ -337,6 +343,28 @@ mod tests {
         assert_ne!(base, super::mark(&[file("a", b"1"), file("b", b"2")], &inject, "n"), "機械の様子に依る");
         let serif = Inject { fallback: vec!["Times".into()], ..inject.clone() };
         assert_ne!(base, mark(&[file("a", b"1"), file("b", b"2")], &serif), "既定の書体に依る");
+    }
+
+    /// どの名前にも当たらない字は、sumie でも Chrome への注ぎ込みと同じ「指定がないときの書体」で描く（集まりの初めの書体でなく）。
+    #[test]
+    fn names_that_are_missing_fall_back_to_the_default_family() {
+        use sumie::fuzzing::{FontQuery, FontSlope, font_picks};
+        let dir = crate::corpus::workspace_root().join("tests/fonts/resvg");
+        let gate = GateFonts::parse(&dir.display().to_string()).unwrap().unwrap();
+        assert_eq!(gate.inject.fallback[0], TEST_GENERIC[0].1);
+        let query = FontQuery {
+            families: &[("No Such Family", true)],
+            weight: 400.0,
+            stretch: 100.0,
+            slope: FontSlope::Normal,
+            language: "",
+            text: &['a', '\u{2012}'],
+        };
+        let mut faces = Vec::new();
+        font_picks(&gate.sumie.set, &gate.sumie.style, &[query], &mut |_, p| faces.push(p.face as usize)).unwrap();
+        let files = read_files(&[dir]).unwrap();
+        let serif = files.iter().position(|(p, _)| p.ends_with("NotoSerif-Regular.ttf")).unwrap();
+        assert!(!faces.is_empty() && faces.iter().all(|&f| f == serif), "{faces:?} {serif}");
     }
 
     #[test]
