@@ -7,7 +7,7 @@
 use super::Layout;
 use super::gdef::SKIP_MARKS;
 use super::plan::{FeatureRange, FontFeature, Plan, value_at};
-use super::table::search_records;
+use super::table::find_record;
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -177,10 +177,10 @@ impl<'a> Pairs<'a> {
     }
 }
 
-/// 組の並びから、組 `key` の値（同じ組が 2 つあれば、どれか 1 つに決まる）。
+/// 組の並びから、組 `key` の値。
 fn sorted_pair(budget: &Budget<'_>, pairs: &Records<'_>, key: u32) -> Result<Option<i16>, Error> {
-    let i = search_records(budget, pairs, |r| u32_at(r, 0).is_some_and(|v| v < key))?;
-    Ok(pairs.get(i).filter(|r| u32_at(r, 0) == Some(key)).and_then(|r| i16_at(r, 4)))
+    let i = find_record(budget, pairs, |r| Some(key.cmp(&u32_at(r, 0)?)))?;
+    Ok(i.and_then(|i| i16_at(pairs.get(i)?, 4)))
 }
 
 /// 形 2 の分類の表での、字形の値（表の範囲の外なら `None`）。

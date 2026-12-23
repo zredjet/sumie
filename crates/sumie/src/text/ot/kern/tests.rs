@@ -45,6 +45,18 @@ fn class_pairs() {
     assert_eq!(places_by(&two, "cb", ON), "3+509 2+506");
 }
 
+/// 同じ組がいくつもあれば、真ん中から探して初めに当たったもの（`hb-shape` 15.2.0 で測った。Perpetua Titling MT などにある）。
+#[test]
+fn repeated_pairs_stop_at_the_middle() {
+    let many = |before: u16, n: i16| {
+        let list = (0..before).map(|k| (0, k, 2)).chain((1..=n).map(|k| (1, 2, k * 20)));
+        let line = places_by(&spec(vec![(1, KernPairs::Sorted(list.collect()))]), "ab", ON);
+        line.split(' ').next().unwrap().split_once('+').unwrap().1.parse::<i32>().unwrap() - 503
+    };
+    assert_eq!([1, 2, 3, 4, 5, 6, 7].map(|n| many(0, n)), [10, 10, 20, 20, 30, 30, 40]);
+    assert_eq!([1, 2, 3, 4].map(|n| many(3, n)), [10, 10, 20, 10]);
+}
+
 /// 副表の値は足し合わせる（横の並びのものだけ。「最小の値」「上書き」の旗は見ない）。
 #[test]
 fn subtables_add_up() {

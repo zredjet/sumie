@@ -31,6 +31,63 @@ fn searches_pay_first() {
         assert_eq!(search(&none, n, |_| n <= 1 || panic!("払う前に見た")).is_err(), n > 1, "{n}");
         assert!(free(|b| search(b, n, |i| i % 2 == 0)) <= n);
     }
+    for n in [0u16, 1, 16, 17, 4096] {
+        let list: Vec<u8> = (0..n).flat_map(|k| (2 * k + 1).to_be_bytes()).collect();
+        let records = Records::new(&list, 0, usize::from(n), 2);
+        let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+        let place = |key: u16| move |r: &[u8]| Some(key.cmp(&u16_at(r, 0)?));
+        for (k, key) in [(None, 0), (None, 2), (None, 2 * n), ((n > 0).then_some(0), 1), (n.checked_sub(1), 2 * n - 1)]
+        {
+            assert_eq!(find_record(&b, &records, place(key)).unwrap(), k.map(usize::from), "{n} {key}");
+        }
+        assert_eq!(b.work(), 5 * cost::ot_search(u64::from(n)), "{n}");
+        let none = Budget::new(Stage::Build, 0, u64::MAX, &Never);
+        assert_eq!(find_record(&none, &records, |_| (n <= 1).then_some(Ordering::Less)).is_err(), n > 1, "{n}");
+    }
+}
+
+/// 同じ鍵がいくつもあれば、両端を含む範囲の真ん中から探して、初めに当たったもの：カバレッジ・分類の範囲・名前（`hb-shape` 15.2.0 で、前後の
+/// 記録の数を変えて測った）。可変の差し替えだけは初めのもの（`variations` の試験）。
+#[test]
+fn repeated_keys_stop_at_the_middle() {
+    let middle = |n: usize, hits: core::ops::Range<usize>| {
+        let (mut lo, mut hi) = (0, n - 1);
+        loop {
+            let mid = usize::midpoint(lo, hi);
+            match mid {
+                m if m < hits.start => lo = m + 1,
+                m if m >= hits.end => hi = m - 1,
+                m => return m,
+            }
+        }
+    };
+    for before in 0..4u16 {
+        for same in 1..6u16 {
+            for after in 0..4u16 {
+                let n = before + same + after;
+                let key = |k: u16| {
+                    if k < before {
+                        5
+                    } else if k < before + same {
+                        7
+                    } else {
+                        9
+                    }
+                };
+                let want = middle(usize::from(n), usize::from(before)..usize::from(before + same)) as u16;
+                let glyphs = (0..n).fold(Node::new().u16(1).u16(n), |d, k| d.u16(key(k))).build();
+                assert_eq!(find_cover(&glyphs, GlyphId(7)), Some(want));
+                let ranges = (0..n).fold(Node::new().u16(2).u16(n), |d, k| d.u16(key(k)).u16(key(k)).u16(k)).build();
+                assert_eq!(find_cover(&ranges, GlyphId(7)), Some(want));
+                assert_eq!(find_class(&ranges, GlyphId(7)), want);
+                let mut names = n.to_be_bytes().to_vec();
+                (0..n).for_each(|k| names.extend([&[key(k) as u8; 4][..], &(100 + k).to_be_bytes()].concat()));
+                names.resize(200, 0);
+                let found = free(|b| first_tagged(b, &names, 0, &[Tag([7; 4])])).unwrap();
+                assert_eq!(200 - found.len(), usize::from(100 + want));
+            }
+        }
+    }
 }
 
 /// 文字の種類・言語の名前は、探すたびに、1 つ見る分と一覧の探索の分を払う。

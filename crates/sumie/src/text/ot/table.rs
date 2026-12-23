@@ -1,9 +1,11 @@
 //! GSUB・GPOS・GDEF が共有する表の形（OpenType の「Common Table Formats」の章）：カバレッジ・分類の定義・文字の種類と言語の一覧・
 //! feature の一覧・lookup の一覧。
 //!
-//! 2 分の探索は [`search`] だけに書き、見る前に、並びの大きさに応じた手間（`cost::ot_search`）を払う。ほかは読むだけで払わない（呼び手の
-//! 1 歩に入る）。
+//! 2 分の探索は [`search`]（求めや字の範囲の並び）と [`find_record`]（書体の表の記録）だけに書き、見る前に、並びの大きさに応じた手間
+//! （`cost::ot_search`）を払う。ほかは読むだけで払わない（呼び手の 1 歩に入る）。
 //! 並びの順が崩れた表でも、探索は止まる（見つからないか、どれか 1 つに決まる）。壊れた所は「ない」。
+
+use core::cmp::Ordering;
 
 use crate::budget::Budget;
 use crate::cost;
@@ -13,7 +15,7 @@ use crate::font::bytes::{Records, offset16_at, offset32_at, tail, u16_at};
 use crate::font::sfnt::Tag;
 
 /// 並べた `n` 個のうち、`before(i)`（求めるものが `i` 番目より後ろか）が偽になる最初の番号（なければ `n`）。見る前に、数に応じた手間を
-/// 払う（`cost::ot_search`）。`text::ot` の 2 分の探索は、表の記録も、求めや字の範囲の並びも、すべてここを通る（ほかに書くと、
+/// 払う（`cost::ot_search`）。`text::ot` の 2 分の探索は、すべてここか [`find_record`] を通る（ほかに書くと、
 /// `tests/mutate_shape_ot.rs` の `loops_pay_or_say_why` が落ちる）。
 pub(super) fn search(budget: &Budget<'_>, n: usize, before: impl Fn(usize) -> bool) -> Result<usize, Error> {
     budget.spend(cost::ot_search(n as u64))?;
@@ -30,27 +32,48 @@ pub(super) fn search(budget: &Budget<'_>, n: usize, before: impl Fn(usize) -> bo
     Ok(lo)
 }
 
-/// 記録の並びから、`before`（求めるものがこの記録より後ろか）が偽になる最初の記録の番号（なければ数と同じ）。
-pub(super) fn search_records(
+/// 書体の表の記録の並びから、求めるものの番号。`place` は、求めるものが、この記録より前か・ここか・後ろか。[`search`] と同じ手間を先に
+/// 払う。
+///
+/// 両端を含む範囲の真ん中（(始めの番号 ＋ 終わりの番号) ÷ 2 の切り捨て）を見て、当たった所で止まる：同じ鍵が 2 つある並びで、どれに
+/// 当たるかがこれで決まる（`hb-shape` 15.2.0 と同じ。Perpetua Titling MT の `kern` の組、PT Sans のカバレッジなどにある）。
+pub(super) fn find_record(
     budget: &Budget<'_>,
     records: &Records<'_>,
-    before: impl Fn(&[u8]) -> bool,
-) -> Result<usize, Error> {
-    search(budget, records.len(), |i| records.get(i).is_some_and(&before))
+    place: impl Fn(&[u8]) -> Option<Ordering>,
+) -> Result<Option<usize>, Error> {
+    budget.spend(cost::ot_search(records.len() as u64))?;
+    let (mut lo, mut hi) = (0usize, records.len());
+    // 手間：上で、件数の桁に応じて払った（回るのは、桁の数か、それより 1 つ多いだけ）
+    while let Some(last) = hi.checked_sub(1).filter(|&last| lo <= last) {
+        let mid = lo.midpoint(last);
+        match records.get(mid).and_then(&place) {
+            Some(Ordering::Equal) => return Ok(Some(mid)),
+            Some(Ordering::Greater) => lo = mid.saturating_add(1),
+            _ => hi = mid,
+        }
+    }
+    Ok(None)
 }
 
 /// 頭の 2 バイトの数の順に並ぶ記録から、`key` の記録。
 pub(super) fn find16<'a>(budget: &Budget<'_>, records: &Records<'a>, key: u16) -> Result<Option<&'a [u8]>, Error> {
-    let i = search_records(budget, records, |r| u16_at(r, 0).is_some_and(|v| v < key))?;
-    Ok(records.get(i).filter(|r| u16_at(r, 0) == Some(key)))
+    let i = find_record(budget, records, |r| Some(key.cmp(&u16_at(r, 0)?)))?;
+    Ok(i.and_then(|i| records.get(i)))
 }
 
 /// 始まり・終わり・値（2 バイトずつ）の範囲の並びから、`g` の入る範囲の始まりと値。
 fn find_range(budget: &Budget<'_>, d: &[u8], g: u16) -> Result<Option<(u16, u16)>, Error> {
     let ranges = Records::new(d, 4, u16_at(d, 2).map_or(0, usize::from), 6);
-    let i = search_records(budget, &ranges, |r| u16_at(r, 2).is_some_and(|end| end < g))?;
-    let found = ranges.get(i).and_then(|r| u16_at(r, 0).zip(u16_at(r, 4)));
-    Ok(found.filter(|(start, _)| *start <= g))
+    let i = find_record(budget, &ranges, |r| {
+        let (start, end) = u16_at(r, 0).zip(u16_at(r, 2))?;
+        Some(match () {
+            () if g < start => Ordering::Less,
+            () if g > end => Ordering::Greater,
+            () => Ordering::Equal,
+        })
+    })?;
+    Ok(i.and_then(|i| ranges.get(i)).and_then(|r| u16_at(r, 0).zip(u16_at(r, 4))))
 }
 
 /// カバレッジの表 `d` の中の、字形の番号（なければ `None`）。
@@ -58,8 +81,7 @@ pub(super) fn cover_index(budget: &Budget<'_>, d: &[u8], g: GlyphId) -> Result<O
     Ok(match u16_at(d, 0) {
         Some(1) => {
             let glyphs = Records::new(d, 4, u16_at(d, 2).map_or(0, usize::from), 2);
-            let i = search_records(budget, &glyphs, |r| u16_at(r, 0).is_some_and(|v| v < g.0))?;
-            glyphs.get(i).filter(|r| u16_at(r, 0) == Some(g.0)).and_then(|_| u16::try_from(i).ok())
+            find_record(budget, &glyphs, |r| Some(g.0.cmp(&u16_at(r, 0)?)))?.and_then(|i| u16::try_from(i).ok())
         }
         Some(2) => find_range(budget, d, g.0)?.and_then(|(start, index)| index.checked_add(g.0.saturating_sub(start))),
         _ => None,
@@ -201,9 +223,8 @@ fn first_tagged<'a>(budget: &Budget<'_>, d: &'a [u8], at: usize, tags: &[Tag]) -
     let records = Records::new(d, at.saturating_add(2), u16_at(d, at).map_or(0, usize::from), 6);
     for tag in tags {
         budget.spend(cost::OP_STEP)?;
-        let i = search_records(budget, &records, |r| r.first_chunk::<4>().is_some_and(|t| *t < tag.0))?;
-        let own = records.get(i).filter(|r| r.first_chunk::<4>() == Some(&tag.0));
-        if let Some(r) = own {
+        let i = find_record(budget, &records, |r| Some(tag.0.cmp(r.first_chunk::<4>()?)))?;
+        if let Some(r) = i.and_then(|i| records.get(i)) {
             return Ok(Some(offset16_at(r, 4).and_then(|to| tail(d, to)).unwrap_or(&[])));
         }
     }

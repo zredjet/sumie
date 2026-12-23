@@ -1,7 +1,7 @@
 //! 可変の条件で feature の表を差し替える（OpenType の FeatureVariations）。正規化した座標が条件の組に合う最初の行の、差し替えの表を
 //! 使う。知らない形の条件は、合わないとみなす。
 
-use super::table::{find16, pointed32};
+use super::table::{pointed32, search};
 use crate::budget::Budget;
 use crate::error::Error;
 use crate::font::Coord;
@@ -76,9 +76,11 @@ impl<'a> Substitution<'a> {
         Some(Substitution { d, rows: Records::new(d, 6, usize::from(u16_at(d, 4)?), 6) })
     }
 
-    /// `i` 番目の feature の、差し替えた表（差し替えなければ `None`）。
+    /// `i` 番目の feature の、差し替えた表（差し替えなければ `None`）。同じ番号が 2 つあれば、初めのもの（`hb-shape` 15.2.0 と同じ）。
     pub(super) fn feature(&self, budget: &Budget<'_>, i: u16) -> Result<Option<&'a [u8]>, Error> {
-        Ok(find16(budget, &self.rows, i)?.and_then(|r| pointed32(self.d, r, 2)))
+        let number = |k| self.rows.get(k).and_then(|r| u16_at(r, 0));
+        let k = search(budget, self.rows.len(), |k| number(k).is_some_and(|v| v < i))?;
+        Ok(self.rows.get(k).filter(|_| number(k) == Some(i)).and_then(|r| pointed32(self.d, r, 2)))
     }
 }
 
