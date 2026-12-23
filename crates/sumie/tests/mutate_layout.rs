@@ -59,6 +59,12 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("long", mixed([LONG | 3, 0], 0x11, 60, 20, 7, 300)),
         ("deep", mixed([DEEP | 1, 0], 0, 100, 60, 8, 500)),
         ("limited", mixed([LIMIT | 1, 9], 0, 60, 20, 9, 300)),
+        // 文の頭の空白 1 つと 2 つ。`x`・`y` はなく、字の間と `textLength` か、`dx` と、内側の要素の `rotate`
+        ("indent-1", [&[1, 1, 0x10, 1, 2, 24, 1, 0, 0xff, 0x20, 5][..], &noise(12, 24)].concat()),
+        (
+            "indent-2",
+            [&[0, 2, 0, 24, 2, 0, 0xff, 0x04, 2, 1, 2, 3, 0x0c, 9, 0x10, 1, 4, 5][..], &noise(13, 24)].concat(),
+        ),
         // `textLength` の入れ子で、途中の位置が 10¹¹ を超える
         ("far", [&[1, 0, 53, 60, 117, 48, 189][..], &[36; 150]].concat()),
     ]
@@ -115,7 +121,9 @@ fn layout_seeds_reach_the_end() {
         assert_eq!(out.limited, name == "limited", "{name}");
         assert_eq!(
             out.compared,
-            name.starts_with("mixed") || matches!(name, "empty" | "one" | "precise" | "far"),
+            name.starts_with("mixed")
+                || name.starts_with("indent")
+                || matches!(name, "empty" | "one" | "precise" | "far"),
             "{name} {out:?}"
         );
     }
@@ -126,19 +134,21 @@ fn layout_survives_seeded_mutations() {
     let seeds = seeds();
     let seeds: Vec<&[u8]> = seeds.iter().map(|(_, d)| &d[..]).collect();
     let all = cases(0x5eed_0701, 20_000, &seeds, DICT, 600);
-    let [mut limited, mut compared, mut fitted, mut many] = [0usize; 4];
+    let [mut limited, mut compared, mut fitted, mut many, mut indented] = [0usize; 5];
     for (n, case) in all.iter().enumerate() {
         let (out, heap) = measure(|| text_layout_ops(case));
         assert_ok(&out, &heap, &format!("{n} 件目 {case:02x?}"));
         limited += usize::from(out.limited);
         compared += usize::from(out.compared);
         fitted += usize::from(out.compared && out.fitted);
+        indented += usize::from(out.indented);
         many += usize::from(out.compared && out.pieces > 8 && out.pieces < out.chars);
     }
     // どの道も十分に通る
     let n = all.len();
     assert!(limited > n / 100 && limited < n / 2, "上限で止まった件 {limited}");
     assert!(compared > n / 4 && fitted > n / 8 && many > n / 8, "{compared}・{fitted}・{many}");
+    assert!(indented > n / 50, "頭の空白の後ろで切れた件 {indented}");
 }
 
 /// 割り当てと並べた結果のビットが、どのターゲットでも同じ（D1）：種と変異（どちらも、端の数と破った範囲を含む）の全部の数のダイジェスト。
@@ -151,7 +161,7 @@ fn layouts_have_the_pinned_bits() {
     for case in cases(0x5eed_0702, 4_000, &seeds, DICT, 600) {
         all = (all ^ text_layout_ops(&case).digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "be93568bb785dde2");
+    assert_eq!(format!("{all:016x}"), "f677202d4189a32b");
 }
 
 /// 決まった回数だけ読んだら立つ中止の印。

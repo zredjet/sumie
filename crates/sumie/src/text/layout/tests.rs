@@ -475,7 +475,7 @@ fn leading_spaces_stand_alone_when_wrapped() {
     assert_eq!(cuts(" ^ab"), (vec![], vec![0, 1]));
     assert_eq!(cuts("~ ab"), (vec![], vec![0]));
     assert_eq!(joiner_cuts("  ab", &[at_chars(0, 4).keeps()], &[0]).1, [0]);
-    // 節をまたがない。2 字目より後ろのどこかに `x`・`y` を書くと、切れない
+    // 節をまたがない。2 字目から後ろのどこかに `x`・`y` を書くと、切れない
     let parted = |s: At| joiner_cuts("  ab", &[wrap(at_chars(0, 4)), s], &[0, 3]).1;
     assert_eq!(parted(at_chars(3, 4)), [0, 2, 3]);
     assert_eq!(parted(at_chars(3, 4).x(&[9.0])), [0, 3]);
@@ -545,7 +545,7 @@ fn written_positions_keep_the_joiner_attached() {
     let held = at_chars(0, 5).x(&ONES[..2]).keeps();
     assert_eq!(joiner_cuts("ab~cd", &[held], &[0]), (vec![], vec![0, 1]));
     // 節の頭の記号は、前の節の U+200C に付いたものと数えない
-    assert_eq!(joiner_cuts("a~^b~c", &[at_chars(0, 6).keeps(), at_chars(2, 6).y(&ONES[..2])], &[0, 2]).0, [1]);
+    assert_eq!(joiner_cuts("a~^b~c", &[at_chars(0, 6), at_chars(2, 6).y(&ONES[..2]).keeps()], &[0, 2]).0, []);
     // 節が替われば、また切れる
     assert_eq!(joiner_cuts("ab~cd~e", &[at_chars(0, 7).x(&ONES[..2]).keeps()], &[0, 3]).0, [5]);
 }
@@ -905,9 +905,10 @@ fn sizes_are_cut_on_screen() {
     assert!(near(size(45.0, 1.0, marks::SMALL, false).size, 32.0));
     // 画面の px にしてから 0.7 を掛ける（先に 0.7 を掛けると、f32 の積は 31 と 74 になる）
     assert_eq!((size(18.0, 2.5, marks::SMALL, false).px, size(100.0, 1.05, marks::SMALL, false).px), (32.0, 73.0));
-    // `size × scale` では、ちょうどに戻らない（29.999…）
-    let look = size(25.0, 1.2, 0, false);
-    assert_eq!((look.px, look.scale), (30.0, 1.2));
+    // `size × scale` では、ちょうどに戻らない（14.399999999999999）
+    let look = size(12.0, 1.2, 0, false);
+    assert_eq!((look.px, look.scale), (14.4, 1.2));
+    assert_ne!(look.size * look.scale, look.px);
     // 先に 0.01 px へ切り捨てると 12.495 → 12 になる
     assert!(near(size(17.8589, 1.0, marks::SMALL, false).size, 13.0));
     // 合成の太字の量も、画面の大きさで決まる（9 px 以下 1/24、36 px 以上 1/32）
@@ -972,6 +973,10 @@ fn limits_are_fixed() {
     // 字の幅 5 と字の間。単精度に丸めてから切り上げるか、そのままか
     let width = |v: f64| lay(&Case::new("a", &[at_chars(0, 1)]).style(|s| s.letter_spacing = v - 5.0)).pieces[0].width;
     assert_eq!((width(two(25) - 3.0), width(two(25) + 1.0)), (two(25) - 4.0, two(25) + 1.0));
+    // f32 であふれる送りは、丸めずに使う（字の間 2⁹⁰ × 倍率 2⁵⁰ の 2 字）
+    let mut far = Case::new("aa", &[at_chars(0, 2)]).style(|s| s.letter_spacing = 2.0f64.powi(90));
+    far.scale = two(50);
+    assert_eq!(lay(&far).pieces[0].width, two(91));
     let scale = |v: f64| {
         let mut c = Case::new("a", &[at_chars(0, 1)]);
         c.scale = v;

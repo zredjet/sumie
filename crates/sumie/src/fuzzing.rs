@@ -5697,6 +5697,8 @@ pub struct TextLayoutOutcome {
     pub pieces: usize,
     pub compared: bool,
     pub fitted: bool,
+    /// 素朴な求め方と照らした文に、頭の空白のすぐ後ろで切れる所（[`splits_after_indent`]）があったか
+    pub indented: bool,
     /// 割り当てと並べた結果の、すべての数のビットのダイジェスト（FNV-1a）
     pub digest: u64,
 }
@@ -5829,9 +5831,12 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
         pieces: 0,
         compared: false,
         fitted: false,
+        indented: false,
         digest: 0,
     };
-    let r = run_text_layout(&budget, data.get(2..).unwrap_or(&[]), flags, &mut out);
+    // 手間の上限に使わなければ、2 バイト目は頭の空白の形
+    let indent = if flags & PLACE_LIMIT == 0 { data.get(1).copied().unwrap_or(0) } else { 0 };
+    let r = run_text_layout(&budget, data.get(2..).unwrap_or(&[]), flags, indent, &mut out);
     out.check = match r {
         Ok(Check::Violation(v)) => Check::Violation(v),
         Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
@@ -5906,10 +5911,12 @@ const PLACE_STYLE: crate::text::input::TextStyle = {
     }
 };
 
+/// `indent` は、文の頭に置く空白の数（下の 2 ビット）と、それを含む要素の空白の残し方（次のビット）。
 fn run_text_layout<'b>(
     budget: &'b Budget<'b>,
     data: &[u8],
     flags: u8,
+    indent: u8,
     out: &mut TextLayoutOutcome,
 ) -> Result<Check, Error> {
     use crate::font::{CoordsNo, FaceNo, GlyphId};
@@ -6009,8 +6016,14 @@ fn run_text_layout<'b>(
         let k = i.checked_rem(tail.len()).and_then(|i| tail.get(i)).copied().unwrap_or(0);
         kinds.push(k)?;
         let c = PLACE_CHARS.get(usize::from(k & 0xf)).copied().unwrap_or('a');
+        let c = if i < usize::from(indent & 3) { ' ' } else { c };
         style = if i == 0 || k >> 4 == 15 { u32::from(k & 3) } else { style };
         chars.push(TextChar { c, style, placed: false, apart: false, pad: [0; 2] })?;
+    }
+    if indent & 3 != 0 {
+        for s in spans.as_mut_slice().iter_mut().filter(|s| s.chars.from <= u32::from(indent & 3)) {
+            s.keeps = if indent & 4 == 0 { KeptSpaces::Wrap } else { KeptSpaces::Pre };
+        }
     }
     if broken {
         for (s, &k) in spans.as_mut_slice().iter_mut().zip(tail.iter().rev().cycle()) {
@@ -6154,6 +6167,7 @@ fn run_text_layout<'b>(
     }
     let Some(naive) = naive_layout(budget, &input, &shaped, &place)? else { return Ok(Check::Ok) };
     (out.compared, out.fitted) = (true, fitted > 0);
+    out.indented = (0..4u32.min(end)).any(|i| splits_after_indent(&input, &place, i));
     let mut sizes = laid.runs.as_slice().iter().zip(naive.sizes.as_slice());
     if naive.sizes.len() != laid.runs.len() || sizes.any(|(r, n)| math::max(r.size - n, n - r.size) > 1e-9) {
         return Ok(Check::Violation("区切りの大きさが、素朴な求め方と違う"));
@@ -6203,7 +6217,8 @@ fn run_text_layout<'b>(
 /// 並べた結果の数が、どんな入力でも有限で、±2⁹⁶ の内にある。
 fn check_numbers(laid: &crate::text::layout::TextLayout<'_>) -> Option<&'static str> {
     let near = |v: &f64| math::max(*v, -*v) <= (1u128 << 96) as f64;
-    if !laid.runs.as_slice().iter().all(|r| near(&r.size) && r.size >= 0.0 && r.scale.is_finite() && r.scale > 0.0) {
+    let sizes = |r: &crate::text::layout::RunLook| near(&r.size) && r.size >= 0.0 && near(&r.px) && r.px >= 0.0;
+    if !laid.runs.as_slice().iter().all(|r| sizes(r) && r.scale.is_finite() && r.scale > 0.0) {
         return Some("大きさか倍率が、有限でないか、大きすぎるか、負");
     }
     let mut pieces = laid.pieces.as_slice().iter();
@@ -6808,7 +6823,7 @@ pub struct TextCell {
     pub tail: bool,
     /// 縮めた大文字の区切りか
     pub small: bool,
-    /// 倍率が 1 でない節の頭で、組みが切れるか
+    /// ここで組みが切れるか（倍率が 1 でないときの直の親が替わる節の頭と、一部の U+200C）
     pub apart: bool,
     /// 幅を切り上げる単位の倍率
     pub scale: f64,

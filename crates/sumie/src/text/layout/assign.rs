@@ -9,8 +9,8 @@
 //! - U+200C の前では、倍率によらず組みを切る（[`TextChar::apart`]）所が 2 つある。1 つは文字の節の頭。もう 1 つは、空白を残す書き方
 //!   （[`PlaceSpan::keeps`]）の節の途中で、ここは文字の節の頭と同じに扱う（かけらも切る）。ただし、節の途中の字に `x`・`y` を書くと、そこから
 //!   節の終わりまでは切らない（U+200C とそれに付いた字のすぐ後ろの字に書いたものは数えない）
-//! - [`KeptSpaces::Wrap`] の、文の頭に続く空白のすぐ後ろは、文字の節の頭と同じに扱う：かけらだけを切り、組みは続く（同じ節の中だけ。文の 2 字目
-//!   より後ろのどこかに `x`・`y` を書けば、切らない）。すぐ後ろが結合の記号なら、節の境をまたぐまとまりの残りになる
+//! - [`KeptSpaces::Wrap`] の、文の頭に続く空白のすぐ後ろは、文字の節の頭と同じに扱う：かけらだけを切り、組みは続く（空白は U+0020 だけで、同じ節の
+//!   中だけ。文の 2 字目から後ろのどこかに `x`・`y` を書けば、切らない）。すぐ後ろが結合の記号なら、節の境をまたぐまとまりの残りになる
 //! - かけらは、文字の節の頭・位置か回転を書いた字・`textLength`（`spacing`）の中の字と、その直後の字・上の 2 つの所で切れる
 
 use super::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, Toll, at, bounded, number, usable_scale};
@@ -125,7 +125,7 @@ pub(crate) fn assign_places<'b>(
     let scaled = usable_scale(place.scale) != 1.0;
     // この節で、`x`・`y` を書いた字の後ろか・前の字が U+200C（かそれに付いた字）か
     let (mut held, mut after_joiner) = (false, false);
-    // 文の頭から空白だけが続いているか・その空白のすぐ後ろの字・2 字目より後ろに `x`・`y` を書いた字があるか
+    // 文の頭から空白だけが続いているか・その空白のすぐ後ろの字・2 字目から後ろに `x`・`y` を書いた字があるか
     let (mut leading, mut indent, mut parted) = (true, None, false);
     for ((no, c), p) in (0..count).zip(chars.iter_mut()).zip(out.as_mut_slice()) {
         toll.step(budget)?;
