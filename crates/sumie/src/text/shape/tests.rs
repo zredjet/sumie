@@ -1272,6 +1272,23 @@ fn the_first_cluster_survives_a_deleted_glyph() {
     }
 }
 
+/// 大文字にすると落ちる印が並びの頭にあれば、そのまとまりも次の字形に移す（ファズの見つけた形）。ギリシャ語の記号は、写した全体の字の数が
+/// 変わらないときだけ落ちる（下付きのイオタが 1 字増やす）。
+#[test]
+fn a_mark_dropped_by_greek_capitals_hands_over_its_cluster() {
+    let mut doc = Doc::default();
+    let s = doc.style(&["Main"], "el", |s| s.caps = CapsVariant::AllSmallCaps);
+    doc.text(s, "\u{3b1}|\u{342}\u{1fb3}");
+    let seen = with(&doc, &font_set(&[main("\u{391}\u{399}")]), |out| {
+        let row = |r: &ShapedRun| {
+            let own = r.glyphs.of(out.glyphs.as_slice()).iter().map(|g| (g.id.0, g.cluster, g.source));
+            ((r.chars.from, r.chars.to), own.collect::<Vec<_>>())
+        };
+        out.runs.as_slice().iter().map(row).collect::<Vec<_>>()
+    });
+    assert_eq!(seen, [((0, 1), vec![(1, 0, 0)]), ((1, 3), vec![(1, 1, 2), (2, 1, 2)])]);
+}
+
 /// 軸の値は、値の組の比べと同じ f32 で書体に渡す（同じ番号の値の組が、どちらを先に組んでも同じ送りになる）。文字の大きさは、`opsz` の軸のある
 /// 書体でだけ座標を変える。
 #[test]

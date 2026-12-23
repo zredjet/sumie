@@ -536,16 +536,16 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if found & REFUSED != 0 {
             out.glyphs.truncate(glyphs_from);
         }
-        // 1 字ずつ組む書体で、頭の字の字形が残らなければ、そのまとまりは次の字形に移す（ひと続きに組む書体では、中で移している）
-        if let Some(head) = self.room.norm.as_slice().first().filter(|_| item.single) {
-            let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
-            let first = rest.first().map(|g| g.cluster);
+        // 並びの頭の字の字形がなければ（書体が消した字・大文字にすると落ちる印）、そのまとまりは次の字形に移す
+        let head = keep.from.max(item.chars.from);
+        let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
+        if let Some(first) = rest.first().map(|g| g.cluster).filter(|&c| c > head) {
             for g in rest {
                 budget.spend(1)?;
-                if Some(g.cluster) != first {
+                if g.cluster != first {
                     break;
                 }
-                g.cluster = g.cluster.min(head.cluster);
+                g.cluster = head;
             }
         }
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
@@ -1196,24 +1196,10 @@ impl Placed<'_> {
                 sum.extra = sum.extra.saturating_add(i64::from(*extra));
             }
         }
-        // 頭で消した字形のまとまりは、次の字形に移す
-        let (mut lost, mut renamed): (Option<u32>, Option<(u32, u32)>) = (None, None);
-        let mut any = false;
         let rows = self.glyphs.iter().zip(self.pos).zip(self.extra.iter().zip(self.owns));
         for (k, ((g, p), (&extra, &own))) in rows.enumerate() {
             budget.spend(cost::SHAPE_CHAR)?;
-            if g.id == DELETED {
-                if !any && lost.is_none() {
-                    lost = Some(g.cluster);
-                }
-                continue;
-            }
-            if !any && let Some(to) = lost {
-                renamed = Some((g.cluster, to.min(g.cluster)));
-            }
-            any = true;
-            let cluster = renamed.filter(|r| r.0 == g.cluster).map_or(g.cluster, |r| r.1);
-            if cluster < keep.from || cluster >= keep.to {
+            if g.id == DELETED || g.cluster < keep.from || g.cluster >= keep.to {
                 continue;
             }
             let root = self.roots.get(k).and_then(|&r| usize::try_from(r).ok()).filter(|&r| r != k);
@@ -1241,8 +1227,8 @@ impl Placed<'_> {
             out.push(RunGlyph {
                 id: g.id,
                 flags,
-                cluster,
-                source: source.map_or(cluster, |n| n.source),
+                cluster: g.cluster,
+                source: source.map_or(g.cluster, |n| n.source),
                 pos,
                 tracks: u32::try_from(at).unwrap_or(u32::MAX),
             })?;
