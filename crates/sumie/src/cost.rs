@@ -393,7 +393,7 @@ pub(crate) const VAR_DELTA: u64 = 4;
 #[allow(dead_code, reason = "text::steps（O・K）が払う")]
 pub(crate) const SHAPE_STEP: u64 = 8;
 /// 組版の軽い仕事 1 個（lookup の中身 1 つを開いて、字形がカバレッジにあるかを見る）。
-#[allow(dead_code, reason = "text::steps（O・K）が払う")]
+#[allow(dead_code, reason = "text::steps（O）が払う")]
 pub(crate) const SHAPE_LIGHT: u64 = 4;
 
 // M5 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）

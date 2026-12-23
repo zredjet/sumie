@@ -11,15 +11,16 @@ use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
 
-/// 見えない字（[`invisible`]）の旗。H が字から付け、O が文脈の照合で飛ばし、H が組んだあとの送りを 0 にして、字形も描かない。GSUB が置き換えた
-/// 字形からは外れ（[`GlyphBuffer::replace`]）、`morx` が置き換えた字形には残る。
+/// 見えない字（[`invisible`]）の旗。H が字から付け、O が照合・記号の相手・詰めで、K が対のカーニングで飛ばし、H が組んだあとの送りを 0 にして、
+/// 字形も描かない。GSUB が置き換えた字形からは外れ（`ot::gdef::reclassed`）、`morx` が置き換えた字形には残る。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const IGNORABLE: u16 = 1;
 
 /// 見えない字のうち、つながない印（ZWNJ）・つなぐ印（ZWJ）・ほかの字に効いて飛ばしてはいけないもの（モンゴル文字の異体字の印・
 /// タグの字・記号の並べ替えを止めている CGJ（U+034F）：すぐ前の字の結合のクラスが、すぐ後ろの字の 0 でないクラスより大きいもの。ほかの
 /// CGJ は飛ばしてよい。`hb-shape` 15.2.0 の動き。分解と並べ替えをしたあとの並びで、並べ替えに使うのと同じクラスで比べる：本家のクラスは、タイ・
-/// テルグ・チベット・ヘブライ・アラビアの記号で Unicode のものと違う）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合で飛ばすかを決めるのに見る。
+/// テルグ・チベット・ヘブライ・アラビアの記号で Unicode のものと違う）。H が [`IGNORABLE`] に重ねて付け、O が、GSUB の照合と、
+/// GPOS で記号の相手を探すとき（ZWJ だけ）に、飛ばすかを決めるのに見る。AAT（K）は見ない。
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const ZWNJ: u16 = 2;
 #[allow(dead_code, reason = "H が付け、O が見る")]
@@ -27,7 +28,7 @@ pub(crate) const ZWJ: u16 = 4;
 #[allow(dead_code, reason = "H が付け、O が見る")]
 pub(crate) const HIDDEN: u16 = 8;
 
-/// 合字の部分への結び（O が付ける。ほかは 0 のまま）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
+/// 合字の部分への結び（O が付ける。AAT では、`morx` が消した字形の、消える前の番号を `no` に置く。ほかは 0 のまま）。合字にまとめたあとも、間にあった結合の記号がどの部分に付くかを覚える。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Lig {
