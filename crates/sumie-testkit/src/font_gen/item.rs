@@ -41,6 +41,28 @@ pub struct ItemCase {
     pub spans: Vec<ItemCaseSpan>,
 }
 
+/// `font-feature-settings` の並び。
+type Features = &'static [([u8; 4], u32)];
+
+/// 約物の詰めに効く値の組（`text-spacing-trim` の番号・feature・`proportional-width` か）。
+const ITEM_TRIMS: [(u8, Features, bool); 15] = [
+    (0, &[], false),
+    (1, &[], false),
+    (2, &[], false),
+    (0, &[], false),
+    (1, &[(*b"palt", 1)], false),
+    (2, &[], false),
+    (0, &[(*b"palt", 1)], false),
+    (0, &[(*b"palt", 1), (*b"halt", 0)], false),
+    (2, &[(*b"kern", 1), (*b"palt", 0)], false),
+    (0, &[], false),
+    (0, &[(*b"palt", 1), (*b"kern", 1), (*b"palt", 0)], false),
+    (2, &[(*b"valt", 0), (*b"valt", 3)], false),
+    (0, &[(*b"pwid", 0)], true),
+    (0, &[(*b"chws", 1), (*b"fwid", 1)], false),
+    (2, &[(*b"twid", 1)], false),
+];
+
 /// 値の組 1 つと、その字。
 #[derive(Debug, Clone)]
 pub struct ItemCaseSpan {
@@ -51,6 +73,9 @@ pub struct ItemCaseSpan {
     /// `font-variant-caps` と `text-spacing-trim` の番号・`letter-spacing`
     pub caps: u8,
     pub trim: u8,
+    /// `font-feature-settings`（名前と値）と、`font-variant-east-asian: proportional-width` か
+    pub features: Features,
+    pub proportional: bool,
     pub spacing: f64,
     pub synthesis: [bool; 3],
     pub text: Vec<char>,
@@ -181,6 +206,8 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             language: "",
             caps: 0,
             trim: 0,
+            features: &[],
+            proportional: false,
             spacing: 0.0,
             synthesis: [true; 3],
             text: vec![],
@@ -205,7 +232,7 @@ pub fn item_case(data: &[u8]) -> ItemCase {
             s.caps = d.pick(&[0, 0, 0, 1, 2, 3, 4, 5, 6]);
         }
         if all || change == 6 {
-            s.trim = d.pick(&[0, 1, 2]);
+            (s.trim, s.features, s.proportional) = d.pick(&ITEM_TRIMS);
         }
         if all || change == 7 {
             s.spacing = d.pick(&[0.0, 0.0, -0.0, 1.5]);

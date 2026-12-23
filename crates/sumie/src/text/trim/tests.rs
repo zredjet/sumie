@@ -19,6 +19,7 @@ use crate::font::set::{FontKey, FontSet, FontSource};
 use crate::font::spec::cjk_lang;
 use crate::limits::FontLimits;
 use crate::mem::MVec;
+use crate::text::input::{FeatureValue, TextRange};
 use crate::text::tests::{Doc, budget, digest, every_char};
 
 use Punct::{Middle, NarrowClose, NarrowOpen, None as No, WideClose, WideOpen};
@@ -369,6 +370,92 @@ fn runs_of_punctuation() {
     ] {
         assert_eq!(marked(text), want, "{text}");
     }
+}
+
+/// `font-feature-settings` の並び（名前と値）。
+type Settings<'a> = &'a [(&'a [u8; 4], u32)];
+
+/// 字の幅を自分で決める値の組の字は、詰めない。見るのは詰める字の側だけ（`」「`・`・「`・`「「` は後の字、`））`・`」・`・`」。` は前の字）。
+#[test]
+fn styles_that_fix_their_widths() {
+    let mark = |parts: &[(&str, SpacingTrim, Settings<'_>, u32)]| {
+        let mut doc = Doc::default();
+        for &(text, trim, list, variants) in parts {
+            let from = doc.features.len() as u32;
+            doc.features.extend(list.iter().map(|&(tag, value)| FeatureValue { tag: Tag(*tag), value }));
+            let features = TextRange { from, to: doc.features.len() as u32 };
+            let no = doc.style(&[], "", |s| (s.trim, s.features, s.variants) = (trim, features, variants));
+            doc.text(no, text);
+        }
+        let b = budget();
+        let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+        let one = |(c, &t): (&crate::text::input::TextChar, &bool)| if t { format!("[{}]", c.c) } else { c.c.into() };
+        doc.chars.iter().zip(out.as_slice()).map(one).collect::<String>()
+    };
+    use SpacingTrim::{Normal, SpaceAll, TrimStart};
+    let text = "漢」「字）。漢（「字、。";
+    let (usual, all) = ("漢」[「]字[）]。漢（[「]字[、]。", text);
+    let one = |list: Settings<'_>, variants: u32| mark(&[(text, Normal, list, variants)]);
+    for tag in [b"halt", b"hwid", b"palt", b"pwid", b"qwid", b"twid", b"valt", b"vhal", b"vpal"] {
+        assert_eq!(one(&[(tag, 1)], 0), all, "{tag:?}");
+        assert_eq!(one(&[(tag, 2)], 0), all, "{tag:?}");
+        assert_eq!(one(&[(tag, 0)], 0), usual, "{tag:?}");
+        // 同じ名前は後の値
+        assert_eq!(one(&[(tag, 1), (b"kern", 1), (tag, 0)], 0), usual, "{tag:?}");
+        assert_eq!(one(&[(tag, 0), (b"kern", 0), (tag, 1)], 0), all, "{tag:?}");
+    }
+    assert_eq!(one(&[(b"palt", 1), (b"halt", 0)], 0), all);
+    for tag in
+        [b"fwid", b"ruby", b"vert", b"vrt2", b"chws", b"vchw", b"kern", b"trad", b"jp78", b"ss01", b"liga", b"tnum"]
+    {
+        assert_eq!(one(&[(tag, 1)], 0), usual, "{tag:?}");
+    }
+    use crate::text::input::variants::{FULL_WIDTH, JIS78, PROPORTIONAL_WIDTH, RUBY, SIMPLIFIED};
+    assert_eq!(one(&[], PROPORTIONAL_WIDTH), all);
+    assert_eq!(one(&[(b"pwid", 0)], PROPORTIONAL_WIDTH | RUBY), all);
+    assert_eq!(one(&[], FULL_WIDTH | JIS78 | RUBY), usual);
+    assert_eq!(one(&[], SIMPLIFIED), usual);
+    // 片側だけ
+    let on: Settings<'_> = &[(b"palt", 1)];
+    for (a, b, [first, second]) in [
+        ("漢」", "「字", ["漢」[「]字", "漢」「字"]),
+        ("漢・", "「字", ["漢・[「]字", "漢・「字"]),
+        ("漢「", "「字", ["漢「[「]字", "漢「「字"]),
+        ("漢）", "）字", ["漢））字", "漢[）]）字"]),
+        ("漢」", "・字", ["漢」・字", "漢[」]・字"]),
+        ("漢」", "。字", ["漢」。字", "漢[」]。字"]),
+    ] {
+        assert_eq!(mark(&[(a, Normal, on, 0), (b, Normal, &[], 0)]), first);
+        assert_eq!(mark(&[(a, Normal, &[], 0), (b, Normal, on, 0)]), second);
+    }
+    // 頭も
+    assert_eq!(mark(&[("「漢」「", TrimStart, &[], 0)]), "[「]漢」[「]");
+    assert_eq!(mark(&[("「漢」「", TrimStart, on, 0)]), "「漢」「");
+    assert_eq!(mark(&[("「漢」「", TrimStart, &[], PROPORTIONAL_WIDTH)]), "「漢」「");
+    assert_eq!(mark(&[("「漢」「", SpaceAll, &[(b"palt", 0)], 0)]), "「漢」「");
+    assert_eq!(mark(&[("「", TrimStart, &[], 0), ("漢」「", Normal, on, 0)]), "[「]漢」「");
+}
+
+/// 長い feature の並びを受け継ぐ値の組が、字ごとに替わっても、並びを読むのは 1 度だけ。
+#[test]
+fn long_feature_lists_are_read_once() {
+    let work = |n: usize| {
+        let mut doc = Doc::default();
+        doc.features = vec![FeatureValue { tag: Tag(*b"kern"), value: 1 }; n];
+        for _ in 0..n {
+            let no = doc.style(&[], "", |s| s.features = TextRange { from: 0, to: n as u32 });
+            doc.text(no, "「");
+        }
+        let b = budget();
+        let out = trimmed(&b, &doc.input(), |_| Ok(hiragino())).unwrap();
+        assert_eq!(out.as_slice().iter().filter(|&&t| t).count(), n - 1);
+        assert!(
+            b.work() >= n as u64 * (crate::cost::PUNCT + crate::cost::WIDTH_FEATURE) && b.max_spend() < CANCEL_INTERVAL
+        );
+        b.work()
+    };
+    let (small, large) = (work(1_000), work(8_000));
+    assert!(large < small * 9, "{small} {large}");
 }
 
 /// 手間は字の数に比例する。番号の外れた値の組の字は詰めず、書体も聞かない。

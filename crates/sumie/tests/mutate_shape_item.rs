@@ -47,6 +47,8 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             },
             caps: s.caps,
             trim: s.trim,
+            features: s.features,
+            proportional: s.proportional,
             spacing: s.spacing,
             synthesis: s.synthesis,
             placed: &s.placed,
@@ -83,7 +85,8 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
     if out.check != Check::Ok {
         for s in &case.spans {
             let text: Vec<String> = s.text.iter().map(|&c| format!("{:X}", u32::from(c))).collect();
-            let values = (&s.families, s.weight, s.slope, s.language, s.caps, s.trim, s.spacing, s.synthesis);
+            let values =
+                (&s.families, s.weight, s.slope, s.language, s.caps, s.trim, s.features, s.proportional, s.spacing);
             eprintln!("{values:?} {:?} {}", s.placed, text.join(" "));
         }
     }
@@ -95,17 +98,17 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 /// 縮めた大文字の区切り・詰める約物・替わった字・隣のまとまりの字を足した区切り・古いタイ文字の形と、手間（払いの抜けを見つけるため）。
 #[test]
 fn items_match_the_plain_reading_1() {
-    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_163, 23_475, 60_765, 3_420, 1_863, 931, 229, 19], 85_225_172));
+    assert_eq!(plain_reading(0x5eed_0a11), ([59_526, 49_173, 23_512, 60_775, 3_421, 1_602, 936, 230, 20], 86_167_910));
 }
 
 #[test]
 fn items_match_the_plain_reading_2() {
-    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_385, 23_688, 61_268, 3_350, 2_105, 940, 228, 25], 85_439_914));
+    assert_eq!(plain_reading(0x5eed_0a21), ([60_041, 49_406, 23_687, 61_253, 3_349, 1_716, 941, 222, 22], 86_265_101));
 }
 
 #[test]
 fn items_match_the_plain_reading_3() {
-    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_705, 23_815, 61_877, 3_421, 1_987, 961, 255, 28], 86_300_161));
+    assert_eq!(plain_reading(0x5eed_0a31), ([60_611, 49_719, 23_865, 61_901, 3_429, 1_547, 967, 258, 29], 87_320_271));
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {
@@ -209,6 +212,8 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
         language: "el",
         caps: 2,
         trim: 0,
+        features: &[],
+        proportional: false,
         spacing: 0.0,
         synthesis: [true; 3],
         text: unit.chars().cycle().take(n).collect(),
@@ -273,6 +278,48 @@ fn long_fillers_with_many_fonts() {
             };
             let (small, large) = (work(1_000), work(4_000));
             assert!(large < small * 9 / 2, "{unit:?}：{small} {large}");
+        }
+    }
+}
+
+/// 小型の大文字の書体の選び（書体ごとに見る字が替わる）：家の多い並びで、長いまとまり・違うまとまりが続く文でも、手間は上限（確かめの口が
+/// 見る）の内で、字の数に比例する。確保は、数えた量が実際以上（同じく）。どの書体も持たない・最後の書体だけが持つ、の両方。
+#[test]
+fn small_caps_with_many_fonts() {
+    let all: String = ('а'..='я').chain('А'..='Я').chain('\u{300}'..='\u{33f}').collect();
+    let name = |k: usize| format!("Font{}{}", char::from(b'A' + (k / 26) as u8), char::from(b'a' + (k % 26) as u8));
+    let names: Vec<&'static str> = (0..60).map(|k| &*name(k).leak()).collect();
+    // 始まりの字の後ろの、記号の数
+    for (last, marks) in [("b", 1), ("b", 200), (&*all, 0), (&*all, 200)] {
+        let held = |k: usize| match k % 4 {
+            _ if k == 59 => last,
+            0 => "жЖ",
+            1 => "ж\u{301}",
+            2 => "Ж\u{301}",
+            _ => "a",
+        };
+        let files: Vec<_> = (0..60).map(|k| char_font(names[k], "Regular", 400, held(k)).build()).collect();
+        let set = font_set(&files);
+        for caps in [1, 4] {
+            let work = |n: usize| {
+                let (_, mut case) = long_case("a", 1);
+                let mut rng = ChaCha::from_u64(7);
+                let mut text = Vec::new();
+                while text.len() < n {
+                    text.push(char::from_u32(0x430 + rng.below(32) as u32).unwrap());
+                    text.extend((0..marks).map(|_| char::from_u32(0x300 + rng.below(64) as u32).unwrap()));
+                }
+                text.truncate(n);
+                case.spans[0].families = names.iter().map(|n| (*n, false)).collect();
+                (case.spans[0].caps, case.spans[0].text) = (caps, text);
+                case.fallback = vec!["FontAb", "FontAc"];
+                let (out, heap) = run(&set, &case, &Never);
+                check(&format!("{last:.3} {marks} {caps}"), &out, &heap);
+                (out.work, out.counted_peak)
+            };
+            let (small, large) = (work(400), work(1_600));
+            assert!(large.0 < small.0 * 9 / 2, "{last:.3} {marks} {caps}：{small:?} {large:?}");
+            assert!(large.1 < small.1 * 9 / 2, "{last:.3} {marks} {caps}：確保の山 {small:?} {large:?}");
         }
     }
 }

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 
 use super::input::{
-    AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange, TextRendering, TextStyle,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
+    TextRendering, TextStyle,
 };
 use crate::budget::Budget;
 use crate::cancel::Never;
@@ -75,6 +76,7 @@ pub(crate) struct Doc {
     names: Vec<u8>,
     name_ends: Vec<u32>,
     langs: Vec<u8>,
+    pub(crate) features: Vec<FeatureValue>,
 }
 
 impl Doc {
@@ -121,7 +123,7 @@ impl Doc {
             name_ends: &self.name_ends,
             langs: &self.langs,
             axes: &[],
-            features: &[],
+            features: &self.features,
         }
     }
 }

@@ -561,6 +561,8 @@ pub(crate) const SCRIPT_PICK: u64 = 80;
 pub(crate) const LANG_PART: u64 = 48;
 /// 約物の分類と、詰めるかを決める字 1 つ。
 pub(crate) const PUNCT: u64 = 16;
+/// 約物を詰めるかを決めるために読む、`font-feature-settings` の 1 組（9 つの名前と比べる）。
+pub(crate) const WIDTH_FEATURE: u64 = 12;
 /// 組む前の正規化の、字 1 つを 1 度なめる手間（属性を引く。分解と合成・字形を引く手間は別に払う）。
 pub(crate) const NORM_CHAR: u64 = 12;
 /// 区切りを作る字 1 つ（まとまりの区切り・大文字にすると変わるか。属性を引く [`UNICODE_PROPS`] は、まとまりごとのループが払う）と、
