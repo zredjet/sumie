@@ -124,6 +124,41 @@ fn holds(src: &str, what: &str) -> f64 {
     est.plan.work as f64 / w.work as f64
 }
 
+/// 頭の点が重なっていても（長さ 0 の区間・細い線の歩く f32 で同じ点になる区間）、長さのある部分パスは分ける：全部の点が
+/// 同じかを見る。
+#[test]
+fn leading_points_together_do_not_hide_the_line() {
+    for line in LINES {
+        for dash in ["20 18", "2 3", "20 18\" stroke-dashoffset=\"25"] {
+            let at = format!("{line} stroke-linecap=\"round\" stroke-dasharray=\"{dash}\"");
+            let plain = ink(&doc(&format!("<path d=\"M52 40H68\" {at}/>")));
+            assert!(plain > 0, "{at}");
+            for head in ["h0h0h0", "h.00000001h.00000001"] {
+                assert_eq!(ink(&doc(&format!("<path d=\"M52 40{head}H68\" {at}/>"))), plain, "{head} {at}");
+            }
+        }
+    }
+}
+
+/// 線 1 本だけかを見る手間を、見た節の数だけ払う：移動が前に続く道は、後ろに続く道（2 つ目の節で見終わる）より、移動 1 つにつき
+/// `OP_STEP` 1 つ多い。
+#[test]
+fn looking_for_a_lone_line_is_paid() {
+    let work = |d: &str, line: &str| -> u64 {
+        let src = doc(&format!("<path d=\"{d}\" {line} stroke-linecap=\"round\" stroke-dasharray=\"20 18\"/>"));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        let mut w = crate::doc::Watch::default();
+        t.plan_watch(&RenderOptions::DEFAULT, crate::plan::Quality::DEFAULT, &Never, &mut w).unwrap();
+        w.work
+    };
+    let moves = "M60 40".repeat(500);
+    for line in LINES {
+        let (before, after) = (work(&format!("{moves}M60 40h0"), line), work(&format!("M60 40h0{moves}"), line));
+        assert!(before >= after + 499 * crate::cost::OP_STEP, "{line}：{before} {after}");
+    }
+}
+
 /// 頭に続く移動の多い道（線 1 本だけかを見る手間は、移動の分の見積もりで払う）と、点の多い道。
 #[test]
 fn dashed_dots_hold_the_estimates() {
