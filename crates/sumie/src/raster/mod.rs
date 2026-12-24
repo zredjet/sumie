@@ -784,7 +784,7 @@ impl<'b> SubRows<'b> {
         }
         let mut sum = ColumnSum::new();
         for ((&ws, row), &n) in w.iter().zip(buf.iter()).zip(cnt.iter()) {
-            sum.row(ws, left, rule, row.iter().take(n).copied());
+            sum.add_scanline(ws, left, rule, row.iter().take(n).copied());
         }
         sum
     }
@@ -822,7 +822,7 @@ impl<'b> SubRows<'b> {
         for ((&ws, row), &n) in w.iter().zip(buf.iter_mut()).zip(cnt.iter()) {
             merge_sort(row, n);
             let items = row.iter().take(n).map(|&v| (v >> 2, if v & 3 == 0 { -1i8 } else { 1 }));
-            sum.row(ws, left, rule, items);
+            sum.add_scanline(ws, left, rule, items);
         }
         sum
     }
@@ -851,7 +851,7 @@ impl ColumnSum {
     }
 
     /// 副走査線 1 本：左の境の巻き数 `ws` と、x の順に並んだ交わり（x と向き）。
-    fn row(&mut self, ws: i64, left: i64, rule: FillRule, items: impl Iterator<Item = (i64, i8)>) {
+    fn add_scanline(&mut self, ws: i64, left: i64, rule: FillRule, items: impl Iterator<Item = (i64, i8)>) {
         let inside = |w: i64| i64::from(inside(w, rule));
         let right = left.saturating_add(ONE);
         let (mut wc, mut xp) = (ws, left);
