@@ -591,7 +591,40 @@ const KNOWN: &[Known] = &[
     rule("tests/svg/m4/e2d/known.svg", LIGHT_KNOWN, 0.03101, 0.20744, 0, 598),
     // E2 の締めで足した既知の差の枚
     rule("tests/svg/m4/e2/feimage-shrunk.svg", FEIMAGE_SHRUNK, 0.23916, 0.78328, 0, 0),
+    // 文字を描くようになって集まりに入った（M5 の P2）
+    rule("resvg/tests/text/color-font/cbdt.svg", EMOJI, 0.06950, 0.00335, 255, 2644),
+    rule("resvg/tests/text/color-font/colrv0.svg", EMOJI, 0.00880, 0.00660, 0, 16),
+    rule("resvg/tests/text/color-font/colrv1.svg", EMOJI, 0.03918, 0.00620, 0, 1198),
+    rule("resvg/tests/text/color-font/compound-emojis-and-coordinates-list.svg", EMOJI, 0.05618, 0.01190, 0, 1853),
+    rule("resvg/tests/text/color-font/compound-emojis.svg", EMOJI, 0.01833, 0.00340, 0, 617),
+    rule("resvg/tests/text/color-font/mixed-text.svg", EMOJI, 0.02435, 0.00802, 0, 553),
+    rule("resvg/tests/text/color-font/sbix.svg", EMOJI, 0.09920, 0.01740, 255, 3968),
+    rule("resvg/tests/text/color-font/svg.svg", EMOJI, 0.06950, 0.00335, 255, 2644),
+    rule("tests/svg/m0/emoji.svg", EMOJI, 0.16875, 0.02930, 0, 375),
+    rule("resvg/tests/text/font-family/noto-sans-malayalam-1.svg", INDIC, 0.01860, 0.01862, 0, 262),
+    rule("resvg/tests/text/text/glyph-splitting.svg", INDIC, 0.00980, 0.01210, 0, 239),
+    rule("resvg/tests/text/font/simple-case.svg", FONT_SIZE, 0.00602, 0.00225, 0, 81),
+    rule("resvg/tests/text/font-size/em-on-the-root-element.svg", FONT_SIZE, 0.03787, 0.00683, 255, 1046),
+    rule("resvg/tests/text/font-size/named-value.svg", FONT_SIZE, 0.02167, 0.01221, 255, 2588),
+    rule("resvg/tests/text/font-size/named-value-without-a-parent.svg", FONT_SIZE, 0.01862, 0.01082, 0, 413),
+    rule("resvg/tests/text/font-size/percent-value-without-a-parent.svg", FONT_SIZE, 0.03885, 0.00598, 255, 1048),
+    rule("resvg/tests/text/font-size/ex.svg", EX_UNIT, 0.01750, 0.00570, 0, 224),
+    rule("resvg/tests/text/font-size/ex-nested-and-mixed.svg", EX_UNIT, 0.01783, 0.00458, 0, 330),
+    rule("resvg/tests/text/font-size/ex-on-the-root-element.svg", EX_UNIT, 0.03135, 0.00570, 255, 792),
+    rule("resvg/tests/text/text/em-and-ex-coordinates.svg", EX_UNIT, 0.06317, 0.01617, 255, 1859),
+    rule("resvg/tests/text/text-anchor/on-the-first-tspan.svg", SMALL_TEXT, 0.00460, 0.00550, 0, 1),
 ];
+
+/// カラーの絵文字（v1 の外）。
+const EMOJI: &str = "FR-TX-13・ADR-14 (5)：カラーの絵文字（sbix・CBDT・COLR・SVG の表）は v1 の外で、描かずに警告する（Chrome は書体の色の表で描くか、渡していないシステムの絵文字の書体で描く）";
+/// インド系の並べ替え（v1 の外）。
+const INDIC: &str = "FR-TX-13・ADR-14 (5)：インド系の文字の並べ替えと結合は v1 の外（字を並べ替えずに置いて警告する）";
+/// 既定の文字の大きさ。
+const FONT_SIZE: &str = "ADR-66 (2)：既定の文字の大きさは、sumie と resvg が 12、Chrome が 16（根からの `em`・`%`・言葉の大きさと、大きさを書かない文字。resvg/tests/text/font/simple-case は、Chrome も sumie も読まない `font` 属性で書いてあり、既定の大きさになる）";
+/// `ex` の長さ。
+const EX_UNIT: &str = "ADR-74 (1)・ADR-219 (10)：`ex` は em の半分（Chrome は書体の x の高さから測る）";
+/// 小さい字の濃さ。
+const SMALL_TEXT: &str = "ADR-228：整数で 18 px 以下の字の濃さと縁（Chrome は小さい整数の大きさだけ別の描き方をする）";
 
 /// 転送の表の段の境（ADR-207 (11)）。
 const STEP_SPLIT: &str = "ADR-207 (11)：転送の表の段の境（discrete・table の値の変わり目）で、元の ±1 の差（グラデーションと縁の反エイリアスの丸め）が境をまたぐと 0 と 255 ほどに分かれる（段の式は Chrome と同じ。元の差を段が広げる）";
