@@ -1218,6 +1218,8 @@ pub fn stroke_ops(data: &[u8]) -> Check {
     let limit = [4.0, 0.5, 1.0, 50.0].get(usize::from(head[1] / 6 % 4)).copied().unwrap_or(4.0);
     let dash_sets: [&[f64]; 5] = [&[], &[5.0, 3.0], &[0.0, 7.0], &[1.0, 1e30], &[0.01, 0.02, 3.0, 0.5]];
     let dash = dash_sets.get(usize::from(head[2] % 5)).copied().unwrap_or(&[]);
+    // 閉じた部分パスの全体が 1 本の破線に入るとき、始めの角をつながないか（計画は道の形で決める）
+    let whole_open = (head[2] / 5) % 2 == 1;
     let offset = f64::from(head[3]) - 100.0;
     struct Count {
         loops: u64,
@@ -1272,9 +1274,11 @@ pub fn stroke_ops(data: &[u8]) -> Check {
                 all_finite &= line.pts.iter().all(|p| p.finite());
                 match &dashes {
                     None => stroke_polyline(line, closed, &pen, &mut scratch, &b, &mut round, &mut sink),
-                    Some(d) => dash_polyline(line, closed, false, d, &mut buf, &mut hd, &b, None, &mut |piece, pc| {
-                        stroke_polyline(piece, pc, &pen, &mut scratch, &b, &mut round, &mut sink)
-                    }),
+                    Some(d) => {
+                        dash_polyline(line, closed, whole_open, d, &mut buf, &mut hd, &b, None, &mut |piece, pc| {
+                            stroke_polyline(piece, pc, &pen, &mut scratch, &b, &mut round, &mut sink)
+                        })
+                    }
                 }
             },
         )?;

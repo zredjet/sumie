@@ -1,0 +1,201 @@
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used
+)]
+//! 閉じた部分パスの全体が 1 本の破線に入るときの始めの角：道の全体が軸に沿う長方形 1 つのときだけつなぎ、ほかは始めの点で
+//! 始まり終わる開いた線にする（条件は Chrome 159 の出力から）。
+
+use crate::budget::Budget;
+use crate::cancel::Never;
+use crate::error::Stage;
+use crate::fuzzing::{Check, render_ops_limited};
+use crate::geom::{PathRef, PathWriter, Transform};
+use crate::mem::MVec;
+use crate::{PixmapMut, RenderOptions};
+
+fn doc(body: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"100\" fill=\"none\" stroke=\"#000\" stroke-width=\"12\">{body}</svg>"
+    )
+}
+
+fn draw(body: &str) -> Vec<u8> {
+    let src = doc(body);
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let mut px = vec![0u8; 120 * 100 * 4];
+    plan.render(&mut PixmapMut::new(&mut px, 120, 100, 480).unwrap(), &Never).unwrap();
+    px
+}
+
+/// 道 `d` の線（`at` は属性、`wrap` は変形の属性）。
+fn path(d: &str, at: &str, wrap: &str) -> String {
+    format!("<g {wrap}><path d=\"{d}\" {at}/></g>")
+}
+
+/// 道 `d` に全体より長い破線を付けた絵が、破線のない `closed` の道の絵と同じか、`open` の道の絵と同じか（2 つは違う絵）。
+fn joined(d: &str, closed: &str, open: &str, at: &str, wrap: &str) -> bool {
+    let [a, c, o] = [(d, " stroke-dasharray=\"1000\""), (closed, ""), (open, "")]
+        .map(|(d, x)| draw(&path(d, &format!("{at}{x}"), wrap)));
+    assert_ne!(c, o, "{d} {at}");
+    assert!(a == c || a == o, "どちらとも違う：{d} {at} {wrap}");
+    a == c
+}
+
+const CLOSED: &str = "M30 20H90V75H30z";
+const OPEN: &str = "M30 20H90V75H30V20";
+
+#[test]
+fn only_a_lone_axis_aligned_rectangle_joins_its_first_corner() {
+    for (d, want) in [
+        // 回る向き・始めの角・辺の途中の点・始めの点に戻る終わりの線・頭に続く移動・長さ 0 の線
+        ("M30 20H90V75H30z", true),
+        ("M30 20V75H90V20z", true),
+        ("M30 20H50H90V60V75H60H30V40z", true),
+        ("M30 20H90V75H30V20z", true),
+        ("M5 5M9 9M30 20H90V75H30z", true),
+        ("M30 20h0H90v0V75H30z", true),
+        ("M30 20A0 0 0 0 1 90 20V75H30z", true),
+        // f32 で同じ座標
+        ("M30.0000001 20H90V75.0000001H30z", true),
+        // 閉じのあとの、始めの点の空の部分パス
+        ("M30 20H90V75H30zz", true),
+        ("M30 20H90V75H30zm0 0z", true),
+        ("M30 20H90V75H30zM5 5M30 20z", true),
+        // 閉じない・軸からずれる・戻る辺・まっすぐな曲線・ほかの部分パス・末尾の移動
+        ("M30 20H90V75H30V20", false),
+        ("M30 20L90 20.00001V75H30z", false),
+        ("M30.00001 20H90V75H30z", false),
+        ("M30 20H70H50H90V75H30z", false),
+        ("M30 20Q60 20 90 20V75H30z", false),
+        ("M30 20C50 20 70 20 90 20V75H30z", false),
+        ("M30 20H90V75H30zM30 20", false),
+        ("M30 20H90V75H30zM5 5z", false),
+        ("M30 20H90V75H30zM5 5zm0 0z", false),
+        ("M30 20H90V75H30zm0 0", false),
+        ("M5 5zM30 20H90V75H30z", false),
+    ] {
+        // 角の大きさの等しい 2 つの絵（f32 の刻みだけのずれは画素に出ない）と比べる
+        assert_eq!(joined(d, CLOSED, OPEN, "", ""), want, "{d}");
+    }
+    // ほかの形は、つながない
+    for p in [
+        "M30 20H90L60 75",
+        "M60 12L100 48L60 84L20 48",
+        "M40 20H80L90 75H30",
+        "M30 20H90V45H60V75H30",
+        "M30 20H90V75",
+        "M30 20H95H90V75H30",
+    ] {
+        let first = p.split_at(1).1.split(['H', 'L']).next().unwrap();
+        assert!(!joined(&format!("{p}z"), &format!("{p}z"), &format!("{p}L{first}"), "", ""), "{p}");
+    }
+}
+
+/// f32 で 1 点につぶれる閉じた線は、端の点を描かない。f32 で違う点なら、開いた線の端を描く。
+#[test]
+fn closed_specks_draw_no_caps() {
+    for cap in ["round", "square"] {
+        for (d, want) in [("M60 40h.0000001z", false), ("M60 40l.0000001 .0000001v0z", false), ("M60 40h.0001z", true)]
+        {
+            let ink = draw(&path(d, &format!("stroke-linecap=\"{cap}\" stroke-dasharray=\"20 18\""), ""));
+            assert_eq!(ink.iter().any(|&v| v > 0), want, "{d} {cap}");
+        }
+    }
+}
+
+/// 長方形とみるのは、線を作る座標系の f32 の座標で：ふつうの線は要素の座標系、`non-scaling-stroke` は画面の座標系。
+#[test]
+fn rectangles_are_seen_in_the_stroking_space() {
+    let nss = "vector-effect=\"non-scaling-stroke\"";
+    for (wrap, at, want) in [
+        ("transform=\"rotate(20 60 47)\"", "", true),
+        ("transform=\"skewX(-10)\"", "", true),
+        ("transform=\"translate(120 0) scale(-1 1)\"", "", true),
+        ("transform=\"rotate(20 60 47)\"", nss, false),
+        ("transform=\"skewX(-10)\"", nss, false),
+        ("transform=\"scale(1.1 .9)\"", nss, true),
+        ("transform=\"matrix(0 1 -1 0 107 -13)\"", nss, true),
+    ] {
+        assert_eq!(joined(CLOSED, CLOSED, OPEN, at, wrap), want, "{wrap} {at}");
+    }
+}
+
+/// Chrome は、つないだ線と、端のある開いた線を重ねた絵を描く：端が継ぎ目を覆えば開いた線、継ぎ目が端を覆えば閉じた線。
+#[test]
+fn caps_of_a_whole_dash_rectangle_cover_or_are_covered() {
+    for (cap, join, limit, want) in [
+        ("butt", "miter", "4", true),
+        ("butt", "miter", "1", true),
+        ("butt", "round", "4", true),
+        ("butt", "bevel", "4", true),
+        ("round", "miter", "4", true),
+        ("round", "miter", "1.42", true),
+        ("round", "miter", "1.4", false),
+        ("round", "bevel", "4", false),
+        ("square", "miter", "1.4", false),
+        ("square", "round", "4", false),
+        ("square", "bevel", "4", false),
+    ] {
+        let at = format!("stroke-linecap=\"{cap}\" stroke-linejoin=\"{join}\" stroke-miterlimit=\"{limit}\"");
+        assert_eq!(joined(CLOSED, CLOSED, OPEN, &at, ""), want, "{at}");
+    }
+    // 四角い端と miter も同じ形：角の縁の画素が濃くならないように、つないだ線で描く
+    let at = "stroke-linecap=\"square\" stroke-width=\"11.3\"";
+    assert_eq!(draw(&path(CLOSED, &format!("{at} stroke-dasharray=\"1000\""), "")), draw(&path(CLOSED, at, "")));
+}
+
+/// 長方形かを見る歩きは、節ごとに払い、違うと分かった所で止まる。見積もりはそれを覆う。
+#[test]
+fn looking_for_a_lone_rectangle_is_paid() {
+    let walk = |d: &str| {
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        let (mut verbs, mut coords): (MVec<'_, u8>, MVec<'_, f64>) = (MVec::new(&b), MVec::new(&b));
+        crate::values::path::path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        (super::super::is_lone_rect(path, &Transform::IDENTITY, &b).unwrap(), b.work())
+    };
+    let n = 20_000u64;
+    let (dots, zeros, moves) = ("h.001".repeat(n as usize), "h0".repeat(n as usize), "M1 1".repeat(n as usize));
+    let closes = "z".repeat(n as usize);
+    for d in [
+        format!("M30 20{dots}H90V75H30z"),
+        format!("M30 20{zeros}H90V75H30z"),
+        format!("{moves}M30 20H90V75H30z"),
+        format!("M30 20H90V75H30z{closes}"),
+    ] {
+        let (rect, work) = walk(&d);
+        assert!(rect && work >= n * super::super::LONE_RECT_STEP, "{} {work}", &d[..20]);
+        for at in
+            ["stroke-dasharray=\"1000\"", "stroke-dasharray=\"3 2\"", "stroke-dasharray=\"1000\" pathLength=\"9\""]
+        {
+            holds(&doc(&path(&d, at, "")), &format!("{} {at}", &d[..20]));
+        }
+    }
+    let (rect, work) = walk(&format!("M30 20L40 30{dots}"));
+    assert!(!rect && work <= 2 * super::super::LONE_RECT_STEP, "{work}");
+    let (rect, work) = walk(&"M30 20H90V75H30z".repeat(1000));
+    assert!(!rect && work <= 7 * super::super::LONE_RECT_STEP, "{work}");
+}
+
+/// 見積もり ≥ 実際・範囲 = 全体の切り出しなどの約束（[`render_ops_limited`]）。
+fn holds(src: &str, what: &str) {
+    for head in [[0u8, 0, 0, 0], [8, 40, 20, 60], [3, 50, 30, 0x35]] {
+        let mut data = head.to_vec();
+        data.extend_from_slice(src.as_bytes());
+        let out = render_ops_limited(
+            &data,
+            &crate::Resources::NONE,
+            &crate::limits::Limits::DEFAULT,
+            &crate::limits::RenderLimits::DEFAULT,
+        );
+        assert_eq!(out.check, Check::Ok, "{what}");
+    }
+}
