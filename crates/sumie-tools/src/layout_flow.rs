@@ -2,7 +2,8 @@
 //! （`layout-diff` の sumie の側）。Chrome に渡すのと同じ SVG から始めるので、空白のまとめ・値の受け継ぎ・組版・並べ方を通しで照らせる。
 
 use sumie::fuzzing::{
-    FlowPart, FontQuery, FontSlope, ItemSpan, ItemValues, TextCase, TextCell, TextElement, text_cells, text_flows,
+    CellsDone, FlowPart, FontQuery, FontSlope, InkGlyph, ItemSpan, ItemValues, TextCase, TextCell, TextElement,
+    text_cells, text_flows, text_ink,
 };
 use sumie::{FontSet, StyleDefaults};
 
@@ -226,6 +227,30 @@ pub fn lay_text(
     linear: [f64; 4],
     nudges: &[(u32, f64)],
 ) -> Result<Vec<TextCell>, String> {
+    let mut out = Vec::new();
+    with_case(defaults, w, linear, nudges, |case| text_cells(fonts, defaults, case, &mut |c| out.push(c)))?;
+    Ok(out)
+}
+
+/// 組んで並べた字形を、置いた順に渡す（描く輪郭と変形）。まだ描かない並びがあれば誤り。
+pub fn ink_text(
+    fonts: &FontSet,
+    defaults: &StyleDefaults<'_>,
+    w: &Walked,
+    linear: [f64; 4],
+    out: &mut dyn FnMut(&InkGlyph<'_>),
+) -> Result<(), String> {
+    with_case(defaults, w, linear, &[], |case| text_ink(fonts, defaults, case, out))
+}
+
+/// 文の、組みと並べ方の入力を作って回す。
+fn with_case(
+    defaults: &StyleDefaults<'_>,
+    w: &Walked,
+    linear: [f64; 4],
+    nudges: &[(u32, f64)],
+    run: impl FnOnce(&TextCase<'_>) -> Result<CellsDone, sumie::Error>,
+) -> Result<(), String> {
     let spans: Vec<TextElement<'_>> = w
         .spans
         .iter()
@@ -275,9 +300,8 @@ pub fn lay_text(
         .collect();
     let case =
         TextCase { chars: &w.chars, owners: &w.owners, nodes: &w.nodes, spans: &spans, looks: &looks, linear, nudges };
-    let mut out = Vec::new();
-    match text_cells(fonts, defaults, &case, &mut |c| out.push(c)) {
-        Ok(done) if done.drawn => Ok(out),
+    match run(&case) {
+        Ok(done) if done.drawn => Ok(()),
         Ok(_) => Err("まだ描かない並びがある（右から左か、並べ替え）".into()),
         Err(e) => Err(format!("{e:?}")),
     }

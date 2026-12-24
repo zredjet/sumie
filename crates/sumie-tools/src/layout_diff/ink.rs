@@ -1,0 +1,292 @@
+//! `layout-diff --ink`：字形の絵の照らし。位置の照らし（DOM の、字の始まりと終わり）は、基の字に付く記号の絵の位置を見ない。そこで、sumie が置いた
+//! 字形の輪郭をパスにした絵と、Chrome が同じ文を描いた絵を、画素で比べる。字は画面で [`LEAST`] px 以上にする：Chrome は、256 px を超える字を
+//! 輪郭のまま塗るので、2 つの絵は、置いた所が同じならほとんど同じになる。
+//!
+//! 文は、合成済みの字にならない記号に、字の間・`textLength`・`rotate`・`dx`・`x`・要素の境・縮めた大文字・合成の斜体と太字を重ねたもの。
+
+use super::*;
+use crate::image::{Rgba, write_png};
+use crate::layout_flow::ink_text;
+use sumie::fuzzing::InkGlyph;
+
+/// 画面での 1 em の大きさの下限（px）。0.7 倍の縮めた大文字も、256 px を超える。
+const LEAST: f64 = 380.0;
+/// 絵の大きさの上限と、まわりの余白（px）。
+const MOST: [f64; 2] = [3600.0, 2600.0];
+const MARGIN: f64 = 12.0;
+/// 画素の差（不透明度）と、その差を超えてよい画素の数：縁の塗り方の違いの分。
+const DEEP: u8 = 96;
+const FEW: usize = 24;
+
+const LATIN: &[&str] = &[
+    "x\u{323}",
+    "q\u{301}",
+    "m\u{308}\u{323}",
+    "g\u{302}\u{301}",
+    "b\u{327}",
+    "K\u{30a}",
+    "f\u{308}",
+    "\u{ea}\u{323}\u{301}",
+    "\u{436}\u{301}",
+    "\u{3b7}\u{323}",
+];
+const KANA: &[&str] = &["\u{304b}\u{309a}", "\u{30bb}\u{309a}", "\u{30c4}\u{309a}", "\u{304b}\u{3099}", "x\u{323}"];
+const THAI: &[&str] = &["\u{e01}\u{e35}\u{e48}", "\u{e1b}\u{e39}\u{e48}", "\u{e17}\u{e35}\u{e48}", "\u{e0d}\u{e38}"];
+
+/// 書体の並びと、記号の付いた言葉。
+type Family = (&'static str, &'static [&'static str]);
+
+const EMBEDDED: &[Family] = &[
+    ("'Noto Sans','Mplus 1p'", LATIN),
+    ("'Noto Serif','Noto Sans','Mplus 1p'", LATIN),
+    ("'Source Sans Pro','Noto Sans','Mplus 1p'", LATIN),
+    ("'Noto Mono','Noto Sans','Mplus 1p'", LATIN),
+    ("'Mplus 1p','Noto Sans'", KANA),
+];
+const SYSTEM: &[Family] = &[
+    ("Times", LATIN),
+    ("Helvetica", LATIN),
+    ("system-ui", LATIN),
+    ("Arial", LATIN),
+    ("'Times New Roman'", LATIN),
+    ("'Helvetica Neue'", LATIN),
+    ("Georgia", LATIN),
+    ("Verdana", LATIN),
+    ("Palatino", LATIN),
+    ("Menlo", LATIN),
+    ("Futura", LATIN),
+    ("'Hiragino Sans'", KANA),
+    ("Thonburi", THAI),
+    ("Tahoma", THAI),
+];
+
+/// 文 1 つと、sumie の字形のパス・平行移動と絵の大きさ。
+struct Picture {
+    sample: Sample,
+    paths: String,
+    shift: [f64; 2],
+    size: [u32; 2],
+}
+
+/// 要素に、位置の指定と宣言を 1 つか 2 つ書く。`count` は中の字の数。
+fn adorn(r: &mut ChaCha, e: &mut Elem, count: usize) {
+    let len = |r: &mut ChaCha| 1 + r.below(count as u64 + 1) as usize;
+    for _ in 0..r.range(1, 2) {
+        match r.below(12) {
+            0 | 1 => e.letter = Some(number(r, -6.0, 12.0)),
+            2 | 3 => (e.length, e.glyphs) = (Some(number(r, 20.0, 140.0)), r.chance(1, 2)),
+            4 | 5 => e.lists[4] = (0..len(r)).map(|_| *r.pick(&[0.0, 30.0, -45.0, 90.0, 12.5]).unwrap()).collect(),
+            6 => e.lists[2] = (0..len(r)).map(|_| number(r, -10.0, 15.0)).collect(),
+            7 => e.lists[3] = (0..len(r)).map(|_| number(r, -10.0, 10.0)).collect(),
+            8 => e.lists[0] = (0..len(r)).map(|i| 25.0 * i as f64 + number(r, 0.0, 9.0)).collect(),
+            9 => e.anchor = Some(r.below(3) as u8),
+            10 => {
+                let one = r.pick(&["small-caps", "all-small-caps"]).unwrap();
+                e.declare("font-variant-caps", one);
+            }
+            _ => {
+                let all = [
+                    ("font-style", "italic"),
+                    ("font-weight", "700"),
+                    ("font-size-adjust", "0.6"),
+                    ("font-variant-position", "super"),
+                    ("font-kerning", "none"),
+                ];
+                let (name, value) = *r.pick(&all).unwrap();
+                e.declare(name, value);
+            }
+        }
+    }
+}
+
+fn picture(fonts: &Fonts, seed: u64, no: usize, families: &[Family]) -> Result<Picture, String> {
+    let mut key = [0x1cu8; 32];
+    key[..8].copy_from_slice(&seed.to_le_bytes());
+    key[8..16].copy_from_slice(&(no as u64).to_le_bytes());
+    let r = &mut ChaCha::chacha8(key);
+    loop {
+        let (family, words) = *r.pick(families).unwrap();
+        let mut t = String::new();
+        for _ in 0..r.range(1, 3) {
+            t.push_str(r.pick(words).unwrap());
+            t.push_str(r.pick(&["", "", "n", "A", " "]).unwrap());
+        }
+        let chars: Vec<char> = t.trim_end().chars().collect();
+        let size = number(r, 10.0, 40.0);
+        let mut root = Elem { families: Some(family.into()), size: Some(size), ..Elem::default() };
+        adorn(r, &mut root, chars.len());
+        if r.chance(2, 5) {
+            // 基の字と記号の間も切る
+            let at = r.below(chars.len() as u64) as usize;
+            let mut inner = Elem { kids: vec![node(&chars[at..].iter().collect::<String>())], ..Elem::default() };
+            if r.chance(1, 2) {
+                adorn(r, &mut inner, chars.len() - at);
+            }
+            root.kids = vec![node(&chars[..at].iter().collect::<String>()), nest(inner)];
+        } else {
+            root.kids = vec![node(&chars.iter().collect::<String>())];
+        }
+        let s = ((LEAST + r.unit_f64() * 60.0) / size * 100.0).ceil() / 100.0;
+        let matrix = match r.below(8) {
+            0..4 => [s, 0.0, 0.0, s],
+            4 => [s, 0.0, 0.0, 1.5 * s],
+            5 => [-s, 0.0, 0.0, s],
+            6 => [0.8 * s, 0.6 * s, -0.6 * s, 0.8 * s],
+            _ => [s, 0.0, 0.4 * s, s],
+        };
+        let sample =
+            Sample { name: format!("絵 {seed} の {no}"), root, matrix, raw: None, precise: false, aim: None };
+        if let Some(p) = trace(fonts, sample)? {
+            return Ok(p);
+        }
+    }
+}
+
+/// sumie の並べた字形をパスにする。描くものがないか、絵が大きすぎれば、ない。
+fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
+    let w = sample.walk()?;
+    let [ma, mb, mc, md] = sample.matrix;
+    let (mut paths, mut sides) = (String::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+    ink_text(&fonts.set, &fonts.style, &w, sample.matrix, &mut |g: &InkGlyph<'_>| {
+        let [a, b, c, d, e, f] = g.matrix;
+        // 傾けてから置く
+        let (c, d) = (c + g.slant * a, d + g.slant * b);
+        for p in g.coords.as_chunks::<2>().0 {
+            let (x, y) = (a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f);
+            let (x, y) = (ma * x + mc * y, mb * x + md * y);
+            let old = sides;
+            sides = [old[0].min(x), old[1].min(y), old[2].max(x), old[3].max(y)];
+        }
+        if g.verbs.is_empty() {
+            return;
+        }
+        let _ = write!(paths, "<path transform=\"matrix({a} {b} {c} {d} {e} {f})\"");
+        if g.bold > 0.0 {
+            let _ = write!(paths, " stroke=\"#000\" stroke-width=\"{}\"", g.bold);
+        }
+        paths.push_str(" d=\"");
+        let mut coords = g.coords.iter();
+        for v in g.verbs {
+            let (letter, count) = match v {
+                0 => ('M', 2),
+                1 => ('L', 2),
+                2 => ('Q', 4),
+                3 => ('C', 6),
+                _ => ('Z', 0),
+            };
+            paths.push(letter);
+            for v in coords.by_ref().take(count) {
+                let _ = write!(paths, " {v}");
+            }
+        }
+        paths.push_str("\"/>");
+    })?;
+    let (wide, high) = (sides[2] - sides[0] + 2.0 * MARGIN, sides[3] - sides[1] + 2.0 * MARGIN);
+    if paths.is_empty() || wide > MOST[0] || high > MOST[1] {
+        return Ok(None);
+    }
+    let shift = [(MARGIN - sides[0]).round(), (MARGIN - sides[1]).round()];
+    Ok(Some(Picture { sample, paths, shift, size: [wide.ceil() as u32 + 1, high.ceil() as u32 + 1] }))
+}
+
+impl Picture {
+    /// Chrome に渡す 2 つの文書：文字のままと、sumie の字形のパス。
+    fn docs(&self, fonts: &Fonts) -> [String; 2] {
+        let (text, [x, y], [w, h]) = (self.sample.svg(), self.shift, self.size);
+        let [a, b, c, d] = self.sample.matrix;
+        let paths = format!("<g transform=\"matrix({a} {b} {c} {d} 0 0)\">{}</g>", self.paths);
+        [(fonts.head(&text), text), (String::new(), paths)].map(|(head, body)| {
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\">{head}\
+                 <g transform=\"translate({x} {y})\">{body}</g></svg>"
+            )
+        })
+    }
+}
+
+/// 不透明度の差が [`DEEP`] を超える画素の数と、2 つの絵の塗った画素の多い方。
+fn apart(a: &Rgba, b: &Rgba) -> (usize, usize) {
+    let alpha = |p: &Rgba| p.px.iter().skip(3).step_by(4).copied().collect::<Vec<u8>>();
+    let (a, b) = (alpha(a), alpha(b));
+    let filled = |p: &[u8]| p.iter().filter(|&&v| v > 127).count();
+    let deep = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > DEEP).count();
+    (deep, filled(&a).max(filled(&b)))
+}
+
+/// `--ink`：文ごとに 2 枚撮って比べ、違えば、位置の照らしの理由を引く。
+pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
+    let (count, seed) = (num_arg::<usize>(args, "--count", 200)?, num_arg::<u64>(args, "--seed", 1)?);
+    let mut all = Vec::new();
+    match arg(args, "--svg") {
+        Some(files) => {
+            for f in files.split(',') {
+                for s in read_svg(Path::new(f))? {
+                    let name = s.name.clone();
+                    all.push(trace(fonts, s)?.ok_or(format!("{name}：描くものがないか、絵が大きすぎる"))?);
+                }
+            }
+        }
+        None => {
+            for no in 0..count {
+                all.push(picture(fonts, seed, no, if system { SYSTEM } else { EMBEDDED })?);
+            }
+        }
+    }
+    let chrome = Chrome::find()?;
+    let work = std::env::temp_dir().join(format!("sumie-ink-{}", std::process::id()));
+    let keep = arg(args, "--keep").map(PathBuf::from);
+    if let Some(k) = &keep {
+        std::fs::create_dir_all(k).map_err(|e| e.to_string())?;
+    }
+    let shots = in_parallel(all.len(), &work, |i, work| {
+        std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
+        let p = &all[i];
+        let [w, h] = p.size;
+        let mut shots = Vec::new();
+        for (doc, name) in p.docs(fonts).iter().zip(["chrome", "sumie"]) {
+            let file = work.join(format!("{name}.svg"));
+            std::fs::write(&file, doc).map_err(|e| e.to_string())?;
+            shots.push(chrome.render(&file, w, h, (w as f32, h as f32), work)?.0);
+        }
+        let (deep, filled) = apart(&shots[0], &shots[1]);
+        if let Some(k) = keep.as_ref().filter(|_| deep > FEW) {
+            for (shot, name) in shots.iter().zip(["chrome", "sumie"]) {
+                write_png(&k.join(format!("{}-{name}.png", p.sample.name.replace(' ', ""))), shot)?;
+            }
+        }
+        Ok((deep, filled))
+    });
+    let _ = std::fs::remove_dir_all(&work);
+    let shots = shots?;
+    let far: Vec<usize> = (0..all.len()).filter(|&i| shots[i].0 > FEW).collect();
+    let samples: Vec<&Sample> = far.iter().map(|&i| &all[i].sample).collect();
+    let texts = measure_all(&chrome, &samples, 1, fonts, &work.join("alone"))?;
+    let _ = std::fs::remove_dir_all(&work);
+    let mut known: BTreeMap<Reason, usize> = BTreeMap::new();
+    let mut left = Vec::new();
+    for (&i, d) in far.iter().zip(&texts) {
+        match judge(fonts, &all[i].sample, d)? {
+            Verdict::Known(r, _) => *known.entry(r).or_default() += 1,
+            Verdict::Near(..) => left.push((i, "字の位置は合う")),
+            Verdict::Bad(..) => left.push((i, "字の位置も違う")),
+        }
+    }
+    let calm = shots.iter().map(|s| s.0).filter(|&n| n <= FEW).max().unwrap_or(0);
+    println!(
+        "{}：絵 {}：合った {}（違う画素は多くて {calm}）・位置の照らしの理由つき {known:?}・合わない {}",
+        chrome.version,
+        all.len(),
+        all.len() - far.len(),
+        left.len()
+    );
+    left.sort_by_key(|&(i, _)| std::cmp::Reverse(shots[i].0));
+    for &(i, how) in left.iter().take(num_arg::<usize>(args, "--list", 10)?) {
+        let (deep, filled) = shots[i];
+        println!(
+            "-- {}：違う画素 {deep}（塗った画素 {filled}）・{how}\n   {}",
+            all[i].sample.name,
+            all[i].sample.svg()
+        );
+    }
+    if left.is_empty() { Ok(()) } else { Err(format!("絵の合わない文が {}", left.len())) }
+}

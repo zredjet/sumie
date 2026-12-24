@@ -33,6 +33,8 @@ use crate::layout_flow::{Span, Walked, lay_text, read_texts};
 use crate::layout_voices::{EMBEDDED, SYSTEM, Voice, declaration, language, line};
 use crate::oracle::{Chrome, SYSTEM_FONT_DIRS, font_files};
 
+mod ink;
+
 /// 合ったとみなす差（ユーザー単位か画面の px の大きい方で、DOM の丸めを除いたもの）。
 const NEAR: f64 = 0.004;
 /// 1 つの文書に入れる文の数。
@@ -1707,10 +1709,10 @@ fn show(fonts: &Fonts, s: &Sample, d: &DomText, v: f64, at: usize) -> Result<(),
     Ok(())
 }
 
-/// `layout-diff [--count N] [--seed N] [--fonts embedded|system] [--svg <file>,…] [--list N] [--shrink] [--keep <dir>]`。`--shrink` は、印字する
-/// 合わない文を、合わないまま縮める。
+/// `layout-diff [--count N] [--seed N] [--fonts embedded|system] [--svg <file>,…] [--list N] [--shrink] [--keep <dir>] [--ink]`。`--shrink` は、印字する
+/// 合わない文を、合わないまま縮める。`--ink` は、字の位置でなく、字形の絵を比べる（[`ink`]。`--keep` は、合わない絵の置き場）。
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--count", "--seed", "--fonts", "--svg", "--list", "--keep"], &["--shrink"], 0)?;
+    check_args(args, &["--count", "--seed", "--fonts", "--svg", "--list", "--keep"], &["--shrink", "--ink"], 0)?;
     let (count, seed) = (num_arg::<usize>(args, "--count", 1200)?, num_arg::<u64>(args, "--seed", 1)?);
     let list = num_arg::<usize>(args, "--list", 10)?;
     let system = match arg(args, "--fonts").unwrap_or("embedded") {
@@ -1719,6 +1721,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         f => return Err(format!("知らない書体の集まり {f}（embedded か system）")),
     };
     let fonts = if system { Fonts::system()? } else { Fonts::embedded()? };
+    if args.iter().any(|a| a == "--ink") {
+        return ink::run(&fonts, args, system);
+    }
     let mut samples = Vec::new();
     let mut skipped = 0usize;
     match arg(args, "--svg") {
