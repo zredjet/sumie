@@ -16,7 +16,6 @@ use crate::text::{GlyphItem, LinearNo, OutlineNo};
 
 pub(super) mod compose;
 mod outlines;
-mod plain;
 mod values;
 
 /// 輪郭の表の 1 つ（[`OutlineNo`] が指す。鍵は `font::OutlineKey`）。

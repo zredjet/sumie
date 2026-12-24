@@ -64,7 +64,13 @@ fn built_as_expected(i: &Input, svg: &str, set: &FontSet) -> bool {
     }
     let tree = doc.build(&res, &Never).unwrap_or_else(|e| panic!("{}：{e:?}", i.name));
     let warned = |kind| tree.report().warnings().any(|w| w.kind == kind);
-    assert_eq!(warned(WarningKind::BrokenGlyph), i.expect == Expect::NoOutline, "{}", i.name);
+    let limited = warned(WarningKind::ShapingLimit);
+    // 置き換えた先が書体にない番号なら、輪郭も壊れている
+    let replaced = limited && i.name == "font-morx-stuck-replacing";
+    assert_eq!(warned(WarningKind::BrokenGlyph), i.expect == Expect::NoOutline || replaced, "{}", i.name);
+    // 長い指定（機能と軸の札）も、途中で切って警告する
+    let long = i.expect == Expect::Either || ["text-settings-", "text-axes-"].iter().any(|n| i.name.starts_with(n));
+    assert!(limited == (i.expect == Expect::Capped) || limited && long, "{}", i.name);
     let later = Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Text), position: None });
     match tree.plan(&RenderOptions::DEFAULT, &Never) {
         Err(e) => assert_eq!(e, later, "{}", i.name),

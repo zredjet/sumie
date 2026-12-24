@@ -8,7 +8,6 @@
 //! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・値の組。組版は位置の数と倍率に依らないので、倍率だけ違う `use` や、
 //!   場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
-use super::plain::{MainFont, Shaper, TextDocs};
 use super::values::{TextRows, ValueStore, fallbacks, number_words};
 use super::{GlyphPiece, LinearRec, TextParts, outlines::OutlineTable};
 use crate::budget::Budget;
@@ -31,6 +30,7 @@ use crate::text::book::StyleBook;
 use crate::text::layout::{
     CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
 };
+use crate::text::shape::{MainFont, Shaper, TextDocs};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::{GlyphItem, LinearNo};
 
@@ -571,6 +571,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };
         if found & (marks::WARN_COMPLEX | marks::WARN_EMOJI) != 0 {
             block.warn |= warn::SCRIPT;
+        }
+        if found & marks::CAPPED != 0 {
+            block.warn |= warn::LIMIT;
         }
         self.place_pieces(flow, rows, (shaped, &layout), scale, &mut block)?;
         block.parts = [from, self.index(self.parts.len())?.saturating_sub(from)];
