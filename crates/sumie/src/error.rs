@@ -159,7 +159,7 @@ pub enum Later {
     Baseline,
     /// 縦書きの文字（M6。[`Later::WritingMode`] は縦書きの rect・image の論理の大きさ）
     VerticalText,
-    /// 右から左の文（`direction: rtl`。M6）
+    /// 右から左の文（`direction: rtl` か、右から左に書く字。M6）
     Direction,
 }
 

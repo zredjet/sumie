@@ -164,7 +164,7 @@ impl Report {
     }
 
     /// 文字を組むのに使った書体（登録した順（[`crate::FontSet::faces`]）。版に入る）。描く木に入りうる文字で数えるので、
-    /// `visibility: hidden` の文字の書体も入る。
+    /// `visibility: hidden` の文字の書体も入る。字形を 1 つも借りず、箱の高さだけに使った書体（`font-family` の 1 つ目など）は入らない。
     pub fn fonts(&self) -> &[FaceId] {
         self.fonts.as_slice()
     }

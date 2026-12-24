@@ -22,7 +22,6 @@ mod values;
 /// 輪郭の表の 1 つ（[`OutlineNo`] が指す。鍵は `font::OutlineKey`）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code, reason = "木を作る段が作り、P が読む")]
 pub(crate) struct OutlineRec {
     /// 命令と座標の範囲（[`TextParts::verbs`]・[`TextParts::coords`]。1 em の座標。縦は上向き。壊れた字形は空）
     pub(crate) verbs: [u32; 2],
@@ -39,7 +38,6 @@ impl Plain for OutlineRec {}
 /// `textLength` の伸び縮みまで入っている。原点は字形の項目にある。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code, reason = "木を作る段が作り、P が読む")]
 pub(crate) struct LinearRec(pub(crate) [f64; 4]);
 
 impl Plain for LinearRec {}
@@ -47,7 +45,6 @@ impl Plain for LinearRec {}
 /// かけら 1 つ（範囲は始めと数）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "木を作る段が作り、P が読む")]
 pub(crate) struct GlyphPiece {
     /// 字形の項目（[`TextParts::glyphs`]）
     pub(crate) glyphs: [u32; 2],
@@ -60,7 +57,6 @@ impl Plain for GlyphPiece {}
 /// 飾りの線の項目（M6 の単位 D が作る。M5 では置き場だけ）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "M6 の単位 D が作る")]
 pub(crate) struct TextLine {
     /// 見た目（塗り・線・幅など）の番号（表は M6 の単位 D が足す）
     pub(crate) look: u32,

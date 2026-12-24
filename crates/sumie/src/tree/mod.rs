@@ -683,7 +683,7 @@ impl Tree {
         crate::doc::size::to_pixels(self.size, scale)
     }
 
-    /// この段までの警告・読まなかった参照。
+    /// この段までの報告：使った書体・見つからなかった文字・使った画像のデコーダ・警告・読まなかった参照。
     pub fn report(&self) -> &Report {
         &self.report
     }
