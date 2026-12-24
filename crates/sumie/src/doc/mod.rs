@@ -27,8 +27,8 @@ use crate::mem::{Frozen, MVec};
 use crate::report::{Report, ReportBuilder};
 use crate::style::ParseOptions;
 use crate::style::cascade::{
-    DECL_UNSURE, Styles, UNSURE_REGISTERED, WIDE_NONE, cascade, cascade_document, cascade_shadow, finish_shadow,
-    finish_styles,
+    DECL_UNSURE, SRC_INPUT, SRC_STORE, Styles, UNSURE_REGISTERED, WIDE_NONE, cascade, cascade_document, cascade_shadow,
+    finish_shadow, finish_styles,
 };
 use crate::style::computed::Bufs;
 use crate::style::cond::Env;
@@ -159,6 +159,21 @@ impl<'s> Document<'s> {
             Some(n) => self.xml.attr(self.input, n, xml::NS_NONE, name, budget),
             None => Ok(None),
         }
+    }
+
+    /// [`Document::length_attr`] の値の置き場と範囲（書いていないか、使うときに壊れた値なら None）。
+    pub(crate) fn length_spot(
+        &self,
+        node: u32,
+        name: &[u8],
+        budget: &Budget<'_>,
+    ) -> Result<Option<(u8, xml::lex::Span)>, Error> {
+        if let Some(s) = self.styles.length_row(xml::NONE, node, name, budget)? {
+            return Ok((s.wide == WIDE_NONE).then_some((s.src, s.value)));
+        }
+        let Some(n) = self.xml.node(node) else { return Ok(None) };
+        let a = self.xml.find_attr(self.input, n, xml::NS_NONE, name, budget)?;
+        Ok(a.map(|a| (if a.flags & xml::FLAG_IN_STORE != 0 { SRC_STORE } else { SRC_INPUT }, a.value)))
     }
 
     /// 指定の値の置き場。

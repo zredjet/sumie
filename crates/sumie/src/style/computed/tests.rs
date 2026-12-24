@@ -275,6 +275,160 @@ fn math_functions_in_transforms_shapes_and_colors() {
     }
 }
 
+/// CSS のプロパティでない長さの属性の数学の関数（答えは Chrome 159 で測った。`-` は書かなかったのと同じ）。
+#[test]
+fn math_functions_in_length_attributes() {
+    const LINE: &str = "<line V x2='150' y1='20' y2='80' stroke='red' stroke-width='5'/>";
+    const USE: &str = "<defs><rect id='r' width='20' height='10' fill='red'/></defs><use href='#r' V/>";
+    const SVG: &str = "<svg V height='30'><rect width='999' height='999' fill='red'/></svg>";
+    const SYMBOL: &str =
+        "<symbol id='s'><rect width='999' height='999' fill='red'/></symbol><use href='#s' V height='30'/>";
+    const FILLED: &str = "<rect x='20' y='10' width='100' height='40' fill='url(#p)'/>";
+    const LINEAR: &str =
+        "<linearGradient id='p' V x2='1'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>";
+    const LINEAR_USER: &str = "<linearGradient id='p' gradientUnits='userSpaceOnUse' V x2='200'><stop stop-color='red'/>\
+         <stop offset='1' stop-color='blue'/></linearGradient>";
+    const RADIAL_USER: &str = "<radialGradient id='p' gradientUnits='userSpaceOnUse' V cx='70' cy='30'>\
+         <stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient>";
+    const PATTERN: &str = "<pattern id='p' V height='1'><rect width='10' height='99' fill='red'/></pattern>";
+    const PATTERN_USER: &str = "<pattern id='p' patternUnits='userSpaceOnUse' V width='30' height='30'>\
+         <rect width='10' height='10' fill='red'/></pattern>";
+    const FILTER: &str = "<filter id='f' V x='0' y='0' height='1'><feFlood flood-color='red'/></filter>";
+    const FILTER_USER: &str =
+        "<filter id='f' filterUnits='userSpaceOnUse' V x='0' y='0' height='90'><feFlood flood-color='red'/></filter>";
+    const PART: &str = "<filter id='f' x='0' y='0' width='1' height='1'><feFlood flood-color='red' V/></filter>";
+    const PART_BOX: &str = "<filter id='f' x='0' y='0' width='1' height='1' primitiveUnits='objectBoundingBox'>\
+         <feFlood flood-color='red' V/></filter>";
+    const FILTERED: &str = "<rect x='20' y='10' width='100' height='40' filter='url(#f)'/>";
+    const MASK: &str = "<mask id='m' V x='0' y='0' height='1'><rect width='999' height='999' fill='white'/></mask>";
+    const MASK_USER: &str = "<mask id='m' maskUnits='userSpaceOnUse' V x='0' y='0' height='90'>\
+         <rect width='999' height='999' fill='white'/></mask>";
+    const MASKED: &str = "<rect x='20' y='10' width='100' height='40' fill='red' mask='url(#m)'/>";
+    const MARKER: &str = "<marker id='k' markerUnits='userSpaceOnUse' V markerHeight='20'>\
+         <rect width='999' height='999' fill='red'/></marker><path d='M50 50h1' marker-start='url(#k)'/>";
+    const REF: &str = "<marker id='k' markerUnits='userSpaceOnUse' overflow='visible' V markerWidth='9' markerHeight='9'>\
+         <rect width='10' height='10' fill='red'/></marker><path d='M50 50h1' marker-start='url(#k)'/>";
+    const CASES: &[(&[&str], &str, &str, &str)] = &[
+        (&[LINE], "x1", "calc(10% + 5px)", "25"),
+        (&[LINE], "x1", "calc(20)", "20"),
+        (&[LINE], "x1", "calc(1em + 1)", "-"),
+        (&[LINE], "x1", "max(5%,30px)", "30"),
+        (&[USE], "x", "calc(10% + 5px)", "25"),
+        (&[USE], "x", "calc(2em)", "20"),
+        (&[USE], "x", "calc(1deg)", "-"),
+        (&[USE], "x", "calc(5) 6", "-"),
+        (&[USE], "y", "calc(10% + 5px)", "15"),
+        (&[SVG], "width", "calc(10% + 5px)", "25"),
+        (&[SVG], "width", "calc(-20px)", "0"),
+        (&[SVG], "width", "min(5%,30px)", "10"),
+        (&[SVG], "width", "calc(1deg)", "-"),
+        (&[SVG], "width", "calc(0 * 5px)", "0"),
+        (&[SYMBOL], "width", "calc(10% + 5px)", "25"),
+        (&[SYMBOL], "width", "calc(-20)", "0"),
+        (&[LINEAR, FILLED], "x1", "calc(25% + 25%)", "50%"),
+        (&[LINEAR, FILLED], "x1", "min(50%,10px)", ".5"),
+        (&[LINEAR, FILLED], "x1", "calc(.25 * 2)", ".5"),
+        (&[LINEAR, FILLED], "x1", "calc(20% + .3px)", ".5"),
+        (&[LINEAR, FILLED], "x1", "calc(50% + .1)", "0"),
+        (&[LINEAR_USER, FILLED], "x1", "calc(25% + 10px)", "60"),
+        (&[LINEAR_USER, FILLED], "x1", "min(50%,70px)", "70"),
+        (&[LINEAR_USER, FILLED], "x1", "calc(1em * 7)", "70"),
+        (&[LINEAR_USER, FILLED], "x1", "calc(10px + 1)", "0"),
+        (&[RADIAL_USER, FILLED], "r", "calc(10% + 5px)", "20.811388300841898"),
+        (&[RADIAL_USER, FILLED], "r", "calc(-5px)", "0"),
+        (&[PATTERN, FILLED], "width", "calc(25% + .05px)", ".3"),
+        (&[PATTERN, FILLED], "width", "min(50%,.25px)", ".25"),
+        (&[PATTERN_USER, FILLED], "x", "calc(10% + 2px)", "22"),
+        (&[FILTER, FILTERED], "width", "calc(50% + 1px)", "1.5"),
+        (&[FILTER, FILTERED], "width", "min(50%,.25px)", ".25"),
+        (&[FILTER, FILTERED], "width", "calc(.5)", ".5"),
+        (&[FILTER_USER, FILTERED], "width", "calc(50%)", "50%"),
+        (&[FILTER_USER, FILTERED], "width", "calc(25% + 10px)", "60"),
+        (&[FILTER_USER, FILTERED], "width", "min(50%,30px)", "30"),
+        (&[PART, FILTERED], "width", "calc(25% + 10px)", "60"),
+        (&[PART, FILTERED], "width", "calc(50%)", "50%"),
+        (&[PART_BOX, FILTERED], "width", "calc(25% + .1px)", ".35"),
+        (&[MASK, MASKED], "width", "calc(25% + .1px)", ".35"),
+        (&[MASK_USER, MASKED], "width", "calc(25% + 10px)", "60"),
+        (&[MARKER], "markerWidth", "calc(10% + 5px)", "25"),
+        (&[MARKER], "markerWidth", "min(20%,30px)", "30"),
+        (&[REF], "refX", "calc(10% + 5px)", "25"),
+        (&[REF], "refX", "calc(-5)", "-5"),
+    ];
+    for &(body, name, math, plain) in CASES {
+        let of = |v: &str| {
+            let attr = if v == "-" { String::new() } else { format!("{name}='{v}'") };
+            body.iter().map(|b| b.replacen(" V", &format!(" {attr}"), 1)).collect::<String>()
+        };
+        assert!(drawn(&of(math)) == drawn(&of(plain)), "{} の {name}={math} は {plain} と同じはず", body[0]);
+    }
+}
+
+/// `href` で受け継いだ長さの数学の関数は、塗りが指した要素の単位・文字の大きさ・表示の領域で計算する。1 つの元を違う文脈の頭が
+/// 受け継いでも混ざらず、元が自分で塗りにもなってよい。
+#[test]
+fn inherited_lengths_are_computed_where_they_are_used() {
+    let stops = "<stop stop-color='red'/><stop offset='1' stop-color='blue'/>";
+    let rects = "<rect width='60' height='30' fill='url(#a)'/><rect y='32' width='60' height='30' fill='url(#b)'/>\
+        <rect y='64' width='60' height='30' fill='url(#c)'/><rect x='70' width='60' height='30' fill='url(#a)'/>";
+    let of = |a: &str, b: &str, c: &str| {
+        format!(
+            "<linearGradient id='a' {a} x2='1'>{stops}</linearGradient>\
+             <linearGradient id='b' href='#a' gradientUnits='userSpaceOnUse' {b} x2='60'/>\
+             <g font-size='20'><linearGradient id='c' href='#b' {c}/></g>{rects}"
+        )
+    };
+    let math = of("x1='min(2em,25%)'", "", "");
+    assert!(drawn(&math) == drawn(&of("x1='.25'", "x1='20'", "x1='40'")), "{math}");
+    let (tile, uses) = (
+        "<rect width='5' height='5' fill='red'/>",
+        "<rect width='60' height='30' fill='url(#a)'/><rect y='32' width='60' height='30' fill='url(#b)'/>",
+    );
+    let of = |a: &str, b: &str| {
+        format!(
+            "<pattern id='a' {a} height='.5'>{tile}</pattern>\
+             <pattern id='b' href='#a' patternUnits='userSpaceOnUse' {b} height='10'/>{uses}"
+        )
+    };
+    let math = of("width='min(1em,25%)'", "");
+    assert!(drawn(&math) == drawn(&of("width='.25'", "width='10'")), "{math}");
+}
+
+/// 文書の見積もり：長さの属性の数学の関数を、鎖の頭の数だけ計算し直す形・大きさを中身で決める文書でも足りる。
+#[test]
+fn math_in_attributes_fits_the_estimate() {
+    let heavy = format!("max({}1px)", "rem(9e99%,9%),".repeat(60));
+    for v in ["rem(9e99%,9%)", "log(e,e)", "calc(1px + 1%)", "calc(1vw + 1px)", &heavy] {
+        let lens = |names: &[&str]| names.iter().map(|n| format!("{n}='{v}' ")).collect::<String>();
+        let four = lens(&["x", "y", "width", "height"]);
+        let mut body = format!(
+            "<radialGradient id='g0' {}><stop/></radialGradient><pattern id='p0' {four}><rect width='1' height='1'/></pattern>\
+             <filter id='f' {four}><feFlood {four}/></filter><mask id='m' {four}/>\
+             <marker id='k' {}><rect width='1' height='1'/></marker><symbol id='s' {four}/>",
+            lens(&["cx", "cy", "r", "fx", "fy", "fr"]),
+            lens(&["refX", "refY", "markerWidth", "markerHeight"]),
+        );
+        for i in 1..20 {
+            body.push_str(&format!(
+                "<radialGradient id='g{i}' href='#g0'/><pattern id='p{i}' href='#p0'/>\
+                 <rect width='9' height='9' fill='url(#g{i})' stroke='url(#p{i})' filter='url(#f)' mask='url(#m)'/>\
+                 <line {} stroke='red' marker-start='url(#k)'/><use href='#s' {four}/><svg {four}/>",
+                lens(&["x1", "x2", "y1", "y2"]),
+            ));
+        }
+        for size in ["width='200' height='100'", ""] {
+            let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {size}>{body}</svg>");
+            let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
+            let est = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+            let mut w = Watch::default();
+            let built = d.build_watch(&crate::Resources::NONE, &Never, &mut w);
+            assert!(built.is_ok() || size.is_empty(), "{v}: {:?}", built.err());
+            assert!(w.work <= est.work, "手間 {} < {}: {v} {size}", est.work, w.work);
+            assert!(w.peak <= est.peak_bytes, "確保 {} < {}: {v} {size}", est.peak_bytes, w.peak);
+        }
+    }
+}
+
 /// 長さと割合に分けられない式は、書いた要素の基準とほかの基準で使うときだけ断る（黙って違う絵にしない）。
 #[test]
 fn math_that_needs_another_basis_is_refused() {
@@ -299,6 +453,13 @@ fn math_that_needs_another_basis_is_refused() {
     let origin = "transform-origin:min(10px,50%) 0;transform:rotate(9deg)";
     assert!(refused(&format!("<rect width='9' height='9' style='transform-box:fill-box;{origin}'/>")));
     assert!(!refused(&format!("<rect width='9' height='9' style='{origin}'/>")));
+    // filter の領域の割合の混ざった計算は、根の表示の領域で決める：違う表示の領域の中で使えば断る
+    let f = "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='calc(10% + 5px)' height='9'><feFlood/></filter>";
+    let r = "<rect width='9' height='9' filter='url(#f)'/>";
+    assert!(!refused(&format!("{f}{r}")));
+    assert!(refused(&format!("{f}<svg width='50' height='50'>{r}</svg>")));
+    assert!(!refused(&format!("{f}<svg width='50' height='50'><rect width='9' height='9'/></svg>")));
+    assert!(!refused(&format!("{}<svg width='50' height='50'>{r}</svg>", f.replace("10% + 5px", "10%"))));
     // 形の箱は書くときに決まるので、どの式も解ける
     assert!(!refused("<rect width='9' height='9' style='clip-path:circle(min(10px,50%))'/>"));
 }

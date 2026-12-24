@@ -84,7 +84,24 @@ pub(crate) struct Length {
 
 impl Plain for Length {}
 
+/// [`Length::pad`] の頭：数学の関数の場所だけを持つ長さ。
+const UNSOLVED: u8 = 1;
+
 impl Length {
+    /// まだ計算していない数学の関数：値の置き場 `src` の範囲 `at`（使う要素が決まってから計算する値）。
+    pub(crate) fn unsolved(src: u8, at: Span) -> Length {
+        let [a, b, c, d] = at.end.saturating_sub(at.start).to_le_bytes();
+        Length { value: f64::from(at.start), unit: Unit::None, pad: [UNSOLVED, src, a, b, c, d, 0] }
+    }
+
+    /// [`Length::unsolved`] の置き場と範囲。
+    pub(crate) fn unsolved_at(&self) -> Option<(u8, Span)> {
+        let [mark, src, a, b, c, d, _] = self.pad;
+        let start = self.value as u32;
+        let end = start.saturating_add(u32::from_le_bytes([a, b, c, d]));
+        (mark == UNSOLVED).then_some((src, Span { start, end }))
+    }
+
     pub(crate) const fn new(value: f64, unit: Unit) -> Length {
         Length { value, unit, pad: [0; 7] }
     }
@@ -259,6 +276,8 @@ pub(crate) struct Values<'s, 'b> {
     pub(crate) comma_rgb: bool,
     /// 最後に読んだ数・長さ・角度が、数学の関数の答えか（範囲の外なら、捨てずに端に切る）
     computed: bool,
+    /// 最後に読んだ数学の関数の答えが、割合の基準に依るか
+    relative: bool,
     /// 数学の関数を計算する文脈（なければ数学の関数を読まない）
     math_at: Option<MathAt<'b>>,
 }
@@ -316,7 +335,7 @@ pub(crate) enum Quantity {
 impl<'s, 'b> Values<'s, 'b> {
     pub(crate) fn new(s: &'s [u8], range: Span, budget: &'b Budget<'b>) -> Values<'s, 'b> {
         let lex = Lexer::over(s, range, budget);
-        Values { s, lex, peeked: None, budget, comma_rgb: false, computed: false, math_at: None }
+        Values { s, lex, peeked: None, budget, comma_rgb: false, computed: false, relative: false, math_at: None }
     }
 
     /// 数学の関数を `math_at` で計算して読むようにする。
@@ -343,6 +362,11 @@ impl<'s, 'b> Values<'s, 'b> {
         self.computed
     }
 
+    /// 最後に読んだ長さが、割合の入った計算の答えか（割合だけの式も）。
+    pub(crate) fn is_relative(&self) -> bool {
+        self.computed && self.relative
+    }
+
     /// いま読んだ値 `v` を `lo` 以上にする：直に書いた値なら範囲の外は壊れた値、計算の答えなら端に切る。
     pub(crate) fn at_least(&self, v: f64, lo: f64) -> Option<f64> {
         if v >= lo { Some(v) } else { self.computed.then_some(lo) }
@@ -362,9 +386,10 @@ impl<'s, 'b> Values<'s, 'b> {
         let Some(math_at) = self.math_at else { return Ok(None) };
         let back = *self;
         if let calc::Read::Value(x) = self.math(&calc::Scene { percents, px: math_at.px })?
+            && let relative = x.needs_basis()
             && let Some(x) = to_kind(x)
         {
-            self.computed = true;
+            (self.computed, self.relative) = (true, relative);
             return Ok(Some(x));
         }
         *self = back;

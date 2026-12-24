@@ -15,6 +15,8 @@
 //!   要素では同じ扱いの `content-box`・`border-box`）は外接矩形が要るので、単位の行列でない変形は「解けない」印を付ける
 //!   （木を作る段で解く）
 
+use core::cell::Cell;
+
 use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, ident_is};
@@ -1702,6 +1704,52 @@ fn bad_bit(k: usize) -> u8 {
         G_HEIGHT => BAD_HEIGHT,
         _ => 0,
     }
+}
+
+/// 長さの属性の値を解いたもの（[`attr_px`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct AttrPx {
+    /// ユーザー単位（割合の基準か表示の領域が決まらず、解けなければ None）
+    pub(crate) px: Option<f64>,
+    /// 割合か、割合の入った計算か
+    pub(crate) relative: bool,
+    /// 解けない理由が、表示の領域の単位（vw など）か
+    pub(crate) viewport: bool,
+}
+
+/// 長さの属性の値 `s` の `range` を、要素の文脈 `m` と向き `axis` で解く（単位のない数も、数になる数学の関数も受ける。書き方の
+/// 壊れた値は None）。
+pub(crate) fn attr_px(
+    s: &[u8],
+    range: Span,
+    m: &Metric<'_>,
+    axis: Axis,
+    budget: &Budget<'_>,
+) -> Result<Option<AttrPx>, Error> {
+    let budget = budget_ref(budget);
+    let px = |v, unit| m.unit_px(v, unit);
+    let basis = m.base.hundred(axis);
+    let mut v = Values::new(s, range, budget).with_math(MathAt { px: &px, basis, numbers: true });
+    let math = v.next_is_math()?;
+    if let Some(l) = v.length(true)? {
+        let relative = l.unit == Unit::Percent || v.is_relative();
+        return Ok(v.at_end()?.then(|| {
+            let l = upright(l, m.vertical);
+            AttrPx { px: resolve(l, m.font, m.line, m.base, axis), relative, viewport: l.unit.viewport() }
+        }));
+    }
+    if !math || (basis.is_some() && m.base.doc.is_some()) {
+        return Ok(None);
+    }
+    // 大きさを中身で決める文書：書き方が壊れているのか、割合・vw の基準が決まらないだけかを分ける
+    let seen = Cell::new(false);
+    let any = |v: f64, unit: Unit| {
+        seen.set(seen.get() || unit.viewport());
+        Some(v)
+    };
+    let mut v = Values::new(s, range, budget).with_math(MathAt { px: &any, basis: Some(100.0), numbers: true });
+    let ok = v.length(true)?.is_some() && v.at_end()?;
+    Ok(ok.then(|| AttrPx { px: None, relative: v.is_relative(), viewport: seen.get() }))
 }
 
 /// 属性の値が SVG の長さとして読めるか（単位のない数・単位つき・%。負でもよい：負は捨てて初期の値。`auto` などの言葉と壊れた

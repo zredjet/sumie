@@ -14,9 +14,10 @@ use crate::doc::walk::WalkItem;
 use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try};
-use crate::style::computed::{Axis, Base, resolve, upright};
+use crate::style::computed::{Axis, Base, Metric, resolve, upright};
+use crate::tree::paint::{server_base, solve_lens};
 use crate::tree::{GRAD_PATTERN, PaintRec, SPREAD_PAD};
-use crate::values::{Align, Aspect, Length, Unit, Values, ViewBox};
+use crate::values::{Align, Aspect, Length, Unit, ViewBox};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE};
 
@@ -131,14 +132,10 @@ pub(crate) fn pattern_root(
     let (mut lens, mut set, mut ok) = ([ZERO; 4], 0u8, 0u8);
     for (k, &(name, _)) in ATTRS.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        let Some(v) = d.length_attr(NONE, item.node, name, budget)? else { continue };
+        let Some(l) = crate::tree::paint::server_length(d, item.node, name, budget)? else { continue };
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         set |= bit;
-        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-        let Some(l) = vals.length(true)? else { continue };
-        if !vals.at_end()? {
-            continue;
-        }
+        let Some(l) = l else { continue };
         if let Some(x) = lens.get_mut(k) {
             *x = l;
             ok |= bit;
@@ -393,6 +390,19 @@ pub(crate) fn resolve_chain(
 const DONE: u8 = 1;
 const ON_CHAIN: u8 = 2;
 
+/// 鎖を重ねた長さのうち、場所だけを持つ数学の関数を、鎖の頭 `g` の文脈で計算する（2 度目からは残っていない）。
+pub(crate) fn solve(
+    d: &Document<'_>,
+    g: &PatRec,
+    r: &mut PatResolved,
+    base: &Base,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let base = server_base(base, r.units != 1, g.has_vp, g.vp);
+    let m = Metric { font: g.font, line: g.line, vertical: g.vertical, base: &base };
+    solve_lens(d, &mut r.lens, &mut r.ok, &ATTRS, &m, budget)
+}
+
 /// 解いた pattern の塗り。
 pub(crate) enum PatUse {
     /// 塗らない（中身の変形が逆にできない：objectBoundingBox の中身と空の箱など）
@@ -420,16 +430,7 @@ pub(crate) fn paint_of(
         return Ok(PatUse::Fallback);
     }
     let obb = r.units != 1;
-    let base = Base {
-        viewport: if obb {
-            Some((1.0, 1.0))
-        } else if g.has_vp != 0 {
-            Some((g.vp[0], g.vp[1]))
-        } else {
-            None
-        },
-        ..*base
-    };
+    let base = server_base(base, obb, g.has_vp, g.vp);
     let len = |k: usize| -> f64 {
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         if r.set & bit == 0 || r.ok & bit == 0 {

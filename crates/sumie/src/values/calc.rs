@@ -127,6 +127,11 @@ impl Num {
         (self.dims == unit_dims(ANGLE)).then(|| if self.full.is_nan() { 0.0 } else { self.full })
     }
 
+    /// 解像度（dppx）。
+    pub(crate) fn as_dppx(&self) -> Option<f64> {
+        (self.dims == unit_dims(RESOLUTION)).then(|| calm(self.full, f64::from(f32::MAX)))
+    }
+
     /// 割合の項だけでできているか（基準に依らず、割合のまま計算できる）。
     pub(crate) fn pure_percent(&self) -> bool {
         self.paired() && self.flags & HAS_LENGTH == 0 && self.v == 0.0
@@ -137,7 +142,7 @@ impl Num {
     }
 
     /// 値が基準に依るか（組か、組で書けない式か）。
-    fn needs_basis(&self) -> bool {
+    pub(crate) fn needs_basis(&self) -> bool {
         self.flags & (PAIR | SPLIT) != 0
     }
 
