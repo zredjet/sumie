@@ -1,22 +1,26 @@
 //! 組版の通し（M5 の単位 H）：`text` 1 つ分を、書体選びから字形の並びまで組む口（[`shape_spans`]）と、その確かめ（[`shape_texts`]）。
 
 use super::Check;
-use super::item::{FallbackLists, ItemSpan, Text};
+use super::item::{FallbackLists, ItemSpan, Text, plain_style};
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::{Cancel, Never};
 use crate::error::{Error, Resource, Stage};
 use crate::font::fallback::FontSelector;
+use crate::font::sfnt::Tag;
 use crate::font::var::Variations;
-use crate::font::{CoordsNo, GlyphId};
+use crate::font::{CoordsNo, FaceNo, GlyphId};
+use crate::mem::MVec;
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
-use crate::text::input::TextInput;
+use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange};
+use crate::text::item::WholeItem;
+use crate::text::script::rightward;
 use crate::text::shape::{Shaper, TextDocs};
 use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::space::EM_PARTS;
 use crate::text::steps::glyph_limit;
 use crate::unicode::cluster::Breaker;
-use crate::unicode::props;
+use crate::unicode::{Category, Script, props};
 
 /// 続けて描く字形の並び 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +81,25 @@ pub struct ShapeOutcome {
     pub work: u64,
     /// 中止で止まったか
     pub cancelled: bool,
+}
+
+impl ShapeOutcome {
+    const EMPTY: ShapeOutcome = ShapeOutcome {
+        check: Check::Ok,
+        chars: 0,
+        runs: 0,
+        glyphs: 0,
+        capped: 0,
+        later: 0,
+        missing: 0,
+        shifted: 0,
+        digest: 0xcbf2_9ce4_8422_2325,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        cancelled: false,
+    };
 }
 
 /// 組む相手の表を作って、`f` を呼ぶ。
@@ -158,23 +181,14 @@ pub fn shape_texts_with(
     cancel: &dyn Cancel,
 ) -> ShapeOutcome {
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
-    let mut out = ShapeOutcome {
-        check: Check::Ok,
-        chars: 0,
-        runs: 0,
-        glyphs: 0,
-        capped: 0,
-        later: 0,
-        missing: 0,
-        shifted: 0,
-        digest: 0xcbf2_9ce4_8422_2325,
-        counted_peak: 0,
-        charged_total: 0,
-        charges: 0,
-        work: 0,
-        cancelled: false,
-    };
-    match run_shape_texts(&budget, set, style, spans, &mut out) {
+    let mut out = ShapeOutcome::EMPTY;
+    let checked = run_shape_texts(&budget, set, style, spans, &mut out);
+    finished(&budget, checked, out)
+}
+
+/// 確かめの答えと、勘定の確かめを、結果に入れる。
+fn finished(budget: &Budget<'_>, checked: Result<Check, Error>, mut out: ShapeOutcome) -> ShapeOutcome {
+    match checked {
         Ok(c) => out.check = c,
         Err(Error::Cancelled) => out.cancelled = true,
         Err(Error::Limit(l)) if l.resource == Resource::Allocator => {}
@@ -204,7 +218,8 @@ fn run_shape_texts<'b>(
         let before = budget.work();
         let shaped = shaper.shape_text(docs, &input)?;
         out.work = budget.work().saturating_sub(before);
-        if let Some(what) = broken(set, &input, &shaped, out) {
+        let seen = Seen { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
+        if let Some(what) = broken(set, &input, seen, &shaped, out) {
             return Ok(Check::Violation(what));
         }
         for r in shaped.runs.as_slice() {
@@ -257,6 +272,138 @@ fn run_shape_texts<'b>(
     })
 }
 
+/// [`shape_joined`] の入力：書体 1 つと、1 つの区切りにする文。
+#[derive(Debug, Clone, Copy)]
+pub struct JoinedText<'a> {
+    /// 前の字・組む字・後ろの字（つなぎの形が見る）
+    pub parts: [&'a [char]; 3],
+    /// 前でつながりが切れる字（`x`・`y` を書いた字。全体の字の番号）
+    pub cuts: &'a [u32],
+    /// 文字の種類の名前
+    pub script: [u8; 4],
+    pub rtl: bool,
+    /// BCP 47（空なら指定なし）
+    pub language: &'a str,
+    /// `font-feature-settings`
+    pub features: &'a [([u8; 4], u32)],
+    pub size: f64,
+}
+
+/// 集まりの初めの書体で、文を 1 つの区切りとして、右から左か左から右に組んで、確かめる（対象 `shape_join`。M6 の単位 J）。決まりは
+/// [`shape_texts`] と同じで、右から左の区切りでは、字形は見える順（まとまりは大きい順）に並ぶ。ほかに：
+///
+/// - 字の並びを裏返す区切りだけを断る
+/// - 間に、向き・文字の種類・切れ目の違う区切りを組んでも、答えは同じ（覚えの鍵に、向きとつなぎの分がある）
+pub fn shape_joined(set: &crate::FontSet, text: &JoinedText<'_>) -> ShapeOutcome {
+    shape_joined_with(set, text, &Never)
+}
+
+/// [`shape_joined`] を、渡した中止の印で回す。
+pub fn shape_joined_with(set: &crate::FontSet, text: &JoinedText<'_>, cancel: &dyn Cancel) -> ShapeOutcome {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
+    let mut out = ShapeOutcome::EMPTY;
+    let checked = run_shape_joined(&budget, set, text, &mut out);
+    finished(&budget, checked, out)
+}
+
+fn run_shape_joined<'b>(
+    budget: &'b Budget<'b>,
+    set: &crate::FontSet,
+    text: &JoinedText<'_>,
+    out: &mut ShapeOutcome,
+) -> Result<Check, Error> {
+    if set.is_empty() {
+        return Ok(Check::Ok);
+    }
+    let mut chars: MVec<'_, TextChar> = MVec::new(budget);
+    let mut ends = [0u32; 3];
+    for (part, end) in text.parts.into_iter().zip(&mut ends) {
+        for &c in part {
+            budget.spend(1)?;
+            chars.push(TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] })?;
+        }
+        *end = u32::try_from(chars.len()).map_err(|_| budget.too_large())?;
+    }
+    for &k in text.cuts {
+        budget.spend(1)?;
+        if let Some(c) = usize::try_from(k).ok().and_then(|k| chars.get_mut(k)) {
+            c.placed = true;
+        }
+    }
+    let mut features: MVec<'_, FeatureValue> = MVec::new(budget);
+    for &(tag, value) in text.features {
+        budget.spend(1)?;
+        features.push(FeatureValue { tag: Tag(tag), value })?;
+    }
+    let all = |n: usize| TextRange { from: 0, to: u32::try_from(n).unwrap_or(u32::MAX) };
+    let mut style = plain_style();
+    (style.size, style.lang, style.features) = (text.size, all(text.language.len()), all(features.len()));
+    let styles = [style];
+    let input = TextInput {
+        chars: chars.as_slice(),
+        styles: &styles,
+        names: &[],
+        name_ends: &[],
+        langs: text.language.as_bytes(),
+        axes: &[],
+        features: features.as_slice(),
+    };
+    let script = Script::all().find(|s| s.tag() == text.script).unwrap_or(Script::UNKNOWN);
+    let [from, to, _] = ends;
+    let whole = WholeItem { chars: TextRange { from, to }, face: FaceNo(0), script, rtl: text.rtl };
+    let lists = FallbackLists::new(budget, &crate::StyleDefaults::USVG)?;
+    with_docs(budget, set, &lists, |shaper, docs| {
+        let before = budget.work();
+        let shaped = shaper.shape_whole(docs, &input, whole)?;
+        out.work = budget.work().saturating_sub(before);
+        if let Some(what) = broken(set, &input, Seen { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
+            return Ok(Check::Violation(what));
+        }
+        let later = shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0);
+        if later != naive_turns(whole, whole.chars.of(input.chars)) {
+            return Ok(Check::Violation("断った区切りが、裏返す区切りと違う"));
+        }
+        // 逆の向き・ほかの文字の種類・後ろ半分を、間に組む
+        let half = TextRange { from: from.midpoint(to), to };
+        for other in [
+            WholeItem { rtl: !whole.rtl, ..whole },
+            WholeItem { script: Script::COMMON, ..whole },
+            WholeItem { chars: half, ..whole },
+        ] {
+            shaper.shape_whole(docs, &input, other)?;
+        }
+        let again = shaper.shape_whole(docs, &input, whole)?;
+        if again.glyphs.as_slice() != shaped.glyphs.as_slice() || again.runs.as_slice() != shaped.runs.as_slice() {
+            return Ok(Check::Violation("組み手の覚えで、組みが変わった"));
+        }
+        shaper.forget_always();
+        let plain = shaper.shape_whole(docs, &input, whole)?;
+        if plain.glyphs.as_slice() != shaped.glyphs.as_slice() || plain.runs.as_slice() != shaped.runs.as_slice() {
+            return Ok(Check::Violation("覚えのない組み手と、組みが違う"));
+        }
+        Ok(Check::Ok)
+    })
+}
+
+/// 字の並びを裏返す区切りか（[`turns`](crate::text::script::turns) の別の書き方）：本来の向きと違う。どちらの向きでも組む種類と、右から左の種類を左から右に
+/// 組む、字のない数字か国旗の区切りは除く。
+fn naive_turns(whole: WholeItem, chars: &[TextChar]) -> bool {
+    if matches!(&whole.script.tag(), b"Hung" | b"Ital" | b"Runr" | b"Tfng") {
+        return false;
+    }
+    let is = |f: &dyn Fn(char) -> bool| chars.iter().any(|c| f(c.c));
+    let letter = is(&|c| {
+        let c = props(c).category();
+        [Category::Lu, Category::Ll, Category::Lt, Category::Lm, Category::Lo].contains(&c)
+    });
+    let number = is(&|c| matches!(c, '\u{1f1e6}'..='\u{1f1ff}') || props(c).category() == Category::Nd);
+    match (rightward(whole.script), whole.rtl) {
+        (true, false) => letter || !number,
+        (false, true) => true,
+        _ => false,
+    }
+}
+
 /// `font-size-adjust` の倍率の上限。
 const MOST_SCALE: f64 = 65_536.0;
 
@@ -279,15 +426,23 @@ fn longest_cluster(input: &TextInput<'_>) -> u64 {
     longest
 }
 
+/// 組んだ字の範囲と、向き。
+#[derive(Clone, Copy)]
+struct Seen {
+    chars: TextRange,
+    rtl: bool,
+}
+
 /// 並びと字形の決まりの、破れた所。
 fn broken(
     set: &crate::FontSet,
     input: &TextInput<'_>,
+    seen: Seen,
     shaped: &ShapedText<'_>,
     out: &mut ShapeOutcome,
 ) -> Option<&'static str> {
     let longest = longest_cluster(input);
-    let (mut chars, mut glyphs) = (0u32, 0u32);
+    let (mut chars, mut glyphs) = (seen.chars.from, 0u32);
     (out.chars, out.runs, out.glyphs) = (input.chars.len(), shaped.runs.len(), shaped.glyphs.len());
     for r in shaped.runs.as_slice() {
         if r.chars.from != chars || r.chars.to <= chars || r.glyphs.from != glyphs || r.glyphs.to < glyphs {
@@ -324,14 +479,17 @@ fn broken(
         }
         stir(&mut out.digest, r.scale.to_bits());
         stir(&mut out.digest, r.track.to_bits());
-        if r.glyphs.of(shaped.glyphs.as_slice()).first().is_some_and(|g| g.cluster != r.chars.from) {
-            return Some("初めの字形が、並びの初めの字から始まらない");
+        let own = r.glyphs.of(shaped.glyphs.as_slice());
+        // 右から左では、初めの字の字形は終わりにある
+        let (head, mut cluster) = if seen.rtl { (own.last(), r.chars.to) } else { (own.first(), r.chars.from) };
+        if head.is_some_and(|g| g.cluster != r.chars.from) {
+            return Some("初めの字の字形が、並びの初めの字から始まらない");
         }
-        let mut cluster = r.chars.from;
         let mut count = 0usize;
-        for g in r.glyphs.of(shaped.glyphs.as_slice()) {
-            if g.cluster < cluster || g.cluster >= r.chars.to {
-                return Some("字形のまとまりが、小さい順でないか、並びの外");
+        for g in own {
+            let ordered = if seen.rtl { g.cluster <= cluster } else { g.cluster >= cluster };
+            if !ordered || g.cluster < r.chars.from || g.cluster >= r.chars.to {
+                return Some("字形のまとまりが、字の順（右から左なら逆の順）でないか、並びの外");
             }
             if usize::try_from(g.source).is_ok_and(|s| s >= input.chars.len()) {
                 return Some("字形のもとの字が、全体の字の外");
@@ -382,7 +540,7 @@ fn broken(
         }
     }
     // 書体が 1 つもなければ、並びは出ない
-    let whole = u32::try_from(input.chars.len()).ok() == Some(chars) || set.is_empty() && chars == 0;
+    let whole = seen.chars.to == chars || set.is_empty() && chars == 0;
     let all = u32::try_from(shaped.glyphs.len()).ok() == Some(glyphs);
     if !(whole && all) {
         return Some("並びが、字か字形の全部を覆わない");

@@ -506,7 +506,7 @@ struct AxisSetting([u8; 4], f64);
 impl Plain for AxisSetting {}
 
 /// 何も書いていない値の組。
-fn plain_style() -> TextStyle {
+pub(super) fn plain_style() -> TextStyle {
     TextStyle {
         names: TextRange::default(),
         name_ends: TextRange::default(),

@@ -25,6 +25,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `font_select` | 書体の選び方と代わりの書体。入力のバイトから、書体の集まり（多くて 9）・代わりの並び（いつもの 1 本と言語ごとの 4 本）・問い（名前・太さ・幅・傾き・言語・文字）を組む（`sumie_testkit::font_gen::select_case`）。まとまりごとの書体が、覚えを捨てて選んだもの・並びが空の言語を落としたもの・CSS の照合を書いてあるとおりに段ごとに絞る別の書き方の答えと同じ・1 回の払い・返しすぎ | `sumie::fuzzing::font_select` |
 | `shape_item` | 組版の区切りと、組む前の正規化。入力のバイトから、書体の集まり（多くて 4）・代わりの並び・`text` 1 つ分の文（値の組 1〜6 つ。名前・太さ・傾き・言語・小型の大文字・約物の詰め・字間・`x` の付いた字・倍率が 1 でない節の頭）を組む（`sumie_testkit::font_gen::item::item_case`）。文字の種類の区切り・まとまりごとの書体と足りないもの・区切りの境・隣のまとまりも組む印・合わせ直すかの印・詰める約物（幅を決める feature も）・合成の印が、別の書き方の答えと同じ・正規化のあとの字がもとの字と正準に同じで、字形が書体の `cmap`（か、古いタイ文字の形）のとおり（なければ印つき）・1 回の払い・返しすぎ | `sumie::fuzzing::shape_items` |
 | `shape` | 組版の通し（書体選びから字形の並びまで）。入力のバイトから、`shape_item` と同じ形の書体の集まりと文に、乱数の組版の表（OpenType と AAT）・箱の字形・可変の送り・壊れた数バイトと、組みにだけ効く値（大きさ・`font-variant`・`font-kerning`・`font-size-adjust` など）を足して作る（`sumie_testkit::font_gen::shape::shape_case`。続く字の合字・頭打ち・消える字形などを狙った表と文も混ぜる）。並びが字の全部を隙間なく覆う・まとまりの順・断った並びに字形がない・字形の数の頭打ち・覚えのある組み手でも、覚えを区切りごとに捨てる組み手でも組みが同じ・1 回の払い・返しすぎ | `sumie::fuzzing::shape_texts` |
+| `shape_join` | 右から左とつながる文字の組版（M6 の単位 J）。入力のバイトから、書体 1 つ（16 の文字の種類の字と、つなぎ・向き・略の線・続け書き・記号の feature につないだ、乱数か狙って作った表。Apple の表・壊れた数バイトも）と、1 つの区切りにする文・その前後の字・切れ目・文字の種類・向き・言語・`font-feature-settings` を作る（`sumie_testkit::font_gen::join::join_case`）。まとまりが見える順（右から左なら大きい順）で、区切りの初めの字から始まる・断るのは字の並びを裏返す区切りだけ・字形の数の頭打ち・間に向きや文字の種類の違う区切りを組んでも、覚えを捨てる組み手でも組みが同じ・1 回の払い・返しすぎ | `sumie::fuzzing::shape_joined` |
 | `font_var` | 可変の書体の座標・高さ・送り・点の差分（`fvar`・`avar`・`gvar`・`HVAR`・`MVAR`）。入力の終わりの 20 バイトが書体の指定（太さ・幅・傾き・大きさ・代わりの書体か・`font-variation-settings` 2 つまで）で、1 件で最初の書体の 24 字形まで。座標の番号が（書体, 座標）と 1 対 1・指定を逆の順に読んでも同じ答え・既定の実体が差分なしと同じ・1 回の払い・返しすぎ・1 字形の手間が上限の内・どの答えも仕様から別に書いた読み（`sumie_testkit::font_gen::naive_var`）と同じ | `sumie::fuzzing::font_variations` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
 | `bidi` | 双方向（UAX #9）の段と見た目の順（M6 の単位 B）。頭の 2 バイトは旗（手間の上限・読み方・段落の向き）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びか、段の並びとして読む。段が、規則を逐語に当てる別の口と同じ（192 字まで）・見た目の順が並べ替えになっていて、段ごとに裏返す別の口と同じ（512 個まで）・段の深さ・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::bidi_ops` |
@@ -46,6 +47,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 `shape_item` の種も同じ（`item::item_seeds`・`crates/sumie/tests/mutate_shape_item.rs`・`write_shape_item_seeds`）。
 `shape` の種も同じ（`shape::shape_seeds`・`crates/sumie/tests/mutate_shape.rs`・`write_shape_seeds`）。
 `text` の種も同じ（`text_gen::text_seeds`・`crates/sumie/tests/text.rs`・`write_text_seeds`）。
+`shape_join` の種も同じ（`join::join_seeds`・`crates/sumie/tests/mutate_shape_join.rs`・`write_join_seeds`）。
 `text_layout` の種も同じ（`crates/sumie/tests/mutate_layout.rs` の `seeds`・`write_layout_seeds`）。
 `shape_aat` の種は `sumie_testkit::font_gen::aat::seeds` が作り、`crates/sumie/tests/mutate_shape_aat.rs` が照らして変異にも使う（書き直しは
 `cargo test -p sumie --test mutate_shape_aat -- --ignored write_shape_aat_seeds`）。
@@ -103,6 +105,8 @@ mkdir -p corpus/shape
 cargo fuzz run -s none shape corpus/shape seeds/shape -- -max_len=2048 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/text
 cargo fuzz run -s none text corpus/text seeds/text -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/shape_join
+cargo fuzz run -s none shape_join corpus/shape_join seeds/shape_join -- -max_len=512 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/font_var
 cargo fuzz run -s none font_var corpus/font_var seeds/font_var -- -dict=dict/sfnt.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/unicode

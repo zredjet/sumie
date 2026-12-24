@@ -6779,7 +6779,10 @@ fn run_font_variations(
 mod item;
 mod shape;
 pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, ItemValues, shape_items, shape_items_with, text_items};
-pub use shape::{ShapeOutcome, SpanGlyph, SpanRun, shape_spans, shape_texts, shape_texts_with};
+pub use shape::{
+    JoinedText, ShapeOutcome, SpanGlyph, SpanRun, shape_joined, shape_joined_with, shape_spans, shape_texts,
+    shape_texts_with,
+};
 
 // L：位置
 

@@ -1127,6 +1127,7 @@ pub fn select_seeds() -> Vec<(String, Vec<u8>)> {
 
 pub mod glyph;
 pub mod item;
+pub mod join;
 pub mod naive;
 pub mod outline_seeds;
 pub mod shape;

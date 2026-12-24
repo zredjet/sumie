@@ -231,6 +231,14 @@ test = false
 doc = false
 bench = false
 
+# J（右から左とつながる文字）
+[[bin]]
+name = "shape_join"
+path = "fuzz_targets/shape_join.rs"
+test = false
+doc = false
+bench = false
+
 # X1（弧長と、道の上の置き方）
 
 # V1（縦の書体の表）
