@@ -429,6 +429,13 @@ const READ_FUNCTIONS: &[&[u8]] = &[
     b"skewy",
 ];
 
+/// Chrome が読み、sumie が読まない長さの単位（読むものが混ざっていてもよい：先に sumie の読む口で確かめる）。
+const LATE_UNITS: &[&[u8]] = &[
+    b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
+    b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap", b"rch",
+    b"rex", b"ric", b"rlh",
+];
+
 /// [`unread`] の本体。`read` の関数は読み切るものとして、中の字句を見続ける。
 fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Result<bool, Error> {
     const OTHER_UNITS: &[&[u8]] =
@@ -460,8 +467,13 @@ fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Res
             }
             Tk::Dimension => {
                 let mut v = Values::new(s, t.span, budget);
-                if v.length(false)?.is_none() && !OTHER_UNITS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) {
-                    return Ok(true);
+                if v.length(false)?.is_none() {
+                    let known = |list: &[&[u8]]| list.iter().any(|w| ident_is(s, t.inner, t.escaped, w));
+                    // `read` のある方は、どこでも読まない単位（`10H50` など）を本当に壊れた値とみる
+                    let late = if read.is_empty() { !known(OTHER_UNITS) } else { known(LATE_UNITS) };
+                    if late {
+                        return Ok(true);
+                    }
                 }
                 let angle =
                     [b"deg".as_slice(), b"grad", b"rad", b"turn"].iter().any(|w| ident_is(s, t.inner, t.escaped, w));

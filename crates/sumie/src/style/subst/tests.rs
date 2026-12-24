@@ -223,6 +223,9 @@ fn revert_layer_goes_down_the_layers() {
     // 規則・style 属性から、プレゼンテーション属性へ
     assert_eq!(f("path{fill:var(--x,revert-layer)}", "fill=\"red\""), "red");
     assert_eq!(f("path{fill:lime}", "style=\"fill:var(--x,revert-layer)\""), "lime");
+    // 同じ style 属性の中の宣言も飛ばす
+    assert_eq!(f("path{fill:lime}", "style=\"fill:red;fill:var(--x,revert-layer)\""), "lime");
+    assert_eq!(f("path{fill:lime}", "style=\"fill:red;fill:var(--x,revert-layer) !important\""), "lime");
     // 属性の revert-layer は書いていないのと同じ
     assert_eq!(f("path{stroke:red}", "fill=\"var(--x,revert-layer)\""), "-");
     // カスタムプロパティ：下の層の値。直に書いても
@@ -247,6 +250,16 @@ fn values_sumie_does_not_read_fall_back() {
     }
     // 戻った先が待っている宣言なら、それも展開する
     assert_eq!(fill("fill:red;fill:var(--p);fill:var(--n,oklch(.5 .1 20))"), "navy");
+    // Chrome だけが読む単位と、どこにもない単位
+    let width = |v: &str| {
+        of(&format!("<rect id=\"a\" style=\"width:9px;width:var(--n,{v});d:none;d:var(--n,{v})\"/>"), "a", "width")
+    };
+    for v in ["9dvw", "9SVH", "9cqmin", "9rlh", "9rcap"] {
+        assert_eq!(width(v), if v == "9rlh" { v } else { "9px" }, "{v}");
+    }
+    for v in ["9foo", "9deg", "M1 2H50V50Z"] {
+        assert_eq!(width(v), "<unset>", "{v}");
+    }
 }
 
 #[test]

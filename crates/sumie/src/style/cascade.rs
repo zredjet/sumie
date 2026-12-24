@@ -1691,18 +1691,16 @@ impl Out<'_, '_> {
             }
             // 戻る先は、sumie が読まない値なら次に弱い候補、`revert-layer` なら下の層でいちばん強い候補。展開を待たない候補で、
             // それまでのどの `revert-layer` から見ても下の層のものに着けば、その先には戻らない
-            let mut floor = if may_revert(vars, &s.spec) { s.key().level() } else { u32::MAX };
-            let mut any = floor != u32::MAX;
+            let mut floor = may_revert(vars, &s.spec).then(|| s.key().level());
             for c in group.iter().rev().skip(1) {
                 budget.spend(cost::OP_STEP)?;
                 self.acc.specs.push(Specified { node: e, ..c.slot.spec })?;
                 self.acc.levels.push(c.level)?;
                 if c.slot.spec.wide == WIDE_PENDING {
                     if may_revert(vars, &c.slot.spec) {
-                        floor = floor.min(c.level);
-                        any = true;
+                        floor = Some(floor.map_or(c.level, |f| f.min(c.level)));
                     }
-                } else if !any || c.level < floor {
+                } else if floor.is_none_or(|f| c.level < f) {
                     break;
                 }
             }
