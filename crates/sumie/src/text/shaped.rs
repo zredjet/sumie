@@ -49,7 +49,7 @@ pub(crate) mod glyph_flags {
 pub(crate) struct ShapedRun {
     /// もとの字（[`super::input::TextInput::chars`] の範囲）
     pub(crate) chars: TextRange,
-    /// 字形（[`ShapedText::glyphs`] の範囲）
+    /// 字形（[`ShapedText::glyphs`] の範囲）。M6 で描く並びのほか、書体の `morx` が全部の字形を消した並びも、空になる
     pub(crate) glyphs: TextRange,
     pub(crate) face: FaceNo,
     /// 可変の座標（V が付けた番号。0 は既定の実体）

@@ -15,6 +15,8 @@ use crate::text::shape::{Shaper, TextDocs};
 use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::space::EM_PARTS;
 use crate::text::steps::glyph_limit;
+use crate::unicode::cluster::Breaker;
+use crate::unicode::props;
 
 /// 続けて描く字形の並び 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -265,6 +267,18 @@ fn stir(digest: &mut u64, x: u64) {
     }
 }
 
+/// いちばん長いまとまりの、字の数。
+fn longest_cluster(input: &TextInput<'_>) -> u64 {
+    let (mut state, mut longest, mut now) = (Breaker::new(), 1u64, 0u64);
+    for c in input.chars {
+        now = if state.next(props(c.c)) { 1 } else { now.saturating_add(1) };
+        if longest < now {
+            longest = now;
+        }
+    }
+    longest
+}
+
 /// 並びと字形の決まりの、破れた所。
 fn broken(
     set: &crate::FontSet,
@@ -272,10 +286,7 @@ fn broken(
     shaped: &ShapedText<'_>,
     out: &mut ShapeOutcome,
 ) -> Option<&'static str> {
-    // 字形の数の、ありうる最大：組む 1 回ごとに頭打ちがあり、1 字ずつ組む書体では字ごとに 1 回。1 回で組む字は、隣のまとまりも入れて全体の字まで
-    // で、1 字は、大文字に写して 3 字まで、それぞれ分解して 4 字まで（音節は字母 3 つまで）になる
-    let whole = u64::try_from(input.chars.len()).unwrap_or(u64::MAX);
-    let most = |chars: usize| glyph_limit(whole.saturating_mul(12)).saturating_mul(chars);
+    let longest = longest_cluster(input);
     let (mut chars, mut glyphs) = (0u32, 0u32);
     (out.chars, out.runs, out.glyphs) = (input.chars.len(), shaped.runs.len(), shaped.glyphs.len());
     for r in shaped.runs.as_slice() {
@@ -349,8 +360,16 @@ fn broken(
             out.missing = out.missing.saturating_add(usize::from(g.flags & glyph_flags::MISSING != 0));
             out.shifted = out.shifted.saturating_add(usize::from(g.pos.x_offset != 0 || g.pos.y_offset != 0));
         }
-        let each = usize::try_from(r.chars.to.saturating_sub(r.chars.from)).unwrap_or(usize::MAX);
-        if count > most(each) {
+        // 字形の数の頭打ちは、組む 1 回ごと。1 字は、大文字に写して 3 字まで、それぞれ分解して 4 字まで（音節は字母 3 つまで）になる。1 字ずつ組む
+        // 書体では、できた字ごとに 1 回。ほかは 1 回で、書体の境をまたぐ合字で両側に 32 字までと、隣のまとまりも一緒に組む
+        let own_chars = u64::from(r.chars.to.saturating_sub(r.chars.from)).saturating_mul(12);
+        let beside = longest.saturating_add(32).saturating_mul(24);
+        let most = if record.metrics.pictures {
+            glyph_limit(1).saturating_mul(usize::try_from(own_chars).unwrap_or(usize::MAX))
+        } else {
+            glyph_limit(own_chars.saturating_add(beside))
+        };
+        if count > most {
             return Some("字形の数が、頭打ちを超えた");
         }
         let own = r.glyphs.of(shaped.glyphs.as_slice());
