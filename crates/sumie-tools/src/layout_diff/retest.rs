@@ -150,7 +150,6 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
     };
     let cells = lay(fonts, &w, s.matrix)?;
     let only = |keep: &dyn Fn(&TextCell) -> bool| cells.iter().filter(|c| keep(c)).copied().collect::<Vec<_>>();
-    let adjusts = |e: &mut Elem| each(e, &|e| e.css.retain(|c| c.0 != "font-size-adjust"));
     let first =
         |s: &Sample| Ok::<_, String>(if t.faces < Faces::First { fewer(fonts, s, Faces::First)? } else { s.clone() });
     let least = t.faces.max(Faces::First);
@@ -194,7 +193,7 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
         // 倍率を残して、2 つ目からの書体と、軸の値と、合成するかどうかの変わる太さを抜いた文と、書体を残して、倍率を抜いた文
         Reason::Adjusted => {
             let light = made(&|e| each(e, &|e| e.css.retain(|c| c.0 == "font" || !MOVES.contains(&c.0.as_str()))));
-            vec![(first(&light)?, least), (made(&adjusts), t.faces)]
+            vec![(first(&light)?, least), (unadjusted(s), t.faces)]
         }
         // 軸を既定の値に戻す（`system-ui` の `opsz` の既定は 28 で、書かなければ文字の大きさになる）
         Reason::Varied => {
@@ -216,17 +215,17 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
         Reason::Colored => {
             let scale = own_scale(s);
             let whole = |v: f64| ((v * scale * 4.0).round() / 4.0).max(0.25) / scale * (1.0 + 1e-6);
-            let mut out = made(&adjusts);
+            let mut out = unadjusted(s);
             out.root.size = Some(out.root.size.unwrap_or(16.0));
             each(&mut out.root, &|e| e.size = e.size.map(|v| if v == 0.0 { v } else { whole(v) }));
             vec![(out, t.faces), (to_n(&only(&|c| fonts.colored(c))), t.faces)]
         }
-        // どの書体も持たない字・Chrome の使わなかった書体の字・プロポーショナルにする全角空白。どれもなければ、Chrome の方が字形の少ない書体の字
-        // （初めの字の書体のほか）
+        // どの書体も持たない字・Chrome の使わなかった書体の字・プロポーショナルにする全角空白・U+FE0F の付いた字（Chrome は、カラーの絵文字の書体で
+        // 描く）。どれもなければ、Chrome の方が字形の少ない書体の字（初めの字の書体のほか）
         Reason::Fallback => {
             let (ours, theirs) = font_names_of(fonts, &cells, d);
             let gone = |c: &TextCell| ours.contains(name_of(fonts, c)) && !theirs.contains(name_of(fonts, c));
-            let mut found = only(&|c| c.missing || gone(c) || wide_space(&w, c));
+            let mut found = only(&|c| c.missing || gone(c) || wide_space(&w, c) || emoji(&w, c));
             if found.is_empty() {
                 let count = |c: &TextCell| {
                     let own = |x: &&TextCell| x.face == c.face;
@@ -241,6 +240,13 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             vec![(to_n(&found), t.faces)]
         }
     })
+}
+
+/// `font-size-adjust` を抜いた文。
+pub(super) fn unadjusted(s: &Sample) -> Sample {
+    let mut out = s.clone();
+    each(&mut out.root, &|e| e.css.retain(|c| c.0 != "font-size-adjust"));
+    out
 }
 
 /// まとまりの書体の名前。
@@ -333,11 +339,17 @@ fn fewer(fonts: &Fonts, s: &Sample, faces: Faces) -> Result<Sample, String> {
     Ok(out)
 }
 
-/// 要素の主な書体（`n` を描く書体で分かる）で描かないまとまり。
+/// U+FE0F の付いた字か。
+fn emoji(w: &Walked, c: &TextCell) -> bool {
+    w.chars[c.chars[0] as usize..c.chars[1] as usize].contains(&'\u{fe0f}')
+}
+
+/// 要素の主な書体（`n` を描く書体で分かる）で描かないまとまり（Chrome がカラーの絵文字の書体で描く字も）。
 pub(super) fn strangers(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]) -> Result<Vec<TextCell>, String> {
     let mut plain = s.clone();
     change_chars(&mut plain.root, w, 0..w.chars.len() as u32, Some('n'));
     let mains = lay(fonts, &plain.walk()?, s.matrix)?;
     let main = |i: u32| mains.iter().find(|c| (c.chars[0]..c.chars[1]).contains(&i)).map(|c| c.face);
-    Ok(cells.iter().filter(|c| c.missing || main(c.chars[0]) != Some(c.face)).copied().collect())
+    let other = |c: &&TextCell| c.missing || emoji(w, c) || main(c.chars[0]) != Some(c.face);
+    Ok(cells.iter().filter(other).copied().collect())
 }

@@ -4,6 +4,7 @@
 //!
 //! 文は、合成済みの字にならない記号に、字の間・`textLength`・`rotate`・`dx`・`x`・要素の境・縮めた大文字・合成の斜体と太字を重ねたもの。
 
+use super::retest::unadjusted;
 use super::*;
 use crate::image::{Rgba, write_png};
 use crate::layout_flow::ink_text;
@@ -20,7 +21,7 @@ const DEEP: u8 = 128;
 /// 乱数の文の、字の横の伸び（`textLength`）の上限。伸ばすと、上の丸めのずれも同じだけ伸びて、半画素を超える。
 const WIDEST: f64 = 2.0;
 const FEW: usize = 24;
-/// システムの書体の文のうち、代わりの書体が違う文のふだんの割合（種 1〜3 の 600 文で 49）。超えれば誤りにする（[`most`]）。
+/// システムの書体の文のうち、代わりの書体か、その大きさが違う文のふだんの割合（種 1〜3 の 600 文で 49）。超えれば誤りにする（[`most`]）。
 const SWAPPED: f64 = 49.0 / 600.0;
 
 const LATIN: &[&str] = &[
@@ -259,6 +260,31 @@ fn apart(a: &Rgba, b: &Rgba, bold: bool) -> (usize, usize) {
     (deep, filled(&a).max(filled(&b)))
 }
 
+/// Chrome の文字の絵と、sumie の字形のパスの絵を撮って比べる（[`apart`]）。大きく違えば、2 枚を `keep` に残す。
+fn shoot(
+    chrome: &Chrome,
+    fonts: &Fonts,
+    p: &Picture,
+    work: &Path,
+    keep: Option<&Path>,
+) -> Result<(usize, usize), String> {
+    std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
+    let [w, h] = p.size;
+    let mut shots = Vec::new();
+    for (doc, name) in p.docs(fonts).iter().zip(["chrome", "sumie"]) {
+        let file = work.join(format!("{name}.svg"));
+        std::fs::write(&file, doc).map_err(|e| e.to_string())?;
+        shots.push(chrome.render(&file, w, h, (w as f32, h as f32), work)?.0);
+    }
+    let (deep, filled) = apart(&shots[0], &shots[1], p.bold);
+    if let Some(k) = keep.filter(|_| deep > FEW) {
+        for (shot, name) in shots.iter().zip(["chrome", "sumie"]) {
+            write_png(&k.join(format!("{}-{name}.png", p.sample.name.replace(' ', ""))), shot)?;
+        }
+    }
+    Ok((deep, filled))
+}
+
 /// `--ink`：文ごとに 2 枚撮って比べ、違えば、位置の照らしの理由を引く。
 pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
     let (count, seed) = (num_arg::<usize>(args, "--count", 200)?, num_arg::<u64>(args, "--seed", 1)?);
@@ -284,51 +310,51 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
     if let Some(k) = &keep {
         std::fs::create_dir_all(k).map_err(|e| e.to_string())?;
     }
-    let shots = in_parallel(all.len(), &work, |i, work| {
-        std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
-        let p = &all[i];
-        let [w, h] = p.size;
-        let mut shots = Vec::new();
-        for (doc, name) in p.docs(fonts).iter().zip(["chrome", "sumie"]) {
-            let file = work.join(format!("{name}.svg"));
-            std::fs::write(&file, doc).map_err(|e| e.to_string())?;
-            shots.push(chrome.render(&file, w, h, (w as f32, h as f32), work)?.0);
-        }
-        let (deep, filled) = apart(&shots[0], &shots[1], p.bold);
-        if let Some(k) = keep.as_ref().filter(|_| deep > FEW) {
-            for (shot, name) in shots.iter().zip(["chrome", "sumie"]) {
-                write_png(&k.join(format!("{}-{name}.png", p.sample.name.replace(' ', ""))), shot)?;
-            }
-        }
-        Ok((deep, filled))
-    });
-    let _ = std::fs::remove_dir_all(&work);
-    let shots = shots?;
+    let shoot = |all: &[Picture]| {
+        let shots = in_parallel(all.len(), &work, |i, work| shoot(&chrome, fonts, &all[i], work, keep.as_deref()));
+        let _ = std::fs::remove_dir_all(&work);
+        shots
+    };
+    let shots = shoot(&all)?;
     let far: Vec<usize> = (0..all.len()).filter(|&i| shots[i].0 > FEW).collect();
     let samples: Vec<&Sample> = far.iter().map(|&i| &all[i].sample).collect();
     let texts = measure_all(&chrome, &samples, 1, fonts, &work.join("alone"))?;
     let _ = std::fs::remove_dir_all(&work);
-    // 絵の違いの理由にしてよいのは、代わりの書体の違いだけ：ほかの理由は字の位置のもので、記号の絵の違いを説明しない
-    let (mut swapped, mut left) = (Vec::new(), Vec::new());
+    // 絵の違いの理由にしてよいのは、代わりの書体の違いと、代わりの書体に当てる `font-size-adjust` の倍率だけ：ほかの理由は字の位置のもので、記号の
+    // 絵の違いを説明しない。倍率は、抜いて描けば合うことを確かめる
+    let (mut swapped, mut sized, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for (&i, d) in far.iter().zip(&texts) {
         let sample = &all[i].sample;
         // 送りのない記号の書体の違いは、字の位置に出ない
         let (ours, theirs) = font_names_of(fonts, &lay(fonts, &sample.walk()?, sample.matrix)?, d);
         match judge(fonts, sample, d)? {
             Verdict::Known(Reason::Fallback, _) => swapped.push(i),
-            Verdict::Near(..) if ours != theirs => swapped.push(i),
+            Verdict::Near(..) | Verdict::Known(Reason::Adjusted, _) if ours != theirs => swapped.push(i),
             Verdict::Near(..) => left.push((i, "字の位置は合う".into())),
+            Verdict::Known(Reason::Adjusted, _) => {
+                let name = format!("{}（font-size-adjust を抜いた形）", sample.name);
+                match trace(fonts, Sample { name, ..unadjusted(sample) })? {
+                    Some(p) => sized.push((i, p)),
+                    None => left.push((i, "`font-size-adjust` を抜くと、絵が大きすぎる".into())),
+                }
+            }
             Verdict::Known(r, _) => left.push((i, format!("字の位置は {r:?}"))),
             Verdict::Bad(..) => left.push((i, "字の位置も違う".into())),
         }
     }
+    let (at, plain): (Vec<usize>, Vec<Picture>) = sized.into_iter().unzip();
+    let again = shoot(&plain)?;
+    let differs = |&(_, s): &(usize, (usize, usize))| s.0 > FEW;
+    let (bad, sized): (Vec<_>, Vec<_>) = at.into_iter().zip(again).partition(differs);
+    left.extend(bad.into_iter().map(|(i, s)| (i, format!("`font-size-adjust` を抜いても、違う画素 {}", s.0))));
     let calm = shots.iter().map(|s| s.0).filter(|&n| n <= FEW).max().unwrap_or(0);
     println!(
-        "{}：絵 {}：合った {}（違う画素は多くて {calm}）・代わりの書体が違う {}・合わない {}",
+        "{}：絵 {}：合った {}（違う画素は多くて {calm}）・代わりの書体が違う {}・`font-size-adjust` を抜けば合う {}・合わない {}",
         chrome.version,
         all.len(),
         all.len() - far.len(),
         swapped.len(),
+        sized.len(),
         left.len()
     );
     left.sort_by_key(|&(i, _)| std::cmp::Reverse(shots[i].0));
@@ -341,13 +367,14 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
         );
     }
     let most = most(if system { SWAPPED } else { 0.0 }, all.len());
+    swapped.extend(sized.iter().map(|s| s.0));
     if arg(args, "--svg").is_some() {
         // 手で書いた文では、見ていないものを知らせる
         for &i in &swapped {
-            println!("代わりの書体が違うので、絵を比べていない：{}", all[i].sample.name);
+            println!("代わりの書体か、その大きさが違うので、そのままの絵は比べていない：{}", all[i].sample.name);
         }
     } else if swapped.len() > most {
-        return Err(format!("代わりの書体の違う文が {}：ふだんの上限 {most} を超える", swapped.len()));
+        return Err(format!("代わりの書体か、その大きさの違う文が {}：ふだんの上限 {most} を超える", swapped.len()));
     }
     if left.is_empty() { Ok(()) } else { Err(format!("絵の合わない文が {}", left.len())) }
 }

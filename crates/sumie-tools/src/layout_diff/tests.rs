@@ -173,6 +173,37 @@ fn a_wide_difference_of_the_reason_itself_is_settled() {
     assert_eq!(settle(&fonts, &s, &other), (Some(Reason::Fallback), false));
 }
 
+/// 節の境の残りの後ろで、見えない字に続く U+200C も、後ろの切れ目が消えるきっかけになる。
+#[test]
+fn a_joiner_after_an_invisible_character_pulls_too() {
+    let fonts = Fonts::embedded().unwrap();
+    // 後ろの字の切れ目が消えて、回らない
+    let upright = |cells: &mut [TextCell], w: &Walked| {
+        let tail = cells.iter().any(|c| c.tail);
+        let joiner = w.chars.iter().position(|&c| c == '\u{200c}');
+        if let Some(at) = joiner.filter(|_| tail) {
+            cells.iter_mut().filter(|c| c.chars[0] as usize == at + 1).for_each(|c| c.rotate = 0.0);
+        }
+    };
+    for before in ["b", "\u{feff}", "\u{200b}"] {
+        let text = format!("a<!---->\u{34f}<tspan rotate=\"30\">{before}\u{200c}vw</tspan>");
+        let s = read(ONE, &format!("{HANGUL}>{text}</text>"));
+        assert_eq!(settle(&fonts, &s, &as_is), (None, false), "{text}");
+        assert_eq!(settle(&fonts, &s, &upright), (Some(Reason::Pulled), false), "{text}");
+    }
+}
+
+/// U+FE0F の付いた字は、Chrome がカラーの絵文字の書体で描くので、書体の違いの元として替える。
+#[test]
+fn an_emoji_is_taken_out_of_the_retest() {
+    let fonts = Fonts::embedded().unwrap();
+    let s = read(ONE, &format!("{HANGUL}>ab1\u{fe0f}c</text>"));
+    let d = drawn(&fonts, &s, &as_is);
+    let Next::Again(next) = step(&fonts, &Retry::new(&s), &d, Reason::Fallback, 9.0).unwrap() else { panic!() };
+    let texts: Vec<String> = next.iter().map(|t| t.s.walk().unwrap().chars.iter().collect()).collect();
+    assert_eq!(texts, ["abnnc"]);
+}
+
 /// 量で決めていない理由は、1 px 以上の違いを、そのまま通さない。決めた理由も、1 px からは測り直す。
 #[test]
 fn every_reason_is_followed_up() {

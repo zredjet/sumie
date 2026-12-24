@@ -1225,15 +1225,15 @@ enum Reason {
 const USUAL: [(Reason, f64, f64); 12] = [
     (Reason::Matrix, 177.0, 60.0),
     (Reason::Edge, 7.0, 0.0),
-    (Reason::Shifted, 70.0, 0.0),
+    (Reason::Shifted, 71.0, 0.0),
     (Reason::Pulled, 18.0, 0.0),
     (Reason::Renumbered, 4.0, 0.0),
-    (Reason::Varied, 497.0, 120.0),
-    (Reason::Halved, 14.0, 1236.0),
-    (Reason::Veiled, 3.0, 11.0),
-    (Reason::Fallback, 0.0, 37.0),
-    (Reason::Colored, 381.0, 0.0),
-    (Reason::Adjusted, 199.0, 1.0),
+    (Reason::Varied, 500.0, 120.0),
+    (Reason::Halved, 14.0, 1249.0),
+    (Reason::Veiled, 3.0, 9.0),
+    (Reason::Fallback, 0.0, 33.0),
+    (Reason::Colored, 384.0, 0.0),
+    (Reason::Adjusted, 199.0, 4.0),
     (Reason::Neighbor, 3.0, 0.0),
 ];
 /// [`USUAL`] を数えた文の数。
@@ -1846,12 +1846,13 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     Ok(known.map_or(Verdict::Bad(v, at), |r| Verdict::Known(r, v)))
 }
 
-/// `first` より後ろの、前の字に付くのに自分だけのまとまりになった字（U+200C と、字の間か大きさが替わって切れた記号）。
+/// `first` より後ろの、自分だけのまとまりになった字のうち、U+200C（前が見えない字でも）と、前の字に付くのに、字の間か大きさが替わって切れた記号。
 fn lone_chars(cells: &[TextCell], w: &Walked, first: u32) -> Vec<u32> {
     let mut follows = vec![true; w.chars.len()];
     // 数えない口なので、誤りにはならない
     let _ = unicode_clusters(&w.chars, &mut |at, _| follows[at as usize] = false);
-    let lone = cells.iter().filter(|c| !c.tail && c.chars[0] > first && follows[c.chars[0] as usize]);
+    let joins = |at: usize| follows[at] || w.chars[at] == '\u{200c}';
+    let lone = cells.iter().filter(|c| !c.tail && c.chars[0] > first && joins(c.chars[0] as usize));
     lone.flat_map(|c| c.chars[0]..c.chars[1]).collect()
 }
 
