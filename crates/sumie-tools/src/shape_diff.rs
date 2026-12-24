@@ -52,7 +52,7 @@
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 書体の写しを一時フォルダに作る（終われば消す）。途中で落とすと残るので、手で消す。
 //! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。正が音節で組む文字に補う点線の丸（U+25CC。
-//!   sumie は補わない：既知の差）を除けば同じ違いは、種類「点線の丸だけ」に分ける（丸に付く記号のずれだけは見ない。文に U+25CC があれば、分けない）。
+//!   sumie は補わない：既知の差）を除けば同じ違いは、種類「点線の丸だけ」に分ける（丸と同じまとまりの字形のずれだけは見ない。文に U+25CC があれば、分けない）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -1033,7 +1033,8 @@ fn one(job: &Job, plan: &Plan<'_>) -> Result<Done, String> {
 const CIRCLE_ONLY: &str = "点線の丸だけ";
 const CIRCLE: char = '\u{25cc}';
 
-/// 正の並び `a` から字形 `extra` を抜けば、`b` と同じか。ずれだけは、`extra` と同じまとまりの字形（丸に付く記号）では見ない。
+/// 正の並び `a` から字形 `extra` を抜けば、`b` と同じか。ずれだけは、`extra` と同じまとまりの字形（丸に付く記号と、
+/// 丸より前の基と記号）では見ない。
 fn adds_only(a: &[Shaped], b: &[Shaped], extra: u32) -> bool {
     let of = |g: &Shaped| {
         let on = a.iter().any(|x| x.glyph == extra && x.cluster == g.cluster);

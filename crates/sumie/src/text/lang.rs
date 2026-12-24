@@ -6,8 +6,8 @@
 //!   Chrome 159（言語ごとに違う字形を返す書体）で、2 文字と 3 文字の札の全部と、長い札 170 個ほどを照らした
 //! - 表に置くのは、2 文字の札の全部と、3 文字の札のうち答えが特別で、手元の書体が持つ札か、右から左かつながる文字で書く言語の札に関わるもの。どの行も、
 //!   `hb-shape` の試す順の終わりまで同じ。ほかの 3 文字の札は、大文字にしたものだけを札とみる。だから、表にない 3 文字の札は、Chrome と違うことがある
-//!   （779 個。書体がその大文字の札を別の言語に使っているか、Chrome の写す別の札を持つときだけ。手元の書体〔macOS と Office〕の、表と文字の種類ごとの札の
-//!   組 108 通りでは、どれも答えが変わらない）
+//!   （779 個。書体がその大文字の札を別の言語に使っているか、Chrome の写す別の札を持つときだけ。手元の書体〔macOS と Office〕の、文字の種類ごとの札の組では、
+//!   どれも答えが変わらない）
 
 use crate::budget::Budget;
 use crate::cost;
@@ -92,7 +92,7 @@ static LANGS: [([u8; 3], &[u8]); 487] = [
     (*b"is ", b"ISL "), (*b"it ", b"ITA "), (*b"iu ", b"INU INUK"), (*b"iw ", b"IWR "), (*b"ja ", b"JAN "), (*b"jak", b"MLY "),
     (*b"jan", b""), (*b"jax", b"MLY "), (*b"jbe", b"BBR "), (*b"jbn", b"BBR "), (*b"ji ", b"JII "), (*b"jii", b""),
     (*b"jkm", b"KRN "), (*b"jkp", b"KRN "), (*b"jud", b""), (*b"jv ", b"JAV "), (*b"jw ", b"JAV "), (*b"ka ", b"KAT "),
-    (*b"kab", b"BBR "), (*b"kar", b"KRN "), (*b"kbd", b"KAB "), (*b"kg ", b"KON0"), (*b"khk", b"MNG "), (*b"khn", b""),
+    (*b"kab", b"KAB0BBR "), (*b"kar", b"KRN "), (*b"kbd", b"KAB "), (*b"kg ", b"KON0"), (*b"khk", b"MNG "), (*b"khn", b""),
     (*b"kht", b"KHT KHN "), (*b"ki ", b"KIK "), (*b"kj ", b"KUA "), (*b"kjp", b"KJP KRN "), (*b"kjt", b"KRN "), (*b"kk ", b"KAZ "),
     (*b"kkz", b"ATH "), (*b"kl ", b"GRN "), (*b"km ", b"KHM "), (*b"kmr", b"KUR "), (*b"kn ", b"KAN "), (*b"ko ", b"KOR KOH "),
     (*b"koy", b"ATH "), (*b"kpp", b"KRN "), (*b"kr ", b"KNR "), (*b"krc", b"KAR BAL "), (*b"krn", b""), (*b"ks ", b"KSH "),
@@ -128,7 +128,7 @@ static LANGS: [([u8; 3], &[u8]); 487] = [
     (*b"te ", b"TEL "), (*b"tez", b"BBR "), (*b"tfn", b"ATH "), (*b"tg ", b"TAJ "), (*b"tgx", b"ATH "), (*b"th ", b"THA "),
     (*b"tht", b"ATH "), (*b"thv", b"THV TMH BBR "), (*b"thz", b"THZ TMH BBR "), (*b"ti ", b"TGY "), (*b"tia", b"BBR "),
     (*b"tjo", b"BBR "), (*b"tk ", b"TKM "), (*b"tl ", b"TGL "), (*b"tmh", b"TMH BBR "), (*b"tmw", b"MLY "), (*b"tn ", b"TNA "),
-    (*b"tnf", b"DRI FAR "), (*b"to ", b"TGN "), (*b"tod", b""), (*b"tol", b"ATH "), (*b"tr ", b"TRK "), (*b"trk", b""),
+    (*b"tnf", b"DRI FAR "), (*b"to ", b"TGN "), (*b"tod", b"TOD0"), (*b"tol", b"ATH "), (*b"tr ", b"TRK "), (*b"trk", b""),
     (*b"tru", b"TUA SYR "), (*b"ts ", b"TSG "), (*b"tt ", b"TAT "), (*b"ttm", b"ATH "), (*b"ttq", b"TTQ TMH BBR "), (*b"tua", b""),
     (*b"tuu", b"ATH "), (*b"tw ", b"TWI AKA "), (*b"txc", b"ATH "), (*b"ty ", b"THT "), (*b"tzm", b"TZM BBR "), (*b"ug ", b"UYG "),
     (*b"uk ", b"UKR "), (*b"ur ", b"URD "), (*b"urk", b"MLY "), (*b"uz ", b"UZB "), (*b"uzn", b"UZB "), (*b"uzs", b"UZB "),

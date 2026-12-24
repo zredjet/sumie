@@ -26,7 +26,7 @@ fn tags(lang: &str) -> String {
 
 /// `hb-shape` 15.2.0 で、試す順の全部を読んだもの。
 #[rustfmt::skip]
-const ORDERED: [(&str, &str); 105] = [
+const ORDERED: [(&str, &str); 106] = [
     ("zh-HK", "ZHH"), ("zh-MO", "ZHTM>ZHH"), ("zh-Hant-HK", "ZHH"), ("zh-Hant-MO", "ZHTM>ZHH"), ("zh-yue", "ZHH"),
     ("yue", "ZHH"), ("zh-TW", "ZHT"), ("zh-Hant", "ZHT"), ("zh", "ZHS"), ("zh-Hans", "ZHS"), ("zh-Hans-HK", "ZHS"),
     ("cmn-HK", "ZHH"), ("cmn-MO", "ZHTM>ZHH"), ("lzh", "ZHT"), ("nan-Hant", "ZHT"), ("ga-Latg", "IRT"), ("ro-MD", "MOL>ROM"),
@@ -48,10 +48,10 @@ const ORDERED: [(&str, &str); 105] = [
     // 右から左かつながる文字で書く言語と、手元の書体が持つ札（大文字にした札は、別の言語のものなら使わない）
     ("mnc", "MCH"), ("sjo", "SIB"), ("xal", "KLM>TOD"), ("xwo", "TOD"), ("khk", "MNG"), ("mng", "-"), ("ckb", "KUR"), ("kmr", "KUR"),
     ("nqo", "NKO"), ("aii", "SWA>SYR"), ("syc", "SYR"), ("ydd", "JII"), ("pbt", "PAS"), ("bal", "BLI"), ("lad", "JUD"), ("lah", "-"),
-    ("fuf", "FTA>FUL"), ("fuv", "FUV>FUL"), ("taq", "TAQ>TMH>BBR"), ("kab", "BBR"), ("kar", "KRN"), ("chn", "CPP"),
+    ("fuf", "FTA>FUL"), ("fuv", "FUV>FUL"), ("taq", "TAQ>TMH>BBR"), ("kab", "KAB0>BBR"), ("kar", "KRN"), ("chn", "CPP"),
     // 大文字にした札が先で、仲間の札が後ろにあるもの
     ("ksw", "KSW>KRN"), ("blk", "BLK>KRN"), ("kht", "KHT>KHN"), ("krc", "KAR>BAL"), ("emk", "EMK>MNK"), ("zgh", "ZGH>BBR"),
-    ("tmh", "TMH>BBR"), ("blg", "IBA"), ("sam", "PAA"),
+    ("tmh", "TMH>BBR"), ("blg", "IBA"), ("sam", "PAA"), ("tod", "TOD0"),
 ];
 
 /// `hb-shape` 15.2.0 で、最初に試す札だけを読んだもの（読む書体に、言語の表で使う札の全部を入れた。そこに札のない `zho`・`jpn` などの
@@ -188,5 +188,5 @@ fn tables_are_frozen() {
         let tags: Vec<_> = t.as_slice().iter().map(|t| u32::from_be_bytes(t.0)).collect();
         [tags.len() as u32].into_iter().chain(tags)
     });
-    assert_eq!(digest(words), 11_451_371_173_307_439_179);
+    assert_eq!(digest(words), 338_619_292_834_268_509);
 }
