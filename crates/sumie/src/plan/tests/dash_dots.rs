@@ -140,6 +140,20 @@ fn leading_points_together_do_not_hide_the_line() {
     }
 }
 
+/// 始めの点に戻る開いた線は、長さ 0 の部分パスではない。
+#[test]
+fn open_lines_that_return_to_the_start_are_dashed() {
+    for line in LINES {
+        for back in ["M52 36H68V44H52V36", "M60 40h8h-8", "M60 40h.5h-.5", "M52 40C68 20 68 60 52 40"] {
+            for dash in ["20 18", "2 3"] {
+                let src =
+                    doc(&format!("<path d=\"{back}\" {line} stroke-linecap=\"round\" stroke-dasharray=\"{dash}\"/>"));
+                assert!(ink(&src) > 0, "{src}");
+            }
+        }
+    }
+}
+
 /// 線 1 本だけかを見る手間を、見た節の数だけ払う：移動が前に続く道は、後ろに続く道（2 つ目の節で見終わる）より、移動 1 つにつき
 /// `OP_STEP` 1 つ多い。
 #[test]
@@ -154,6 +168,10 @@ fn looking_for_a_lone_line_is_paid() {
     };
     let moves = "M60 40".repeat(500);
     for line in LINES {
+        let at = format!("{line} stroke-linecap=\"round\" stroke-dasharray=\"20 18\"");
+        let one = ink(&doc(&format!("<path d=\"M60 40h0\" {at}/>")));
+        assert!(one > 0, "{line}");
+        assert_eq!(ink(&doc(&format!("<path d=\"{moves}M60 40h0\" {at}/>"))), one, "{line}");
         let (before, after) = (work(&format!("{moves}M60 40h0"), line), work(&format!("M60 40h0{moves}"), line));
         assert!(before >= after + 499 * crate::cost::OP_STEP, "{line}：{before} {after}");
     }
