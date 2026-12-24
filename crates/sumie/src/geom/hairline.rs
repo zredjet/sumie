@@ -295,7 +295,7 @@ pub(crate) fn hair_curves(seg: &PathSeg, t: &Transform, budget: &Budget<'_>) -> 
 }
 
 /// 細い線の弧を分ける部分の数（`⌈|Δθ| ÷ 120°⌉` を 1〜[`HAIR_ARC_PARTS`] に）。
-fn arc_parts(dtheta: f64) -> usize {
+pub(super) fn arc_parts(dtheta: f64) -> usize {
     match ceil_count(dtheta.abs() / HAIR_ARC_PART) {
         0 => 1,
         k => usize::try_from(k).unwrap_or(HAIR_ARC_PARTS).min(HAIR_ARC_PARTS),

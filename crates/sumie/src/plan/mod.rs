@@ -29,6 +29,7 @@ use crate::geom::hairline::{
     hair_curve_flatten, hair_curve_huge, hair_curve_slack, hair_curves, hair_map, hair_piece_count, hair_piece_flatten,
     hair_split,
 };
+use crate::geom::measure::{CURVE_MOST, scale_ratio};
 use crate::geom::stroke::{
     Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext, hair_polyline,
     stroke_polyline,
@@ -1858,6 +1859,8 @@ fn bound_node(
                 if mode.device && mode.dash_metric.is_none() { mode.space.max_scale() / mode.dash_unit } else { 1.0 };
             // 細い線は計画が倍を歩きの長さで決めうるので、その分の倍を掛ける（ADR-188 (3)）
             let slack = if hair { HAIR_PATH_LENGTH_SLACK } else { 1.0 };
+            // 太い線は、計画と同じ測りの比で倍が変わる（ADR-262）
+            let slack = if mode.device { slack } else { slack / scale_ratio(path, t.column_scale(), budget)? };
             let all =
                 up(n.path_length * sig * slack / (cycle * total)).saturating_add(s.saturating_mul(2)).saturating_add(1);
             let all = all.saturating_mul(k_on);
@@ -2099,6 +2102,12 @@ fn bound_node(
             let dash_segs = if dash_pieces > 0 { v.saturating_add(s).saturating_mul(passes) } else { 0 };
             // 道の全体が長方形 1 つかを見る歩き（[`is_lone_rect`]）
             let rect_segs = if dashes.is_empty() { 0 } else { c.segs };
+            // pathLength の倍を決める、道の長さの測りの比（[`scale_ratio`]）
+            let measured = if passes > 1 && !mode.device {
+                c.segs.saturating_mul(cost::OP_STEP).saturating_add(c.curves.saturating_mul(CURVE_MOST))
+            } else {
+                0
+            };
             let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
             // 位相を進める手間と、区間ごとに見えない所を飛ばす手間（前と後ろで 2 度まで）
             let phase_steps =
@@ -2118,6 +2127,7 @@ fn bound_node(
                 .saturating_add(dedup.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
                 .saturating_add(vertex_calls.saturating_mul(cost::OP_STEP))
                 .saturating_add(rect_segs.saturating_mul(LONE_RECT_STEP))
+                .saturating_add(measured)
                 .saturating_add(dash_segs.saturating_mul(cost::OP_STEP))
                 .saturating_add(joins.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
                 .saturating_add(phase_steps.saturating_mul(cost::OP_STEP))
@@ -4620,7 +4630,9 @@ fn stroke_edges(
                 total = walk;
             }
         }
-        factor = total / n.path_length;
+        // 太い線の倍は、倍率 1 の粗い測りの長さで決まる（破線は描く倍率の測りの長さに沿って置く。Chrome と同じ。ADR-262）
+        let coarse = if mode.device { 1.0 } else { scale_ratio(path, t.column_scale(), budget)? };
+        factor = total * coarse / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;
     let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, need, grid } = parts;

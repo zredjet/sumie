@@ -385,6 +385,46 @@ fn the_moved_last_chord_is_counted() {
     }
 }
 
+/// `pathLength` の倍は倍率 1 の粗い測りで決まるので、拡大した曲線では、1 周で終わる並びのあとに短い破線が始まり、始めの角が
+/// つながる。倍率 1 と、直線だけの形では、つながらない（Chrome 159 の出力から）。
+#[test]
+fn enlarged_curves_outrun_their_path_length() {
+    // 角 (0, 0) の外側（miter の先）の画素
+    let corner = |d: &str, s: f64, dash: &str| {
+        let at = format!("pathLength=\"100\" stroke-dasharray=\"{dash}\" stroke-width=\"{}\"", 12.0 / s);
+        let px = draw(&path(d, &at, &format!("transform=\"translate(30 70) scale({s})\"")));
+        px[(74 * 120 + 25) * 4 + 3]
+    };
+    let (pie, square) = ("M0 0V-16A16 16 0 0 1 16 0z", "M0 0V-16H16V0z");
+    for dash in ["100 0", "90 10", "50 50", "25 25", "10 10", "50 0"] {
+        if dash != "50 0" {
+            assert_eq!(corner(pie, 1.0, dash), 0, "{dash}");
+        }
+        assert_eq!(corner(pie, 3.0, dash), 255, "{dash}");
+        assert_eq!(corner(square, 3.0, dash), 0, "{dash}");
+    }
+    // 比で増える破線の数も見積もる（倍率 1 では弦 1 本ずつの小さい円は、破線が 1 割増える。先に拡大した円では増えない）
+    let est = |d: &str, w: f64, s: f64| {
+        let at = format!("pathLength=\"20000\" stroke-dasharray=\"1 1\" stroke-width=\"{w}\"");
+        let src = doc(&path(d, &at, &format!("transform=\"translate(60 50) scale({s})\"")));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        t.estimate(&RenderOptions::DEFAULT, &Never).unwrap().plan.work as f64
+    };
+    let small = est("M0 -.4A.4 .4 0 1 1 0 .4A.4 .4 0 1 1 0 -.4z", 0.05, 64.0);
+    let large = est("M0 -25.6A25.6 25.6 0 1 1 0 25.6A25.6 25.6 0 1 1 0 -25.6z", 3.2, 1.0);
+    assert!(small > large * 1.08 && small < large * 1.2, "{small} {large}");
+    let ring = "M0 -.4A.4 .4 0 1 1 0 .4A.4 .4 0 1 1 0 -.4z".repeat(20);
+    for dash in ["1 1", "100 0", ".1 .1"] {
+        for join in ["round", "miter"] {
+            let at = format!(
+                "pathLength=\"2000\" stroke-dasharray=\"{dash}\" stroke-width=\".1\" stroke-linejoin=\"{join}\" stroke-linecap=\"round\""
+            );
+            holds(&doc(&path(&ring, &at, "transform=\"translate(60 50) scale(60)\"")), dash);
+        }
+    }
+}
+
 /// 行って戻る線の始めの折り返し（180°）で、丸めの残りの 1 + cos θ で割った点を使わない：丸い継ぎ目が欠けず、線の外へ
 /// 棘が出ない。
 #[test]

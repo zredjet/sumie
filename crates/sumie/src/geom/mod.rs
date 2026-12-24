@@ -17,6 +17,7 @@ pub(crate) mod arclen;
 pub(crate) mod box32;
 pub(crate) mod flatten;
 pub(crate) mod hairline;
+pub(crate) mod measure;
 pub(crate) mod sbox;
 pub(crate) mod stroke;
 
