@@ -332,3 +332,36 @@ fn many_uses_of_one_target_stay_linear() {
         assert!(var.peak_bytes < plain.peak_bytes * 3, "{prop}:{value} {} と {}", var.peak_bytes, plain.peak_bytes);
     }
 }
+
+/// 参照先のない並びは辺を持たないので、同じ部品を輪になる filter で使う `use` があっても、関数だけの filter の側は断らない。参照先の
+/// 重なりは残す（`url(#e) url(#e)` は 2 度掛ける）。
+#[test]
+fn filters_without_references_do_not_mix_with_cycles() {
+    let defs = "<filter id='f' x='0' y='0' width='1' height='1'><feImage href='#g'/><feMerge><feMergeNode/><feMergeNode \
+                in='SourceGraphic'/></feMerge></filter><filter id='e'><feOffset dx='4'/></filter>";
+    let part = |style: &str| format!("<rect width='20' height='20' fill='red' style='{style}'/>");
+    same(
+        &format!(
+            "<defs>{defs}<g id='p'>{}</g></defs><use href='#p' x='30' style='--k:drop-shadow(2px 2px 0 blue)'/><g \
+             id='g'><use href='#p' x='60' style='--k:url(#f)'/></g>",
+            part("filter:var(--k)")
+        ),
+        &format!(
+            "<g transform='translate(30)'>{}</g><g transform='translate(60)'>{}</g>",
+            part("filter:drop-shadow(2px 2px 0 blue)"),
+            part("")
+        ),
+    );
+    same(
+        &format!(
+            "<defs>{defs}<g id='p'>{}</g></defs><use href='#p' style='--k:url(#e)'/><use href='#p' y='30' \
+             style='--k:url(#e) url(#e)'/><use href='#p' y='60' style='--k:url(#e)'/>",
+            part("filter:var(--k)")
+        ),
+        &format!(
+            "<defs>{defs}</defs><g>{0}</g><g transform='translate(0,30)'>{1}</g><g transform='translate(0,60)'>{0}</g>",
+            part("filter:url(#e)"),
+            part("filter:url(#e) url(#e)")
+        ),
+    );
+}

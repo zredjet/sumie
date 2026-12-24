@@ -502,29 +502,31 @@ impl<'b> SameLists<'b> {
         Ok(SameLists { no, seen: Memo::new(budget), key: MVec::new(budget) })
     }
 
-    /// `k` 番目の展開した値の、いま解いた並び `id`（種類 `kind`・参照先の辺 `targets`）を覚える。
-    fn add(&mut self, k: usize, id: usize, kind: u8, targets: &[Edge], budget: &Budget<'_>) -> Result<(), Error> {
+    /// `k` 番目の展開した値の、いま解いた並び `id`（種類 `kind`・参照先の辺 `targets`）を覚える。戻すのは、先に解いた並びを
+    /// 使うか（この並びの辺は要らない）。
+    fn add(&mut self, k: usize, id: usize, kind: u8, targets: &[Edge], budget: &Budget<'_>) -> Result<bool, Error> {
         if targets.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
+        // 順と重なりごと比べる（`url(#a) url(#a)` は効果を 2 つ積む）
         self.key.clear();
         self.key.push(u32::from(kind))?;
         for e in targets {
             budget.spend(cost::OP_STEP)?;
             self.key.push(e.target)?;
         }
-        let no = match self.seen.get(self.key.as_slice())? {
-            Some(no) => no,
+        let (no, again) = match self.seen.get(self.key.as_slice())? {
+            Some(no) => (no, true),
             None => {
                 let no = u32::try_from(id).unwrap_or(NONE);
                 self.seen.put(no)?;
-                no
+                (no, false)
             }
         };
         if let Some(x) = self.no.get_mut(k) {
             *x = no;
         }
-        Ok(())
+        Ok(again)
     }
 }
 
@@ -1484,6 +1486,12 @@ fn node_specs(
                                 ledges.push(Edge { target: t, kind, removed: 0, pad: [0; 2] })?;
                             }
                         }
+                        if s.expanded() {
+                            let targets = ledges.as_slice().get(at..).unwrap_or(&[]);
+                            if same_lists.add(id.saturating_sub(values.plain_n), id, kind, targets, budget)? {
+                                ledges.truncate(at);
+                            }
+                        }
                         if let Some(l) = lists.get_mut(id) {
                             *l = ListRec {
                                 start: at as u32,
@@ -1492,10 +1500,6 @@ fn node_specs(
                                 resolved: 1,
                                 pad: [0; 3],
                             };
-                        }
-                        if s.expanded() {
-                            let targets = ledges.as_slice().get(at..).unwrap_or(&[]);
-                            same_lists.add(id.saturating_sub(values.plain_n), id, kind, targets, budget)?;
                         }
                     }
                     if s.expanded() {
