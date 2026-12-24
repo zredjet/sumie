@@ -76,8 +76,12 @@ fn place_text<'b>(
     }
     let Composed { flow, block, .. } = made;
     if flow.chars.is_empty() {
-        // 描く字がない（畳まれて消える空白だけのものも）：filter も描かない
+        // 描く字がない（畳まれて消える空白だけのものも）：filter も描かない。箱を作る要素が中にあれば、`text` の座標の原点の点を、外の要素の
+        // 箱に足す（Chrome と同じ）
         mark_empty(to.out, item.node);
+        if holds_a_box(flow, budget)? {
+            add_boxes(to.out, &Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, 0.0);
+        }
         return Ok(());
     }
     if item.mode == MODE_MAIN && usable(&block.advance_box) {
@@ -90,12 +94,14 @@ fn place_text<'b>(
     let reach = stroke_reach(&item.computed);
     let whole = if usable(&block.bounds) { block.bounds } else { Rect::EMPTY };
     add_boxes(to.out, &whole, reach);
-    // 箱に面積のない `text`（大きさ 0 の字だけ・幅のない字だけなど）の filter は、字の箱の右端と下端が原点を越えるときだけ描く（Chrome と同じ。
-    // 範囲が箱の割合なら、箱がないので描かない）。中の要素の filter は描かない
-    let area = whole.x0 < whole.x1 && whole.y0 < whole.y1;
-    if !area && block.reaches == 0 {
+    // 箱に面積のない `text`（大きさ 0 の字だけ・幅のない字だけなど）の filter は、箱の右端と下端が原点を越えるときだけ描く（Chrome と同じ。
+    // 範囲が箱の割合なら、領域が解けないので描かない）。中の要素の filter は描かない
+    let area = whole.has_area();
+    if !area && !(whole.x1 > 0.0 && whole.y1 > 0.0) {
         mark_empty(to.out, item.node);
     }
+    // 中の要素の効果と照明の箱は、面積のない箱を見ない
+    let whole = if area { whole } else { Rect::EMPTY };
     // clipPath の中の見えない `text` は、中に見える要素があっても切り抜きに入らない（Chrome と同じ）
     if to.out.bbox_only || (item.mode == MODE_CLIP && item.computed.visibility != VISIBLE) {
         return Ok(());
@@ -239,7 +245,7 @@ fn refused(item: &WalkItem, made: &Composed<'_, '_>) -> Option<(Later, u32)> {
     made.later.or(made.flow.unsure.then_some((Later::TransformBox, item.node)))
 }
 
-/// 自分か子孫に、`use`・feImage の参照先まで含めて `text` のある節の印（取り除いた輪の辺も通るので、広めの印）。
+/// 自分か子孫に、`use` の参照先まで含めて `text` のある節の印（取り除いた輪の辺も通るので、広めの印）。
 fn text_holders<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b, u8>, Error> {
     let nodes = d.xml.nodes.as_slice();
     let mut holds: MVec<'b, u8> = MVec::with_capacity(budget, nodes.len())?;
@@ -252,7 +258,7 @@ fn text_holders<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b,
             stack.push(i)?;
         }
     }
-    // 参照先の節ごとに、中身を写して使う節（`use`・feImage・pattern）の並び（数えてから並べる）
+    // 参照先の節ごとに、中身を写して使う `use` の並び（数えてから並べる）
     let copies = |e: &Edge| e.kind == EDGE_USE;
     let mut ends: MVec<'b, u32> = MVec::with_capacity(budget, nodes.len())?;
     ends.resize_to(nodes.len(), 0)?;
@@ -379,7 +385,19 @@ fn stroke_reach(c: &Computed) -> f64 {
     if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 { c.stroke_width } else { 0.0 }
 }
 
-/// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。線の箱は `reach` だけ四方へ広げる。
+/// 字のない `text` の中に、箱を作る要素（`tspan`・`a`・`textPath`。`display` が `none`・`contents` のものは除く）があるか。
+fn holds_a_box(flow: &TextFlow<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
+    for e in flow.elems.as_slice().iter().skip(1) {
+        budget.spend(cost::OP_STEP)?;
+        if e.boxless == 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。線の箱と見える箱には、面積のある矩形だけを、`reach` だけ四方へ
+/// 広げて足す（線があっても。Chrome と同じ）。
 fn add_boxes(out: &mut Out<'_>, whole: &Rect, reach: f64) {
     let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
     if !(boxes || visible) || whole.is_empty() {
@@ -389,11 +407,11 @@ fn add_boxes(out: &mut Out<'_>, whole: &Rect, reach: f64) {
     let grown = Rect { x0: whole.x0 - reach, y0: whole.y0 - reach, x1: whole.x1 + reach, y1: whole.y1 + reach };
     if boxes {
         o.bbox = o.bbox.union(whole);
-        if usable(&grown) {
+        if whole.has_area() && usable(&grown) {
             o.sbox = o.sbox.union(&grown);
         }
     }
-    if visible {
+    if visible && whole.has_area() {
         if usable(&grown) {
             o.vbox = visible_union(o.vbox, grown);
         } else {

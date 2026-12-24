@@ -446,6 +446,11 @@ impl Rect {
         !(self.x0 <= self.x1 && self.y0 <= self.y1)
     }
 
+    /// 幅も高さもある（点と線分の矩形は、空ではないが面積がない）。
+    pub(crate) fn has_area(&self) -> bool {
+        self.x0 < self.x1 && self.y0 < self.y1
+    }
+
     /// 点を含むように広げる。
     pub(crate) fn add(&mut self, p: Point) {
         self.x0 = math::min(self.x0, p.x);

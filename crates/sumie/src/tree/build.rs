@@ -9,8 +9,8 @@
 //! - 図形（rect・circle・ellipse・line）は、節ごとに長さを解いて書く（% や em は要素の文脈に依る）
 //! - 層に描く群（`opacity` < 1・`mix-blend-mode`・`isolation`）は、描く節の範囲の群の表に積む（M3 の C1。ADR-118・ADR-119・
 //!   ADR-120）
-//! - まだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：文字と、塗り・clip・mask・filter・marker のうち、まだ合わせて
-//!   いない形（種類は [`Later`]）
+//! - まだ描かない機能は `Unsupported`（`Feature::NotYet`。ADR-89 (1)）：文字の書き方（textPath・縦書き・右から左など）と、塗り・
+//!   clip・mask・filter・marker のうち、まだ合わせていない形（種類は [`Later`]）
 //! - 文書の大きさが中身で決まるときは、描く図形の幾何の外接矩形（線の太さを含まない。`visibility: hidden` は含める）の
 //!   右下（FR-OUT-01）
 
@@ -1766,7 +1766,11 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 Some(inv) => inv.map_or(Rect::EMPTY, |inv| b.transformed(&inv.then(&o.ctm_children))),
             };
             if boxes {
-                p.bbox = p.bbox.union(&map(o.bbox));
+                // 写した箱が有限でなければ足さない（NaN・±∞ を木に入れない。その子は、描いても画面に写せない大きさ）
+                let b = map(o.bbox);
+                if [b.x0, b.y0, b.x1, b.y1].iter().all(|x| x.is_finite()) {
+                    p.bbox = p.bbox.union(&b);
+                }
                 // 線の箱は、写したあとに面積のある子の箱だけを足す（Chrome と同じ。塗りの箱は面積 0 も入れる。ADR-132）
                 let s = map(o.sbox);
                 if s.x1 > s.x0 && s.y1 > s.y0 {

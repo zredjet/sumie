@@ -42,15 +42,13 @@ pub(in crate::tree) struct TextBlock {
     parts: [u32; 2],
     /// 見つからなかった字の範囲（[`TextMaker::lost`]。始めと数）
     lost: [u32; 2],
-    /// `text` 全体の外接矩形（`text` の座標系。空なら箱がない）
+    /// `text` 全体の外接矩形（`text` の座標系。空なら箱がない）。面積のある字があればその和、なければ、最後のかけらの、面積のない箱（Chrome と
+    /// 同じ）
     pub(in crate::tree) bounds: Rect,
     /// 大きさを中身で決める文書の箱（送り × 書体の高さ。ADR-58）
     pub(in crate::tree) advance_box: Rect,
     /// 画面への倍率（使えない倍率は 1。画面の単位の線の太さと破線を割る）
     pub(in crate::tree) scale: f64,
-    /// 字の箱（面積がなくても）の右端と下端が、どちらも原点を越える（1 か 0）
-    pub(in crate::tree) reaches: u32,
-    pad: u32,
     /// 警告の印（[`warn`]）
     warn: u32,
     /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
@@ -309,8 +307,6 @@ const EMPTY_BLOCK: TextBlock = TextBlock {
     bounds: Rect::EMPTY,
     advance_box: Rect::EMPTY,
     scale: 1.0,
-    reaches: 0,
-    pad: 0,
     warn: 0,
     later: 0,
 };
@@ -597,7 +593,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
     ) -> Result<(), Error> {
         let budget = self.budget;
         let mut part: Option<BlockPart> = None;
-        let mut lines = Rect::EMPTY;
+        let mut flat = Rect::EMPTY;
         for piece in layout.pieces.as_slice() {
             budget.spend(cost::TEXT_PIECE)?;
             let Some(head) = flow.chars.get(piece.chars.from as usize) else { continue };
@@ -617,14 +613,20 @@ impl<'b> TextMaker<'_, '_, 'b> {
             }
             let tall = tall.unwrap_or((0.0, 0.0));
             let (shape, drawn) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
-            block.bounds = block.bounds.union(&reference_box(piece, turn, tall, &shape));
-            add_line(&mut lines, piece, turn, tall);
+            let own = reference_box(piece, turn, tall, &shape);
+            if own.has_area() {
+                block.bounds = block.bounds.union(&own);
+            } else {
+                flat = own;
+            }
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
             if let Some(p) = &mut part {
                 p.bounds = p.bounds.union(&drawn);
             }
         }
-        block.reaches = u32::from(lines.x1 > 0.0 && lines.y1 > 0.0);
+        if block.bounds.is_empty() {
+            block.bounds = flat;
+        }
         self.close_part(part)
     }
 
@@ -805,7 +807,7 @@ fn advance(from: f64, to: f64, (up, down): (f64, f64)) -> Rect {
 }
 
 /// かけらの基準の箱（`text` の座標系）：送りの箱と字の形を足した箱を、横に伸ばしてから回す（Chrome の getBBox と同じ。描く字は回してから
-/// 伸ばす）。幅のないかけら（見えない字だけのもの）も、回して幅が出れば入る。
+/// 伸ばす）。幅のないかけら（見えない字だけのもの）と大きさ 0 の字のものは、回して幅と高さが出なければ、面積のない箱になる。
 fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), shape: &Rect) -> Rect {
     let line = Rect { x0: 0.0, y0: -up, x1: math::max(piece.width, 0.0), y1: down };
     let sized = |r: &Rect| r.x1 > r.x0 && r.y1 > r.y0;
@@ -820,21 +822,15 @@ fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), sh
     add_box(&mut out, &TextPiece { x: 0.0, y: 0.0, ..own_size }, turn, &own);
     // 直角に回した幅 0 の箱に、計算の誤差の幅を持たせない（置く前に比べるので、原点から遠い小さい字の箱は残る）
     let (w, h) = (out.x1 - out.x0, out.y1 - out.y0);
-    if !(w > h * THINNEST && h > w * THINNEST) {
-        return Rect::EMPTY;
+    if w <= h * THINNEST {
+        out.x1 = out.x0;
+    }
+    if h <= w * THINNEST {
+        out.y1 = out.y0;
     }
     let at = |x, y| own_size.point((1.0, 0.0), x, y);
     let ((x0, y0), (x1, y1)) = (at(out.x0, out.y0), at(out.x1, out.y1));
     Rect { x0, y0, x1, y1 }
-}
-
-/// かけらの送りの箱の角を足す（面積がなくても）。
-fn add_line(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64)) {
-    let right = math::max(piece.width, 0.0);
-    for (u, v) in [(0.0, -up), (right, -up), (0.0, down), (right, down)] {
-        let (x, y) = piece.point(turn, u, v);
-        out.add(Point { x, y });
-    }
 }
 
 /// 箱の短い辺が、長い辺のこの割合までなら、幅のない箱を回した計算の誤差とみる（2⁻⁴⁰）。
