@@ -1705,13 +1705,12 @@ const FUZZ_FULL_PIXELS: u64 = 256 * 256;
 fn render_ops_tree(
     svg: &[u8],
     res: &crate::Resources<'_>,
-    limits: &crate::limits::Limits,
+    opts: &crate::style::ParseOptions<'_>,
     m: &mut Live,
 ) -> Result<crate::tree::Tree, Option<&'static str>> {
     use crate::doc::{Watch, parse_watch};
-    let opts = crate::style::ParseOptions { limits: *limits, ..crate::style::ParseOptions::DEFAULT };
     let mut pw = Watch::default();
-    let parsed = parse_watch(svg, &opts, &Never, &mut pw);
+    let parsed = parse_watch(svg, opts, &Never, &mut pw);
     m.stage(&pw, 0);
     if broken(&pw) {
         return Err(Some("読む段の勘定が崩れた"));
@@ -1803,6 +1802,27 @@ pub fn render_ops_limited(
     limits: &crate::limits::Limits,
     render_limits: &crate::limits::RenderLimits,
 ) -> StageOutcome {
+    let opts = crate::style::ParseOptions { limits: *limits, ..crate::style::ParseOptions::DEFAULT };
+    render_ops_read(data, res, &opts, render_limits)
+}
+
+/// 文字のある文書を、描く段まで通す（ファズの `text_render` の対象。M5 の単位 P）。確かめは [`render_ops`] と同じ。
+pub fn text_render_ops(
+    data: &[u8],
+    res: &crate::Resources<'_>,
+    style: &crate::style::StyleDefaults<'_>,
+) -> StageOutcome {
+    let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, style: *style };
+    render_ops_read(data, res, &opts, &FUZZ_RENDER_LIMITS)
+}
+
+/// [`render_ops_limited`] の、読む段の設定をまるごと渡せるもの。
+pub fn render_ops_read(
+    data: &[u8],
+    res: &crate::Resources<'_>,
+    opts: &crate::style::ParseOptions<'_>,
+    render_limits: &crate::limits::RenderLimits,
+) -> StageOutcome {
     use crate::doc::Watch;
     use crate::plan::{Quality, RenderOptions};
     use crate::render::PixelRect;
@@ -1814,7 +1834,7 @@ pub fn render_ops_limited(
     let bad = |what: &'static str, m: &Live, b: &Budget<'_>| m.outcome(Check::Violation(what), false, b.charged());
     let Some((head, svg)) = data.split_first_chunk::<4>() else { return none(&m, &b) };
     let scale = FUZZ_SCALES.get(usize::from(head[0] & 7)).copied().unwrap_or(1.0);
-    let tree = match render_ops_tree(svg, res, limits, &mut m) {
+    let tree = match render_ops_tree(svg, res, opts, &mut m) {
         Ok(t) => t,
         Err(None) => return none(&m, &b),
         Err(Some(what)) => return bad(what, &m, &b),
@@ -1862,6 +1882,7 @@ pub fn render_ops_limited(
         Ok(p)
             if p.items.as_slice() == plan.items.as_slice()
                 && p.edges.as_slice() == plan.edges.as_slice()
+                && p.text == plan.text
                 && p.masks.as_slice() == plan.masks.as_slice()
                 && p.shaders.as_slice() == plan.shaders.as_slice()
                 && p.stops.as_slice() == plan.stops.as_slice()
@@ -8191,16 +8212,15 @@ pub struct GlyphShapeInput {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GlyphShapeOutcome {
     pub check: Check,
-    /// 寄せた字の置き方（位相の x・y、整数のずれの x・y）。寄せない字は `None`（何も渡さない）
-    pub place: Option<[i32; 4]>,
-    /// 輪・輪の点・型を描く手間（受け取る口の手間を除く）の、実際と上限
-    pub loops: [u64; 2],
-    pub points: [u64; 2],
-    pub work: [u64; 2],
+    /// 寄せた字の、型のずれ（1/256 画素の固定小数。1/4 画素の倍数）。寄せない字は `None`（何も渡さない）
+    pub place: Option<[i32; 2]>,
+    /// 輪の数・輪の点の数・型を描く手間（受け取る口の手間を除く）
+    pub loops: u64,
+    pub points: u64,
+    pub work: u64,
 }
 
-/// 字形 1 つの型を作り、置いた位置の輪を `out` に渡す（輪の始まりは `None`）。輪・点・手間が上限の内で、点が型の箱の内にある
-/// ことを確かめる。
+/// 字形 1 つの型を作り、置いた位置の輪を `out` に渡す（輪の始まりは `None`）。点が型の箱の内にあることを確かめる。
 pub fn glyph_shape(
     set: &crate::FontSet,
     input: &GlyphShapeInput,
@@ -8209,8 +8229,8 @@ pub fn glyph_shape(
     use crate::font::outline::{Fixed, Outlines, Scratch};
     use crate::font::{FaceNo, GlyphId, Synth};
     use crate::geom::{PathRef, Point, Rect, Transform};
-    use crate::plan::glyph::{GlyphShape, Grid};
-    let mut r = GlyphShapeOutcome { check: Check::Ok, place: None, loops: [0; 2], points: [0; 2], work: [0; 2] };
+    use crate::plan::glyph::{GlyphShape, Grid, fill_frame};
+    let mut r = GlyphShapeOutcome { check: Check::Ok, place: None, loops: 0, points: 0, work: 0 };
     let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let Some(face) = u32::try_from(input.face).ok().and_then(|f| set.face(FaceNo(f))) else { return Ok(r) };
     let Some(outlines) = Outlines::open(&budget, face)? else { return Ok(r) };
@@ -8220,15 +8240,19 @@ pub fn glyph_shape(
     let [a, b, c, d] = input.linear;
     let l = Transform { a, b, c, d, e: 0.0, f: 0.0 };
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-    let shape = GlyphShape::new(&budget, path, Synth { slant: input.slant, bold: input.bold }, &l)?;
-    let frame = shape.frame(&drawn.bounds);
+    let synth = Synth { slant: input.slant, bold: input.bold };
+    let shape = GlyphShape::new(&budget, path, synth, &l)?;
+    // 傾けたあとの外接矩形を含む箱（傾けない箱の角を傾けたもの）
+    let lean = Transform { c: f64::from(input.slant) / 65536.0, ..Transform::IDENTITY };
+    let bounds = if drawn.bounds.is_empty() { Rect::EMPTY } else { drawn.bounds.transformed(&lean) };
+    let frame = fill_frame(&l, &bounds, synth);
     let [x, y] = input.origin;
     let Some(place) = Grid::of(&l).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else { return Ok(r) };
-    r.place = Some([place.phase.x.into(), place.phase.y.into(), place.dx, place.dy]);
+    r.place = Some(place);
 
     struct Out<'a> {
         out: &'a mut dyn FnMut(Option<[f64; 2]>),
-        by: Point,
+        by: [f64; 2],
         frame: Rect,
         loops: u64,
         points: u64,
@@ -8242,24 +8266,19 @@ pub fn glyph_shape(
         }
         fn point(&mut self, p: Point) -> Result<(), Error> {
             self.points = self.points.saturating_add(1);
-            let f = self.frame;
+            let (f, [x, y]) = (self.frame, self.by);
             self.inside &= f.x0 <= p.x && p.x <= f.x1 && f.y0 <= p.y && p.y <= f.y1;
-            (self.out)(Some([p.x + self.by.x, p.y + self.by.y]));
+            (self.out)(Some([p.x + x, p.y + y]));
             Ok(())
         }
     }
-    let by = Point::new(place.dx.into(), place.dy.into());
+    let by = place.map(|v| f64::from(v) / crate::raster::ONE as f64);
     let mut sink = Out { out, by, frame, loops: 0, points: 0, inside: true };
     let start = budget.work();
-    shape.draw(&budget, place.phase, &mut sink)?;
-    let work = budget.work().saturating_sub(start);
-    r.loops = [sink.loops, shape.loops];
-    r.points = [sink.points, shape.points];
-    r.work = [work, shape.work];
+    shape.draw(&budget, None, &mut sink)?;
+    (r.loops, r.points, r.work) = (sink.loops, sink.points, budget.work().saturating_sub(start));
     if !sink.inside {
         r.check = Check::Violation("型の点が、型の箱の外にある");
-    } else if r.loops[0] > r.loops[1] || r.points[0] > r.points[1] || r.work[0] > r.work[1] {
-        r.check = Check::Violation("型の輪・点・手間のどれかが、上限を超えた");
     }
     Ok(r)
 }

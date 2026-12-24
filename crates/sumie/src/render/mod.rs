@@ -14,8 +14,9 @@ use crate::plan::{
     ITEM_CLIP_PAINT, ITEM_CLIP_POP, ITEM_CLIP_SET, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN,
     ITEM_IMAGE_END, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
     filter_frame, pay_layout,
+    text::{PlanGlyph, PlanShape, TextTables, glyph_frame},
 };
-use crate::raster::{PixelBox, Scan, coverage_alpha, fill_region};
+use crate::raster::{Edge, PixelBox, Scan, coverage_alpha, fill_region};
 use crate::tree::Tree;
 
 /// 画素の範囲（`x`・`y` から幅 `width`・高さ `height`）。
@@ -272,6 +273,8 @@ pub(crate) struct View<'a> {
     pub(crate) fkernels: &'a [f32],
     pub(crate) max_fprims: u64,
     pub(crate) filter_depth: u64,
+    /// 置いた字と字の型（M5 の単位 P）
+    pub(crate) text: &'a TextTables,
 }
 
 impl Plan {
@@ -297,6 +300,7 @@ impl Plan {
             fkernels: self.fkernels.as_slice(),
             max_fprims: self.max_fprims,
             filter_depth: self.filter_depth,
+            text: &self.text,
         }
     }
 
@@ -422,6 +426,34 @@ impl View<'_> {
         budget: &Budget<'_>,
     ) -> Result<&[crate::raster::Edge], Error> {
         crate::plan::region_edges_of(self.edges_of(it), it, b, budget)
+    }
+
+    /// 寄せた字の項目の、置いた字（M5 の単位 P）。
+    fn glyphs_of(&self, it: &crate::plan::DrawItem) -> &[PlanGlyph] {
+        let start = it.edges[0] as usize;
+        self.text.glyphs.as_slice().get(start..start.saturating_add(it.edges[1] as usize)).unwrap_or(&[])
+    }
+
+    /// 置いた字 `g` の型と、範囲 `b` の中の画素の箱（字ごとの決まった手間を払う。空の箱なら描かない）。
+    fn glyph_at(
+        &self,
+        g: &PlanGlyph,
+        b: &PixelBox,
+        budget: &Budget<'_>,
+    ) -> Result<Option<(&PlanShape, PixelBox)>, Error> {
+        budget.spend(cost::GLYPH_DRAW)?;
+        let Some(s) = self.text.shapes.as_slice().get(g.shape as usize) else { return Ok(None) };
+        let own = s.placed_box(g).intersect(b);
+        Ok((!own.is_empty()).then_some((s, own)))
+    }
+
+    /// 塗りの画素 1 つの、塗りの色と据えた被覆の手間（単色で被覆がなければ 0）。
+    fn per_pixel(&self, it: &crate::plan::DrawItem) -> u64 {
+        let clip = if it.under_clip != 0 { cost::CLIP_PIXEL } else { 0 };
+        let shade = |sh: &crate::paint::grad::Shader| {
+            crate::plan::shader_cost(sh.kind, u64::from(sh.stops[1]), sh.linear_rgb != 0)
+        };
+        self.shaders.get(it.shader as usize).map_or(0, shade).saturating_add(clip)
     }
 
     /// 範囲 `r` を描く見積もりと、範囲で切った層の積み上げの山（バイト）と深さ（描く段が置き場を取る大きさ）。`r` は描く木の
@@ -566,6 +598,20 @@ impl View<'_> {
                 }
                 _ => {}
             }
+            // 寄せた字：字ごとの決まった手間と、範囲の中の箱に型を描く手間（M5 の単位 P）
+            if it.is_glyphs() {
+                if b.is_empty() {
+                    continue;
+                }
+                let per = self.per_pixel(it);
+                for g in self.glyphs_of(it) {
+                    work = work.saturating_add(cost::GLYPH_DRAW);
+                    if let Some((s, own)) = self.glyph_at(g, &b, budget)? {
+                        work = work.saturating_add(s.draw_work(&own)).saturating_add(own.area().saturating_mul(per));
+                    }
+                }
+                continue;
+            }
             // 細い線：範囲にかかりうる区間ごとの決まった手間、範囲の中で回る列ごとの手間、列ごとに 2 画素まで置く手間（据えた
             // clip の被覆とグラデーションの色は置く回ごと。ADR-183）。全体の範囲なら計画が数えた列の数
             if it.is_hair() {
@@ -657,9 +703,15 @@ impl View<'_> {
         let bg = crate::plan::background_work(self.background, r.width().saturating_mul(r.height()));
         let (lw, lb) = crate::plan::layer_frame(peak, max_depth);
         let (xw, xb) = filter_frame(row_len, self.max_fprims, self.filter_depth);
+        let (tw, tb) = glyph_frame(self.text.max_shape);
         let est = Estimate {
-            work: work.saturating_add(frame).saturating_add(bg).saturating_add(lw).saturating_add(xw),
-            peak_bytes: peak_bytes.saturating_add(lb).saturating_add(xb),
+            work: work
+                .saturating_add(frame)
+                .saturating_add(bg)
+                .saturating_add(lw)
+                .saturating_add(xw)
+                .saturating_add(tw),
+            peak_bytes: peak_bytes.saturating_add(lb).saturating_add(xb).saturating_add(tb),
             result_bytes: 0,
         };
         Ok((est, LayerNeeds { peak, depth: max_depth, scan_width, row_len }))
@@ -724,16 +776,9 @@ impl Plan {
 }
 
 impl View<'_> {
-    /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの。`r` は [`View::estimate_in`] と同じ範囲の要る範囲で、出力の
-    /// 左上の画素）。
-    pub(crate) fn render_in(
-        &self,
-        budget: &Budget<'_>,
-        r: PixelBox,
-        needs: LayerNeeds,
-        out: &mut PixmapMut<'_>,
-    ) -> Result<(), Error> {
-        let budget = budget_of(budget);
+    /// 出力を透明にして、背景を置く（描く段の本体の積み上げの枠を小さくするため分ける）。
+    #[inline(never)]
+    fn clear_out(&self, out: &mut PixmapMut<'_>, budget: &Budget<'_>) -> Result<(), Error> {
         // 出力を透明にする（行ごとに、塊に分けて払う）
         let row_len = (out.width as usize).saturating_mul(4);
         let step = crate::budget::chunk_len(1).saturating_mul(cost::FILL_BYTES_PER_UNIT as usize);
@@ -770,6 +815,41 @@ impl View<'_> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// 寄せた字の続き `it` を、1 字ずつ、型の辺をずらして塗る（重なった半透明の字は、重なった所が濃くなる。M5 の単位 P）。
+    #[inline(never)]
+    fn fill_glyphs(
+        &self,
+        it: &crate::plan::DrawItem,
+        b: &PixelBox,
+        scan: &mut Scan<'_>,
+        placed: &mut [Edge],
+        budget: &Budget<'_>,
+        span: &mut dyn FnMut(i64, i64, u64, i64) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for g in self.glyphs_of(it) {
+            let Some((s, own)) = self.glyph_at(g, b, budget)? else { continue };
+            let from = s.edges[0] as usize;
+            let shape = self.edges.get(from..from.saturating_add(s.edges[1] as usize)).unwrap_or(&[]);
+            let edges = g.shift(shape, placed, budget)?;
+            fill_region(edges, it.fill_rule(), true, own, scan, budget, span)?;
+        }
+        Ok(())
+    }
+
+    /// 描く段の本体（`budget` は範囲の見積もりを上限にしたもの。`r` は [`View::estimate_in`] と同じ範囲の要る範囲で、出力の
+    /// 左上の画素）。
+    pub(crate) fn render_in(
+        &self,
+        budget: &Budget<'_>,
+        r: PixelBox,
+        needs: LayerNeeds,
+        out: &mut PixmapMut<'_>,
+    ) -> Result<(), Error> {
+        let budget = budget_of(budget);
+        self.clear_out(out, budget)?;
         let LayerNeeds { peak, depth: max_depth, scan_width, row_len } = needs;
         // 走査の置き場は範囲と filter の層の中身の要る範囲の幅の最大で取り、窓を今の要る範囲にする（M4 の単位 D2）
         let width = usize::try_from(scan_width.max(r.width())).map_err(|_| argument())?;
@@ -796,6 +876,13 @@ impl View<'_> {
             arena = MVec::with_capacity(budget, usize::try_from(peak).map_err(|_| budget.too_large())?)?;
             arena.resize_to(arena.capacity(), 0)?;
             live = MVec::with_capacity(budget, usize::try_from(max_depth).map_err(|_| budget.too_large())?)?;
+        }
+        // 字の型の辺をずらして置く所（M5 の単位 P）
+        let mut placed: MVec<'_, Edge> = MVec::new(budget);
+        if self.text.max_shape > 0 {
+            let n = usize::try_from(self.text.max_shape).map_err(|_| budget.too_large())?;
+            placed = MVec::with_capacity(budget, n)?;
+            placed.resize_to(n, Edge { x0: 0, y0: 0, x1: 0, y1: 0, dir: 0 })?;
         }
         for it in self.items {
             budget.spend(cost::OP_STEP)?;
@@ -1031,6 +1118,17 @@ impl View<'_> {
                 }
                 continue;
             }
+            let mut span = |x: i64, y: i64, len: u64, cov: i64| {
+                let a = coverage_alpha(cov);
+                if a == 0 {
+                    return Ok(());
+                }
+                paint(x, y, len, a)
+            };
+            if it.is_glyphs() {
+                self.fill_glyphs(it, &b, &mut scan, placed.as_mut_slice(), budget, &mut span)?;
+                continue;
+            }
             fill_region(
                 self.region_edges(it, &b, budget)?,
                 it.fill_rule(),
@@ -1038,13 +1136,7 @@ impl View<'_> {
                 b,
                 &mut scan,
                 budget,
-                &mut |x, y, len, cov| {
-                    let a = coverage_alpha(cov);
-                    if a == 0 {
-                        return Ok(());
-                    }
-                    paint(x, y, len, a)
-                },
+                &mut span,
             )?;
         }
         Ok(())
@@ -1428,6 +1520,7 @@ pub(crate) fn render_tiles<'b>(plan: &mut Plan, b: &'b Budget<'b>) -> Result<(),
             fkernels: plan.fkernels.as_slice(),
             max_fprims: plan.max_fprims,
             filter_depth: plan.filter_depth,
+            text: &plan.text,
         };
         let [x0, ww, y0, wh] = t.win;
         if ww == 0 || wh == 0 {

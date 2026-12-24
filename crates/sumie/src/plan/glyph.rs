@@ -1,15 +1,15 @@
-//! 字の型（architecture.md §6.1・ADR-219 (9)・ADR-228。M5 の単位 P）：字形 1 つを、描く座標の 1/4 画素の位相の位置で
-//! 平坦化した輪の並び。同じ（輪郭・合成の量・線形の変形・位相）の字は 1 つの型を使い回し、整数の画素だけずらして置く。
+//! 字の型（architecture.md §6.1・ADR-219 (9)・ADR-228。M5 の単位 P）：字形 1 つを、描く座標の原点に置いて平坦化した輪の並び。同じ
+//! （輪郭・合成の量・線形の変形）の字は 1 つの型を使い回し、1/4 画素の倍数だけずらして置く（型の辺は 1/256 画素の固定小数なので、
+//! ずらした辺は、その位置で作った辺とちょうど同じ形になる）。
 //!
-//! 順は、[`Grid::of`]（寄せるか、どの向きに寄せるか）→ [`GlyphShape::new`]（区間の数の上限。位相に依らない）→ [`GlyphShape::frame`] と
-//! [`Grid::place_glyph`]（字ごとの位相と整数のずれ）→ [`GlyphShape::draw`]（位相ごとの輪）。どれも引数だけで決まり、キャンバス・描く
-//! 範囲・覚えに依らない。
+//! 順は、[`Grid::of`]（寄せるか、どの向きに寄せるか）→ [`GlyphShape::new`] → [`fill_frame`] と [`Grid::place_glyph`]（字ごとの
+//! ずれ）→ [`GlyphShape::draw`]（輪）。どれも引数だけで決まり、キャンバス・描く範囲・覚えに依らない。
 //!
 //! - 輪郭は 1 em を 1 とする座標（y は上が正。`font::outline`）、線形の変形 `l` は em から描く座標（画素。y は下が正）へ。
 //!   文字の大きさは `l` に入っている（平行移動は使わない）
 //! - 合成の斜体は `l` に混ぜずに [`Synth`] で渡す：太字の線は、傾けたあとの輪郭に、傾けない丸いペンで足す（Chrome と同じ）
 //! - 曲線は、弦からのずれが縦横それぞれ [`TOL`] 画素以下になるまで半分に割る。2 次は一様に、3 次は割った先ごとに止める（2 階の
-//!   差は t の 1 次式なので、割った先の値も閉じた式で決まる）。分ける所は線形の変形だけで決め、位相で変わらない
+//!   差は t の 1 次式なので、割った先の値も閉じた式で決まる）。分ける所は線形の変形だけで決め、置く所で変わらない
 //! - 合成の太字は、元の塗りと、輪郭の両側の太さの半分ずつの帯の和。輪郭 1 つを、外側へ広げた輪 [`OUTER`] 重と、内側へ広げた逆向きの
 //!   輪 [`INNER`] 重で渡す（[`GlyphShape::draw_bold`]）。曲線は、先に広げた曲線にしてから割る（Chrome と同じ順。割ってから広げると、割った分の
 //!   ずれが 2 度入る）。角は尖らせる（限り 4）。頂点の縦の位置は 1/4 画素に四捨五入する（Chrome は、太字を合成した字だけ、そう
@@ -26,7 +26,7 @@ use crate::geom::{
     seg_tangents,
 };
 use crate::math;
-use crate::mem::Plain;
+use crate::raster::ONE;
 
 /// 寄せる字の曲線の許し：弦からのずれの、縦と横のそれぞれ（画素。版に入る定数。ADR-219 (9)）。
 pub(crate) const TOL: f64 = 0.2;
@@ -57,9 +57,9 @@ const ROUND: f64 = 0.9;
 const BACK: f64 = 1.0 / 1024.0;
 /// 計算の丸めの残りとみなす、座標に対する比（版に入る定数）。
 const NOISE: f64 = 1.0 / 1_099_511_627_776.0;
-/// 型の箱の余白（画素）。太字の点が輪郭の箱（太さの尖りの限りまで広げたもの）から出るのは、位相 0.75・縦の丸め 0.125・広げた曲線を
-/// 2 次で置いたずれ [`TOL`] の和の 1.075 まで。
-const MARGIN: f64 = 1.25;
+/// 型の箱の余白（画素）。太字の点が輪郭の箱（太さの尖りの限りまで広げたもの）から出るのは、縦の丸め 0.125 と、広げた曲線を 2 次で
+/// 置いたずれ [`TOL`] の和の 0.325 まで。
+const MARGIN: f64 = 0.5;
 /// 合成の太字の、外側へ広げた輪と、内側へ広げた輪の重なりの数（版に入る定数。[`GlyphShape::draw_bold`]）。
 const OUTER: u32 = 3;
 const INNER: u32 = 2;
@@ -73,24 +73,6 @@ pub(crate) enum Grid {
     Down,
     /// 傾いた字：縦横とも 1/4 画素
     Both,
-}
-
-/// 位相（1/4 画素の数。0〜3）。
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct GlyphPhase {
-    pub(crate) x: u8,
-    pub(crate) y: u8,
-}
-
-impl Plain for GlyphPhase {}
-
-/// 寄せた字の位置：型の位相と、型を置く整数の画素。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct GlyphPlace {
-    pub(crate) phase: GlyphPhase,
-    pub(crate) dx: i32,
-    pub(crate) dy: i32,
 }
 
 impl Grid {
@@ -114,30 +96,29 @@ impl Grid {
         })
     }
 
-    /// 原点が描く座標の `p` に来る字の置き方。`frame` は型の箱（[`GlyphShape::frame`]）。箱が大きすぎるか、置いた箱が描く座標の
-    /// 決まった箱（±2²² 画素）からはみ出す字は寄せない（`None`。型の辺を整数だけずらした値と、その位置で作った辺が違いうる）。
-    pub(crate) fn place_glyph(self, p: Point, frame: &Rect) -> Option<GlyphPlace> {
-        let (qx, dx) = snap(p.x, self != Grid::Down)?;
-        let (qy, dy) = snap(p.y, self != Grid::Across)?;
-        let fits =
-            |lo: f64, hi: f64, by: i32| hi - lo <= MAX_SPAN && lo + f64::from(by) >= -BOX && hi + f64::from(by) <= BOX;
+    /// 原点が描く座標の `p` に来る字の、型のずれ（辺の固定小数。1/4 画素の倍数）。`frame` は型の箱（[`fill_frame`]）。箱が
+    /// 大きすぎるか、置いた箱が描く座標の決まった箱（±2²² 画素）からはみ出す字は寄せない（`None`。型の辺をずらした値と、その位置で
+    /// 作った辺が違いうる）。
+    pub(crate) fn place_glyph(self, p: Point, frame: &Rect) -> Option<[i32; 2]> {
+        let x = snap(p.x, self != Grid::Down)?;
+        let y = snap(p.y, self != Grid::Across)?;
+        let fits = |lo: f64, hi: f64, by: i32| {
+            let by = f64::from(by) / ONE as f64;
+            hi - lo <= MAX_SPAN && lo + by >= -BOX && hi + by <= BOX
+        };
         // 空の箱（上下も左右も逆の無限大）は、どこでも収まる
-        let ok = fits(frame.x0, frame.x1, dx) && fits(frame.y0, frame.y1, dy);
-        ok.then_some(GlyphPlace { phase: GlyphPhase { x: qx, y: qy }, dx, dy })
+        (fits(frame.x0, frame.x1, x) && fits(frame.y0, frame.y1, y)).then_some([x, y])
     }
 }
 
-/// 座標 1 つを、1/4 画素（`fine`）か 1 画素の刻みへ四捨五入する（ちょうど半分は大きい側）。答えは 1/4 画素の位相と整数の
-/// 画素。決まった箱の外と、有限でないものは `None`。
-fn snap(v: f64, fine: bool) -> Option<(u8, i32)> {
+/// 座標 1 つを、1/4 画素（`fine`）か 1 画素の刻みへ四捨五入した固定小数（ちょうど半分は大きい側）。決まった箱の外と、有限でない
+/// ものは `None`。
+fn snap(v: f64, fine: bool) -> Option<i32> {
     if !(-BOX..=BOX).contains(&v) {
         return None;
     }
-    if !fine {
-        return Some((0, (v + 0.5).floor() as i32));
-    }
-    let q = (v * 4.0 + 0.5).floor() as i32;
-    Some((u8::try_from(q.checked_rem_euclid(4)?).ok()?, q.checked_div_euclid(4)?))
+    let steps = if fine { 4.0 } else { 1.0 };
+    Some(((v * steps + 0.5).floor() * (ONE as f64 / steps)) as i32)
 }
 
 /// 曲線を半分に割る深さと、割る所。
@@ -148,6 +129,11 @@ struct Halves {
     limit: f64,
     /// 割る深さの最大（どこも割りきった数は `2^depth`）
     depth: u32,
+}
+
+/// 1/4 画素に四捨五入する（ちょうど半分は大きい側）。
+pub(crate) fn quarter(v: f64) -> f64 {
+    (v * 4.0 + 0.5).floor() / 4.0
 }
 
 /// 縦横の大きい方。
@@ -208,7 +194,7 @@ impl Halves {
     }
 }
 
-/// 字形 1 つの型の元と、区間の数の上限。
+/// 字形 1 つの型の元。
 pub(crate) struct GlyphShape<'a> {
     path: PathRef<'a>,
     /// 斜体の合成：縦 1 に対する横のずれ
@@ -218,36 +204,21 @@ pub(crate) struct GlyphShape<'a> {
     /// 字形の面積（符号つき）が正か。正なら、塗る側は進む向きの左
     left: bool,
     l: Transform,
-    /// 輪の数の上限
-    pub(crate) loops: u64,
-    /// 輪の点の数の上限（輪は閉じるので、辺の数の上限も同じ）
-    pub(crate) points: u64,
-    /// [`GlyphShape::draw`] 1 回が払う手間の上限（受け取る口の中の手間と、[`GlyphShape::new`] の手間を除く）
-    pub(crate) work: u64,
 }
 
 impl<'a> GlyphShape<'a> {
-    /// 輪郭 `path`（em の座標）・合成の量・線形の変形から、型の元を作る。区間の数の上限は、位相に依らない。
+    /// 輪郭 `path`（em の座標）・合成の量・線形の変形から、型の元を作る。
     ///
-    /// 輪郭はどれも移動で始まり、閉じている（`CLOSE` で終わる。`font::outline` の輪郭はいつもそう）。そうでない輪郭も落ちず、上限も
-    /// 守るが、太字の点が型の箱を出うる。負の太字の量は 0 とみなす。
+    /// 輪郭はどれも移動で始まり、閉じている（`CLOSE` で終わる。`font::outline` の輪郭はいつもそう）。そうでない輪郭でも落ちないが、
+    /// 太字の点が型の箱を出うる。負の太字の量は 0 とみなす。
     pub(crate) fn new(
-        budget: &'a Budget<'a>,
+        budget: &Budget<'_>,
         path: PathRef<'a>,
         synth: Synth,
         l: &Transform,
     ) -> Result<GlyphShape<'a>, Error> {
-        let ratio = |v: i32| f64::from(v) / 65536.0;
-        let mut s = GlyphShape {
-            path,
-            slant: ratio(synth.slant),
-            half: math::max(ratio(synth.bold) / 2.0, 0.0),
-            left: true,
-            l: *l,
-            loops: 0,
-            points: 0,
-            work: 0,
-        };
+        let mut s =
+            GlyphShape { path, slant: f64::from(synth.slant) / 65536.0, half: half_of(synth), left: true, l: *l };
         if s.half > 0.0 {
             let mut area = 0.0;
             for seg in s.slanted(path.segments()) {
@@ -256,13 +227,6 @@ impl<'a> GlyphShape<'a> {
             }
             s.left = area > 0.0;
         }
-        // 点を作らずに、描くときと同じ道をたどって数える。描くときに足されるのは、点ごとの手間だけ
-        let mut n = Counted::default();
-        let start = budget.work();
-        s.trace(budget, &mut n)?;
-        let points = n.points.saturating_add(n.loops).saturating_mul(cost::FLATTEN_POINT);
-        (s.loops, s.points) = (n.loops, n.points);
-        s.work = budget.work().saturating_sub(start).saturating_add(points);
         Ok(s)
     }
 
@@ -281,35 +245,15 @@ impl<'a> GlyphShape<'a> {
         })
     }
 
-    /// 型の箱（描く座標。位相の分の余白を含む）。`bounds` は輪郭の外接矩形（em の座標。`font::outline::Drawn`）。
-    pub(crate) fn frame(&self, bounds: &Rect) -> Rect {
-        if bounds.is_empty() {
-            return Rect::EMPTY;
-        }
-        // 角の尖りの限りまで
-        let by = self.half * MITER_LIMIT;
-        let k = self.slant;
-        let mut out = Rect::EMPTY;
-        for (x, y) in [(bounds.x0, bounds.y0), (bounds.x1, bounds.y0), (bounds.x0, bounds.y1), (bounds.x1, bounds.y1)] {
-            for (ex, ey) in [(-by, -by), (by, -by), (-by, by), (by, by)] {
-                out.add(self.l.apply_vec(Point::new(x + k * y + ex, y + ey)));
-            }
-        }
-        Rect { x0: out.x0 - MARGIN, y0: out.y0 - MARGIN, x1: out.x1 + MARGIN, y1: out.y1 + MARGIN }
+    /// 字の原点が `at` に来る輪を `sink` に渡す（描く座標。輪は閉じ、非ゼロで塗る）。`None` は型（原点に置き、太字の頂点の縦を
+    /// 1/4 画素に四捨五入する）。
+    pub(crate) fn draw(&self, budget: &Budget<'_>, at: Option<Point>, sink: &mut dyn LoopSink) -> Result<(), Error> {
+        let quarter = at.is_none() && self.half > 0.0;
+        let mut out = Placed { l: self.l, at: at.unwrap_or(Point::new(0.0, 0.0)), quarter, budget, sink };
+        if self.half > 0.0 { self.draw_bold(budget, &mut out) } else { self.draw_plain(budget, &mut out) }
     }
 
-    /// 位相 `phase` の型の輪を `sink` に渡す（描く座標。字の原点が位相の位置に来る。輪は閉じ、非ゼロで塗る）。
-    pub(crate) fn draw(&self, budget: &Budget<'_>, phase: GlyphPhase, sink: &mut dyn LoopSink) -> Result<(), Error> {
-        let at = Point::new(f64::from(phase.x) * 0.25, f64::from(phase.y) * 0.25);
-        let mut out = Placed { l: self.l, at, quarter: self.half > 0.0, budget, sink };
-        self.trace(budget, &mut out)
-    }
-
-    fn trace(&self, budget: &Budget<'_>, out: &mut dyn Loops) -> Result<(), Error> {
-        if self.half > 0.0 { self.draw_bold(budget, out) } else { self.draw_plain(budget, out) }
-    }
-
-    fn draw_plain(&self, budget: &Budget<'_>, out: &mut dyn Loops) -> Result<(), Error> {
+    fn draw_plain(&self, budget: &Budget<'_>, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         for seg in self.slanted(self.path.segments()) {
             budget.spend(cost::OP_STEP)?;
             match seg {
@@ -325,7 +269,7 @@ impl<'a> GlyphShape<'a> {
     }
 
     /// 線か曲線の、始めの点を除く点を渡す。
-    fn bend(&self, budget: &Budget<'_>, seg: &PathSeg, out: &mut dyn Loops) -> Result<(), Error> {
+    fn bend(&self, budget: &Budget<'_>, seg: &PathSeg, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         match Halves::of(seg, &self.l) {
             Some(h) => {
                 budget.spend(cost::FLATTEN_CURVE)?;
@@ -346,7 +290,7 @@ impl<'a> GlyphShape<'a> {
     /// 重なり）は、どちらの輪郭から見ても中なので、縁の帯は外側の 3 になり、やはり 0 に戻らない。0 に戻りうるのは、逆向きの 3 つ
     /// 以上が重なる所だけ（−2 に、3 つ目の外の縁の 2）。帯が裏返らないように、内側の角は頂点を通し、広げた曲線が元と逆に進む所は
     /// 弦ごとに広げる。
-    fn draw_bold(&self, budget: &Budget<'_>, out: &mut dyn Loops) -> Result<(), Error> {
+    fn draw_bold(&self, budget: &Budget<'_>, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         let (mut verbs, mut coords) = (self.path.verbs, self.path.coords);
         while !verbs.is_empty() {
             // 次の輪郭：移動から、次の移動の前まで
@@ -379,7 +323,7 @@ impl<'a> GlyphShape<'a> {
         &self,
         budget: &Budget<'_>,
         segs: I,
-        out: &mut dyn Loops,
+        out: &mut Placed<'_, '_>,
     ) -> Result<(), Error> {
         let mut pen = Side { h: if self.left { -self.half } else { self.half }, first: None, last: None };
         for seg in segs {
@@ -425,7 +369,7 @@ impl<'a> GlyphShape<'a> {
         pen: &Side,
         part: &PathSeg,
         (u, v): (Point, Point),
-        out: &mut dyn Loops,
+        out: &mut Placed<'_, '_>,
     ) -> Result<(), Error> {
         budget.spend(cost::GLYPH_WIDEN)?;
         let (a, b) = (start_point(part), end_point(part));
@@ -464,6 +408,32 @@ impl<'a> GlyphShape<'a> {
         let m = pen.off(point_at(part, 0.5), along);
         wide(self.l.apply_vec(Point::new(q.x - m.x, q.y - m.y))) <= TOL
     }
+}
+
+/// 字の塗りの型の箱（描く座標。字の原点が 0）。`bounds` は傾けたあとの輪郭の外接矩形（em の座標）。
+pub(crate) fn fill_frame(l: &Transform, bounds: &Rect, synth: Synth) -> Rect {
+    // 太字は、角の尖りの限りまで
+    frame_of(l, bounds, half_of(synth) * MITER_LIMIT)
+}
+
+/// 合成の太字で広げる幅（em の座標。太さの半分。負の量は 0）。
+fn half_of(synth: Synth) -> f64 {
+    math::max(f64::from(synth.bold) / 65536.0 / 2.0, 0.0)
+}
+
+/// 傾けたあとの輪郭の外接矩形 `bounds`（em の座標）を、縦横に `by` ずつ広げて線形の変形 `l` で写した箱に、余白（[`MARGIN`]）を足した
+/// もの（字の原点が 0）。
+pub(crate) fn frame_of(l: &Transform, bounds: &Rect, by: f64) -> Rect {
+    if bounds.is_empty() {
+        return Rect::EMPTY;
+    }
+    let mut out = Rect::EMPTY;
+    for x in [bounds.x0 - by, bounds.x1 + by] {
+        for y in [bounds.y0 - by, bounds.y1 + by] {
+            out.add(l.apply_vec(Point::new(x, y)));
+        }
+    }
+    Rect { x0: out.x0 - MARGIN, y0: out.y0 - MARGIN, x1: out.x1 + MARGIN, y1: out.y1 + MARGIN }
 }
 
 /// 輪郭 1 つ（移動で始まり、閉じる）を終わりから逆にたどる歩き。移動は渡さない。
@@ -506,57 +476,17 @@ impl Iterator for Backwards<'_> {
     }
 }
 
-/// 輪を受け取る口（em の座標）：数えるものと、描く座標に写して渡すもの。
-trait Loops {
-    fn begin(&mut self) -> Result<(), Error>;
-    fn point(&mut self, p: Point) -> Result<(), Error>;
-    /// 曲線の弦の終わりの点。
-    fn curve(&mut self, seg: &PathSeg, h: &Halves) -> Result<(), Error>;
-    /// 曲線を弦ごとに広げた点（始めと終わりの向き `u`・`v`）。
-    fn chords(&mut self, seg: &PathSeg, h: &Halves, pen: &Side, u: Point, v: Point) -> Result<(), Error>;
-}
-
-/// 輪と点の数の上限を数える口（曲線 1 本を決まった手間で数える）。
-#[derive(Default)]
-struct Counted {
-    loops: u64,
-    points: u64,
-}
-
-impl Loops for Counted {
-    fn begin(&mut self) -> Result<(), Error> {
-        self.loops = self.loops.saturating_add(1);
-        Ok(())
-    }
-
-    fn point(&mut self, _: Point) -> Result<(), Error> {
-        self.points = self.points.saturating_add(1);
-        Ok(())
-    }
-
-    fn curve(&mut self, _: &PathSeg, h: &Halves) -> Result<(), Error> {
-        self.points = self.points.saturating_add(h.most().into());
-        Ok(())
-    }
-
-    fn chords(&mut self, _: &PathSeg, h: &Halves, _: &Side, _: Point, _: Point) -> Result<(), Error> {
-        // 弦ごとに終わりの点 1 つ、始め・弦の間・終わりの継ぎ目に、丸める 3 つと次の始めの 1 つまで
-        self.points = self.points.saturating_add(u64::from(h.most()).saturating_mul(5).saturating_add(4));
-        Ok(())
-    }
-}
-
-/// 描く座標の位相の位置に写して渡す口。
+/// 輪（em の座標）を、描く座標に写して渡す口。
 struct Placed<'s, 'b> {
     l: Transform,
     at: Point,
-    /// 縦の位置を 1/4 画素に四捨五入するか（位相も整数のずれも 1/4 画素の倍数なので、置く所に依らない）
+    /// 縦の位置を 1/4 画素に四捨五入するか
     quarter: bool,
     budget: &'s Budget<'b>,
     sink: &'s mut dyn LoopSink,
 }
 
-impl Loops for Placed<'_, '_> {
+impl Placed<'_, '_> {
     fn begin(&mut self) -> Result<(), Error> {
         self.budget.spend(cost::FLATTEN_POINT)?;
         self.sink.begin()
@@ -566,11 +496,12 @@ impl Loops for Placed<'_, '_> {
         self.budget.spend(cost::FLATTEN_POINT)?;
         let mut d = self.l.apply_vec(p);
         if self.quarter {
-            d.y = (d.y * 4.0 + 0.5).floor() / 4.0;
+            d.y = quarter(d.y);
         }
         self.sink.point(Point::new(d.x + self.at.x, d.y + self.at.y))
     }
 
+    /// 曲線の弦の終わりの点。
     fn curve(&mut self, seg: &PathSeg, h: &Halves) -> Result<(), Error> {
         let all = h.most();
         let mut at = 0u32;
@@ -581,6 +512,7 @@ impl Loops for Placed<'_, '_> {
         Ok(())
     }
 
+    /// 曲線を弦ごとに広げた点（始めと終わりの向き `u`・`v`）。
     fn chords(&mut self, seg: &PathSeg, h: &Halves, pen: &Side, u: Point, v: Point) -> Result<(), Error> {
         let all = h.most();
         let (mut at, mut from, mut last) = (0u32, start_point(seg), u);
@@ -597,7 +529,7 @@ impl Loops for Placed<'_, '_> {
                 self.point(pen.off(to, along))?;
                 (from, last) = (to, along);
             } else {
-                // 点を置かない弦の分（数える側は、弦ごとに 5 つの点を見込んでいる）
+                // 点を置かない弦の分
                 self.budget.spend(cost::FLATTEN_POINT)?;
             }
         }
@@ -632,7 +564,7 @@ impl Side {
 
     /// 頂点 `p` で、向き `u` から `v` に変わる継ぎ目。前の区間の広げた終わりの点のあとに、間の点と、次の区間の広げた始めの点を
     /// 渡す（向きが変わらなければ渡さない）。`sharp` なら角を尖らせ、そうでなければ（曲線の途中の継ぎ目）丸める。
-    fn turn(&self, p: Point, u: Point, v: Point, sharp: bool, out: &mut dyn Loops) -> Result<(), Error> {
+    fn turn(&self, p: Point, u: Point, v: Point, sharp: bool, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         let (bend, along) = (cross(u, v), dot(u, v));
         if bend.abs() <= STRAIGHT && along > 0.0 {
             return Ok(());

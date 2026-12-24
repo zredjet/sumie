@@ -1,5 +1,5 @@
-//! 字の型（M5 の単位 P。`plan::glyph`）を、試験の書体と壊した書体の字形で通す試験。輪・点・手間が上限の内にあることと、点が型の箱の
-//! 内にあることは、`sumie::fuzzing::glyph_shape` の中で確かめる。
+//! 字の型（M5 の単位 P。`plan::glyph`）を、試験の書体と壊した書体の字形で通す試験。点が型の箱の内にあることは、
+//! `sumie::fuzzing::glyph_shape` の中で確かめる。
 
 #![allow(
     clippy::unwrap_used,
@@ -73,9 +73,10 @@ fn linears(size: f64) -> [[f64; 4]; 6] {
 
 const SYNTHS: [(i32, i32); 4] = [(0, 0), (16_384, 0), (0, 2_048), (16_384, 2_731)];
 
-/// 字形ごとに、1/4 画素の位置 16 通りの型が、同じ輪を 1/4 画素ずつずらしたものになる（区間の数も同じ）。
+/// 字形ごとに、1/4 画素の位置 16 通りに置いた字が、同じ型をずらしたものになる（刻みはまっすぐな字なら縦が 1 画素、縦並びなら横が
+/// 1 画素。区間の数も手間も同じ）。
 #[test]
-fn phases_shift_the_same_shape() {
+fn places_shift_the_same_shape() {
     let mut drawn = 0;
     for (name, set) in fonts() {
         for glyph in (1..400).step_by(37) {
@@ -83,17 +84,22 @@ fn phases_shift_the_same_shape() {
                 let (slant, bold) = SYNTHS[k % 4];
                 let at = |origin| GlyphShapeInput { face: 0, glyph, slant, bold, linear, origin };
                 let (base, rings) = shape(&name, &set, &at([100.0, 50.0]));
-                assert_eq!(base.place, Some([0, 0, 100, 50]));
+                assert_eq!(base.place, Some([100 * 256, 50 * 256]));
                 drawn += rings.len();
-                for q in 1..16u32 {
-                    let (dx, dy) = (f64::from(q % 4) / 4.0, f64::from(q / 4) / 4.0);
-                    let (r, moved) = shape(&name, &set, &at([100.0 + dx, 50.0 + dy]));
-                    let [px, py, x, y] = r.place.unwrap().map(f64::from);
-                    let (mx, my) = (px / 4.0 + x - 100.0, py / 4.0 + y - 50.0);
+                let (fine_x, fine_y) = (linear[1] == 0.0 || linear[0] != 0.0, linear[1] != 0.0);
+                for q in 1..16i32 {
+                    let to = [q % 4, q / 4];
+                    let (r, moved) =
+                        shape(&name, &set, &at([100.0 + f64::from(to[0]) / 4.0, 50.0 + f64::from(to[1]) / 4.0]));
+                    // 1 画素の刻みは、半分から上へ
+                    let snap = |v: i32, fine: bool| if fine { v * 64 } else { (v + 2) / 4 * 256 };
+                    let by = [snap(to[0], fine_x), snap(to[1], fine_y)];
+                    assert_eq!(r.place, Some([100 * 256 + by[0], 50 * 256 + by[1]]), "{name} {glyph} {k}");
                     assert_eq!((r.points, r.loops, r.work), (base.points, base.loops, base.work), "{name} {glyph}");
                     assert_eq!(moved.len(), rings.len());
+                    let by = by.map(|v| f64::from(v) / 256.0);
                     for (a, b) in moved.iter().flatten().zip(rings.iter().flatten()) {
-                        assert!((a[0] - b[0] - mx).abs() < 1e-9 && (a[1] - b[1] - my).abs() < 1e-9, "{name} {glyph}");
+                        assert!((a[0] - b[0] - by[0]).abs() < 1e-9 && (a[1] - b[1] - by[1]).abs() < 1e-9, "{name}");
                     }
                 }
             }
@@ -102,7 +108,7 @@ fn phases_shift_the_same_shape() {
     assert!(drawn > 2_000, "{drawn}");
 }
 
-/// 輪のビットと手間が、どのターゲットでも同じ（D1・D2）：試験の書体の字形の、置き方と点のダイジェスト（FNV-1a）と、上限と手間の
+/// 輪のビットと手間が、どのターゲットでも同じ（D1・D2）：試験の書体の字形の、ずれと点のダイジェスト（FNV-1a）と、点の数と手間の
 /// ダイジェスト。前の方が変わったら、版の規則（determinism.md §8）を確かめて書き直す。後の方は、手間の定数の校正で変わってよい。
 #[test]
 fn shapes_have_the_pinned_bits() {
@@ -122,7 +128,7 @@ fn shapes_have_the_pinned_bits() {
                 let origin = [300.3 + 0.37 * f64::from(glyph), 200.7 - 0.61 * f64::from(glyph)];
                 let (r, rings) = shape(&name, &set, &GlyphShapeInput { face: 0, glyph, slant, bold, linear, origin });
                 r.place.unwrap().iter().for_each(|&v| eat(&mut h, u64::from(v.cast_unsigned())));
-                r.points.iter().chain(&r.work).for_each(|&v| eat(&mut work, v));
+                [r.points, r.work].iter().for_each(|&v| eat(&mut work, v));
                 rings.iter().for_each(|ring| {
                     eat(&mut h, ring.len() as u64);
                     ring.iter().flatten().for_each(|v| eat(&mut h, v.to_bits()));
@@ -130,7 +136,7 @@ fn shapes_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["cb3f0c8a67650de4", "f07bd0cd5627c193"]);
+    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["56fe7b5206daab58", "975212b4869e992e"]);
 }
 
 fn number(rng: &mut ChaCha) -> f64 {
@@ -141,7 +147,7 @@ fn number(rng: &mut ChaCha) -> f64 {
     (rng.unit_f64() * 2.0 - 1.0) * [1.0, 40.0, 300.0][usize::try_from(rng.below(3)).unwrap()]
 }
 
-/// 壊した書体と、端の数を混ぜた変形・合成の量・位置で、落ちず、上限を超えない。
+/// 壊した書体と、端の数を混ぜた変形・合成の量・位置で、落ちない。
 #[test]
 fn broken_outlines_and_extreme_transforms() {
     let mut rng = ChaCha::from_u64(0x5348_4150);

@@ -1,20 +1,13 @@
 //! 文字の爆弾（m5-plan.md §4）の小さい版を、公開の口で通す。作り手は [`sumie_testkit::text_bombs`]。同じ形の大きい版は
 //! `gen-heavy` の `text-*`・`font-*`（architecture.md §10）で、`bench-sumie --fonts` が時間を測る。
 //!
-//! 木を作る段までは、見込み（[`Expect`]）どおりに作るか断るかを照らす。計画より先は、文字を描くまで（M5 の単位 P）どの木でも断る。描けるように
-//! なったら、計画と描く段も通し、描く分の見込みと合わせる。
+//! 見込み（[`Expect`]）どおりに描くか断るかを、読む段から描く段まで照らす。断ってよいのは見積もりの段だけ（あとの段で断るのは、見積もりの漏れ）。
 //!
 //! 見込みは大きい版のもの。文字の爆弾（`text-*`）の小さい版は、`text-extreme-strokes`・`-doubles` のほかは量が少ないので、「描くか断る」のものも
 //! 描けるはず（大きい版が見積もりの段で断られても、計画と描く段はここで通す）。`text-extreme-*` は、1 つの値が文書を断らせると
 //! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
 //!
-//! 描く段まで通すときに見るもの：
-//! - 説明にある割合と手間は、文字を描く前に、今ある口（選び・組版・輪郭）と、字を輪郭の path に替えた SVG で測った見積もり。照らす数は、描けるように
-//!   なってから測り直す
-//! - 「描く」のものは、断らないことだけでなく、説明に「数えた手間で見る」「確保の山で見る」とあれば、その数も照らす
-//! - 「描くか断る」の大きい版が断るときは、断ったのが見積もりの段であることまで見る（あとの段で断るのは、見積もりの漏れ）
-//! - `text-extreme-*` は、誤っても字が消えるか動くだけなので、1 つずつの文書の絵を、値ごとに残るはずの字を輪郭の path で置いた絵と比べる
-//!   （図の外へ動く値や大きさ 0 では、正しくても何も残らない。負の長さを捨てない誤りでは、字は残って場所が違う）
+//! 小さい版は、描く段の約束（見積もり ≥ 実際・範囲の描画が全体の切り出しと同じ・同じ入力で同じ画素など。[`render_ops_read`]）も照らす。
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_macros, clippy::disallowed_methods)]
 
@@ -22,11 +15,12 @@ use std::sync::Arc;
 
 use sumie::fuzzing::{
     AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, ItemSpan, ItemValues, OtInput, VarAsk, aat_shape,
-    font_axes, font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape, text_items,
+    font_axes, font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape,
+    render_ops_read, text_items,
 };
 use sumie::{
-    Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, RenderOptions,
-    Resource, Resources, SkipReason, Stage, StyleDefaults, Unsupported, WarningKind,
+    Error, Feature, FontKey, FontLimits, FontSet, FontSource, Limits, Never, ParseOptions, PixelRect, PixmapMut,
+    RenderLimits, RenderOptions, Resource, Resources, SkipReason, Stage, StyleDefaults, Unsupported, WarningKind,
 };
 use sumie_testkit::font_gen::aat::table_of;
 use sumie_testkit::stack::on_small_stack;
@@ -49,18 +43,18 @@ fn refused_without_fonts(name: &str, svg: &str) {
     assert_eq!(doc.build(&Resources::NONE, &Never).err(), Some(expected), "{name}");
 }
 
-/// 木に描く字が残らない入力の、名前の始め：極端な値、Chrome と同じに読まない `tref`、輪郭の空の字形、代わりの字形の輪郭のない書体。
-const BARE: [&str; 4] = ["text-extreme-", "text-tref-", "font-cff-rolls", "font-same-family-repeated"];
+/// 絵に何も残らなくてよい文字の爆弾の、名前の始め：極端な値、Chrome と同じに読まない `tref`、字を図の外へ送る空白。
+const BARE: [&str; 3] = ["text-extreme-", "text-tref-", "text-spaces-"];
 
-/// 見込みどおりに木になるか、見積もりの段が上限で断る（木を作る段が断るのは、見積もりの漏れ）。木になれば真。
+/// 見込みどおりに描くか、見積もりの段が上限で断る（あとの段が断るのは、見積もりの漏れ）。描ければ、計画と描く段の手間。
 #[track_caller]
-fn built_as_expected(i: &Input, svg: &str, set: &FontSet) -> bool {
+fn drawn_as_expected(i: &Input, svg: &str, set: &FontSet) -> Option<u64> {
     let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let res = Resources::with_fonts(set);
     if let Err(e) = doc.estimate_build(&res, &Never) {
         assert!(matches!(e, Error::Limit(_)) && i.expect == Expect::Either, "{}：{e:?}", i.name);
         assert_eq!(doc.build(&res, &Never).err(), Some(e), "{}", i.name);
-        return false;
+        return None;
     }
     let tree = doc.build(&res, &Never).unwrap_or_else(|e| panic!("{}：{e:?}", i.name));
     let warned = |kind| tree.report().warnings().any(|w| w.kind == kind);
@@ -71,15 +65,37 @@ fn built_as_expected(i: &Input, svg: &str, set: &FontSet) -> bool {
     // 長い指定（機能と軸の札）も、途中で切って警告する
     let long = i.expect == Expect::Either || ["text-settings-", "text-axes-"].iter().any(|n| i.name.starts_with(n));
     assert!(limited == (i.expect == Expect::Capped) || limited && long, "{}", i.name);
-    let later = Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Text), position: None });
-    match tree.plan(&RenderOptions::DEFAULT, &Never) {
-        Err(e) => assert_eq!(e, later, "{}", i.name),
-        Ok(_) => {
-            let bare = BARE.iter().any(|n| i.name.starts_with(n)) || i.expect == Expect::NoOutline;
-            assert!(bare, "{}：描く字がない", i.name);
+    let est = match tree.estimate(&RenderOptions::DEFAULT, &Never) {
+        Ok(e) => e,
+        Err(e) => {
+            assert!(matches!(e, Error::Limit(_)) && i.expect == Expect::Either, "{}：{e:?}", i.name);
+            assert_eq!(tree.plan(&RenderOptions::DEFAULT, &Never).err(), Some(e), "{}", i.name);
+            return None;
         }
-    }
-    true
+    };
+    let plan = tree.plan(&RenderOptions::DEFAULT, &Never).unwrap_or_else(|e| panic!("{}：{e:?}", i.name));
+    let size = plan.pixel_size();
+    let stride = (size.width as usize).checked_mul(4).unwrap();
+    let mut px = vec![0u8; stride.checked_mul(size.height as usize).unwrap()];
+    let mut out = PixmapMut::new(&mut px, size.width, size.height, stride).unwrap();
+    let full = PixelRect { x: 0, y: 0, width: size.width, height: size.height };
+    let region = plan.estimate_region(full, &Never).unwrap();
+    assert!(region.work <= est.render.work && region.peak_bytes <= est.render.peak_bytes, "{}", i.name);
+    plan.render(&mut out, &Never).unwrap_or_else(|e| panic!("{}：{e:?}", i.name));
+    // 書体の爆弾は、輪郭が空・面積がない・字が図の外へ送られるものがある
+    let bare = !i.name.starts_with("text-") || BARE.iter().any(|n| i.name.starts_with(n));
+    assert!(bare || px.iter().any(|&v| v != 0), "{}：何も描いていない", i.name);
+    Some(est.plan.work.saturating_add(est.render.work))
+}
+
+/// 描く段の約束（[`render_ops_read`]）。
+#[track_caller]
+fn drawing_keeps_its_promises(i: &Input, svg: &str, set: &FontSet) {
+    // 倍率 0.5、範囲は左上の近く
+    let data = [&[1, 3, 9, 0xff], svg.as_bytes()].concat();
+    let res = Resources::with_fonts(set);
+    let out = render_ops_read(&data, &res, &ParseOptions::DEFAULT, &RenderLimits::DEFAULT);
+    assert_eq!(out.check, Check::Ok, "{}", i.name);
 }
 
 /// 文字の爆弾と計測の文が名指しする試験の書体（`tests/fonts/resvg` と `tests/fonts/aat` の全部。ファイルの名前つき）。
@@ -98,7 +114,7 @@ fn one_by_one(svg: &str) -> Vec<String> {
 }
 
 /// 全部の入力。書体の爆弾は自分の書体を、ほかは試験の書体の全部を渡す。
-fn every_input_is_built_or_refused(size: Size) {
+fn every_input_is_drawn_or_refused(size: Size) {
     let ours: Vec<Vec<u8>> = test_fonts().into_iter().map(|f| f.1).collect();
     for i in &[bombs(size), benches(size)].concat() {
         refused_without_fonts(i.name, &i.svg);
@@ -115,29 +131,34 @@ fn every_input_is_built_or_refused(size: Size) {
         assert!(!set.is_empty(), "{}", i.name);
         let skipped: Vec<SkipReason> = set.report().skipped().map(|s| s.reason).collect();
         assert_eq!(skipped.is_empty(), i.expect != Expect::Skipped, "{}：{skipped:?}", i.name);
-        let built = built_as_expected(i, &i.svg, &set);
-        // 小さい版は量が少ないので、どれも作れる
-        assert!(built || size == Size::Full, "{}", i.name);
+        let built = drawn_as_expected(i, &i.svg, &set);
+        // 小さい版は量が少ないので、とても太い線と、1 字が 65,536 点の字形のほかは、どれも描ける
+        let heavy = ["text-extreme-strokes", "font-glyf-turned-each"].contains(&i.name);
+        assert!(built.is_some() || size == Size::Full || heavy, "{}", i.name);
+        // 何度も描く確かめは、軽いものだけ
+        if size == Size::Small && built.is_some_and(|w| w < 100_000_000) {
+            drawing_keeps_its_promises(i, &i.svg, &set);
+        }
         if i.name.starts_with("text-extreme-") {
             let all = one_by_one(&i.svg);
             assert_eq!(all.len(), i.svg.matches("<text").count());
             for svg in all {
-                built_as_expected(i, &svg, &set);
+                drawn_as_expected(i, &svg, &set);
             }
         }
     }
 }
 
 #[test]
-fn every_text_input_is_built() {
-    on_small_stack(|| every_input_is_built_or_refused(Size::Small));
+fn every_text_input_is_drawn() {
+    on_small_stack(|| every_input_is_drawn_or_refused(Size::Small));
 }
 
 /// 大きい版は、見込みが「描くか断る」のものだけが、見積もりの段で断られてよい（ほかは、断れば落ちる）。
 #[test]
 #[ignore = "大きい版（release でも数分）"]
-fn large_text_inputs_are_built_or_refused_by_the_estimate() {
-    on_small_stack(|| every_input_is_built_or_refused(Size::Full));
+fn large_text_inputs_are_drawn_or_refused_by_the_estimate() {
+    on_small_stack(|| every_input_is_drawn_or_refused(Size::Full));
 }
 
 /// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は、名前に `-missing-` のあるものだけ。
