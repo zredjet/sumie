@@ -31,7 +31,7 @@ use crate::geom::hairline::{
 };
 use crate::geom::measure::scale_ratio;
 use crate::geom::stroke::{
-    Cap, Dashes, Join, LoopSink, PHASE_SNAP, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext,
+    Cap, Dashes, Join, LoopSink, PHASE_SNAP, Pen, Poly, PolyBuf, Skip, dash_polyline, dash_seg_len, hair_cap_ext,
     hair_polyline, stroke_polyline,
 };
 use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
@@ -353,6 +353,8 @@ struct Counts {
     segs: u64,
     subpaths: u64,
     max_sub: u64,
+    /// 1 つの部分パスの、落としても破線の長さに数える短い線分の数の最大（[`Spots::skips`]）
+    max_skips: u64,
     /// 描く座標系の制御多角形の長さ（線分・閉じ・曲線の制御多角形・弧は |Δθ| × 最大の半径）
     len_dev: f64,
     /// 要素の座標系（ユーザー単位）の制御多角形の長さ（pathLength の倍）
@@ -713,7 +715,7 @@ fn count(
         c.ext_y1 = math::max(c.ext_y1, d.y1 + my);
     };
     // 短い線分を落とす歩き（計画と同じ）と、部分パスの最後の残した区間・その始めの点（落とすと動く弦を数える）
-    let mut spots = Spots::new(t, stroke_space);
+    let mut spots = Spots::new(t, stroke_space, hair);
     let mut tail: Option<(PathSeg, Point)> = None;
     // 落とした線分の分だけ動いた弦（平坦化の点の座標系）を数える
     let moved_chord = |c: &mut Counts, a: Point, b: Point| -> Result<(), Error> {
@@ -777,6 +779,9 @@ fn count(
                 // 計画（[`subpaths`]）が短い線分を落とすと、終わりの弦は始めの点へ、閉じの弦は残した点からに動く（見る箱の
                 // 外から中へ・水平から斜めへ変わりうる）ので、動いた弦も数える（残した点が始めの点とまったく同じなら動かない）
                 if stroke {
+                    if spots.closes(b) && spots.walks(a, b) {
+                        c.max_skips = c.max_skips.max(spots.skips);
+                    }
                     let moved = match tail {
                         Some((e, start)) if spots.kept != b && spots.closes(b) => {
                             Some(chord_ends(&e, start, t, flat, reach, budget)?.last_start)
@@ -818,7 +823,8 @@ fn count(
         if stroke && crate::geom::seg_tangents(&seg).is_some() {
             let (a, from) = (crate::geom::flatten::start_point(&seg), spots.kept);
             let (step, kept) = spots.step(seg);
-            if step != Spot::Drop {
+            c.max_skips = c.max_skips.max(spots.skips);
+            if !matches!(step, Spot::Drop { .. }) {
                 tail = Some((kept, from));
                 // 前の短い線分を落とすと、この区間の始めの弦が動く
                 if spots.wide && from != a {
@@ -1193,6 +1199,8 @@ struct Bounds {
     edges: u64,
     items: u64,
     scratch_points: u64,
+    /// 破線の線の、落とした短い線分の置き場（[`crate::geom::stroke::Skip`]）の数の最大
+    max_skips: u64,
     /// 描く手間（全体を 1 度）
     render_work: u64,
     /// 項目ごとの辺の数の最大
@@ -1806,6 +1814,7 @@ fn bound_node(
         }
         if n.dashes[1] > 0 {
             out.buffers |= BUF_DASH;
+            out.max_skips = c.max_skips;
         }
     }
     if has_fill {
@@ -2187,6 +2196,8 @@ pub(crate) struct Totals {
     edges: u64,
     items: u64,
     scratch_points: u64,
+    /// 破線の線の、落とした短い線分の置き場（[`crate::geom::stroke::Skip`]）の数の最大
+    max_skips: u64,
     render_work: u64,
     max_item_edges: u64,
     /// 節の破線の並びの数の最大
@@ -2461,6 +2472,7 @@ fn merge_tile(tot: &mut Totals, tt: &Totals) -> TileEst {
     tot.mark_rstack = tot.mark_rstack.max(tt.mark_rstack);
     tot.mark_steps = tot.mark_steps.max(tt.mark_steps);
     tot.scratch_points = tot.scratch_points.max(tt.scratch_points);
+    tot.max_skips = tot.max_skips.max(tt.max_skips);
     tot.max_item_edges = tot.max_item_edges.max(tt.max_item_edges);
     tot.max_dashes = tot.max_dashes.max(tt.max_dashes);
     tot.buffers |= tt.buffers;
@@ -2859,6 +2871,7 @@ impl Tree {
             .scratch_points
             .saturating_mul((size_of::<Point>() as u64).saturating_add(1))
             .saturating_mul(buffer_count(tot.buffers))
+            .saturating_add(tot.max_skips.saturating_mul(size_of::<Skip>() as u64))
             .saturating_add(tot.max_dashes.saturating_mul(8));
         let sort = cost::stable_sort_bytes(tot.max_item_edges, size_of::<Edge>() as u64);
         let mask_bytes =
@@ -3226,6 +3239,7 @@ impl Tree {
         tot.edges = tot.edges.saturating_add(b.edges);
         tot.items = tot.items.saturating_add(b.items);
         tot.scratch_points = tot.scratch_points.max(b.scratch_points);
+        tot.max_skips = tot.max_skips.max(b.max_skips);
         tot.render_work = tot.render_work.saturating_add(b.render_work);
         tot.region_self = tot.region_self.saturating_add(b.region_self);
         tot.max_item_edges = tot.max_item_edges.max(b.max_item_edges);
@@ -3496,6 +3510,7 @@ impl Tree {
         let need = |bit: u8| tot.buffers & bit != 0;
         let buf = |on: bool| if on { PolyBuf::with_capacity(b, sp) } else { Ok(PolyBuf::new(b)) };
         let mut poly = PolyBuf::with_capacity(b, sp)?;
+        poly.skips = MVec::with_capacity(b, cap(tot.max_skips)?)?;
         let mut scratch = buf(need(BUF_STROKE))?;
         let mut dashbuf = buf(need(BUF_DASH))?;
         let mut devbuf = buf(need(BUF_DEVICE))?;
@@ -4351,8 +4366,10 @@ enum Spot {
     Keep,
     /// 残す。部分パスの始めの点から見分けられるほど離れた最初の区間なので、前の短い線分は落とす
     First,
-    /// 見分けられないほど短い線分なので落とす
-    Drop,
+    /// 見分けられないほど短い線分なので落とす（破線の長さに数えるか）
+    Drop { walks: bool },
+    /// 見分けられないほど短い線分だが、まだ離れた区間がないので、いまは残す（あとで [`Spot::First`] が来れば落とす）
+    Near { walks: bool },
 }
 
 /// 線の部分パスの、見分けられないほど短い線分（[`Spots::same`]）を落とす歩き。計画（[`subpaths`]）と見積もり（[`count`]）が
@@ -4365,28 +4382,48 @@ struct Spots<'t> {
     kept: Point,
     /// 始めの点から見分けられるほど離れた区間か、曲線があったか
     wide: bool,
+    /// 細い線か（f32 の座標で同じ点になる線分だけを落とす）
+    hair: bool,
+    /// 部分パスの中で、短いが破線の長さには数える線分（[`Spots::walks`]）の数
+    skips: u64,
 }
+
+/// 見分けられないほど短い線分の、x と y の差の上限（描く画素）。
+const NEAR: f64 = 1.0 / 16384.0;
 
 impl<'t> Spots<'t> {
     /// `t` は描く座標系への変形。描く倍率は変形の列の長さの大きい方（線を描く座標系で作るなら 1）。
-    fn new(t: &Transform, js: &'t Transform) -> Spots<'t> {
+    fn new(t: &Transform, js: &'t Transform, hair: bool) -> Spots<'t> {
         let scale = if *js == Transform::IDENTITY { t.column_scale() } else { 1.0 };
-        Spots { js, scale, kept: Point::new(0.0, 0.0), wide: false }
+        Spots { js, scale, kept: Point::new(0.0, 0.0), wide: false, hair, skips: 0 }
     }
 
     /// 残した点と `p` を同じ点とみなすか：線を作る座標系で x と y の差が、どちらも 1/16384 ÷ 描く倍率 以下か、f32 の座標で
     /// 同じとき（f64 では違う点でも、Chrome は点を f32 で持つので同じ点になる。値が変わるのを承知で比べる）。相対の命令で
     /// 始めの点に戻る形は、足し算の丸めで 1e-15 ほどの閉じの線分が残り、その向きが始めの角の継ぎ目と端に出ていた（境は
-    /// Chrome 159 の出力から。ADR-262）。
+    /// Chrome 159 の出力から。ADR-262）。細い線は f32 の座標だけで見る（Chrome は細い線の外形を作らない）。
     fn same(&self, p: Point) -> bool {
-        const NEAR: f64 = 1.0 / 16384.0;
         let (a, k) = (self.kept, self.scale);
-        let (d, u, v) = (self.js.apply_vec(Point::new(p.x - a.x, p.y - a.y)), self.js.apply(a), self.js.apply(p));
-        (d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
+        let d = self.js.apply_vec(Point::new(p.x - a.x, p.y - a.y));
+        (!self.hair && d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || self.same32(a, p)
+    }
+
+    /// `a` と `b` が、線を作る座標系の f32 の座標で同じ点か。
+    fn same32(&self, a: Point, b: Point) -> bool {
+        let (u, v) = (self.js.apply(a), self.js.apply(b));
+        u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32
+    }
+
+    /// 落とす線分 `a` → `b` を、破線の長さには数えるか（[`crate::geom::stroke::Skip`]。f32 で同じ点なら Chrome でも長さ 0）。
+    /// 数えるなら数を足す。
+    fn walks(&mut self, a: Point, b: Point) -> bool {
+        let walks = !self.hair && !self.same32(a, b);
+        self.skips = self.skips.saturating_add(u64::from(walks));
+        walks
     }
 
     fn begin(&mut self, p: Point) {
-        (self.kept, self.wide) = (p, false);
+        (self.kept, self.wide, self.skips) = (p, false, 0);
     }
 
     /// 長さのある区間を 1 つ進める。線分は、残した点から引き直した区間を返す。
@@ -4394,7 +4431,8 @@ impl<'t> Spots<'t> {
         let end = crate::geom::flatten::end_point(&seg);
         let line = matches!(seg, PathSeg::Line(..));
         if line && self.same(end) {
-            return (if self.wide { Spot::Drop } else { Spot::Keep }, seg);
+            let walks = self.walks(crate::geom::flatten::start_point(&seg), end);
+            return (if self.wide { Spot::Drop { walks } } else { Spot::Near { walks } }, seg);
         }
         let step = if self.wide { Spot::Keep } else { Spot::First };
         let seg = if line { PathSeg::Line(self.kept, end) } else { seg };
@@ -4466,25 +4504,30 @@ pub(crate) fn subpaths(
     let (mut head, mut tail): (Option<PathSeg>, Option<PathSeg>) = (None, None);
     // 描く区間があったか（長さ 0 の区間だけの部分パスは、点を重ねて長さ 0 の線として渡す）
     let mut drew = false;
-    let mut spots = Spots::new(t, &js);
+    let mut spots = Spots::new(t, &js, flat == Flat::Hair);
     // 部分パスを渡す（線のときは、長さ 0 の区間だけの部分パスを長さ 0 の線にする）
-    let emit = |poly: &mut PolyBuf<'_>, closed: bool, drew: bool, f: &mut SubpathFn<'_>| -> Result<(), Error> {
-        if smooth
-            && drew
-            && poly.len() == 1
-            && let Some(&p) = poly.pts.last()
-        {
-            poly.push(p, false)?;
-        }
-        f(poly.view(), closed)
-    };
+    // 離れた区間がなければ短い線分は残してあるので、落とした線分はない
+    let emit =
+        |poly: &mut PolyBuf<'_>, closed: bool, drew: bool, wide: bool, f: &mut SubpathFn<'_>| -> Result<(), Error> {
+            if !wide {
+                poly.skips.clear();
+            }
+            if smooth
+                && drew
+                && poly.len() == 1
+                && let Some(&p) = poly.pts.last()
+            {
+                poly.push(p, false)?;
+            }
+            f(poly.view(), closed)
+        };
     for seg in path.segments() {
         // 区間ごとに払う（続く閉じ（`ZZZ…`）も。単位 2 の 3 回目のレビュー）
         budget.spend(cost::OP_STEP)?;
         match seg {
             PathSeg::Move(p) => {
                 if open {
-                    emit(poly, false, drew, f)?;
+                    emit(poly, false, drew, spots.wide, f)?;
                 }
                 poly.clear();
                 // 細い線の点は描く座標系（[`flatten_seg_with`] と同じ）
@@ -4500,8 +4543,11 @@ pub(crate) fn subpaths(
                 if open && smooth {
                     // 閉じの線分（長さがあれば）と、始めの点のつなぎ目（区間ごとにつなぎ目の向きを求める手間を払う）
                     budget.spend(cost::JOIN_TANGENT)?;
-                    let a = spots.from(a);
                     let near = spots.closes(b);
+                    if near && spots.walks(a, b) {
+                        poly.push_skip(js.apply(a), js.apply(b), poly.len().saturating_sub(1))?;
+                    }
+                    let a = spots.from(a);
                     let closing = if near { None } else { crate::geom::seg_tangents(&PathSeg::Close(a, b)) }
                         .map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)));
                     let start_from = match closing {
@@ -4538,7 +4584,7 @@ pub(crate) fn subpaths(
                     }
                 }
                 if open {
-                    emit(poly, true, drew, f)?;
+                    emit(poly, true, drew, spots.wide, f)?;
                 }
                 poly.clear();
                 open = false;
@@ -4555,8 +4601,20 @@ pub(crate) fn subpaths(
                     continue;
                 }
                 let (step, seg) = spots.step(seg);
+                // 落とす短い線分は、破線の長さのために残した点（離れた区間がまだなければ始めの点）に添える
+                let last_kept = poly.len().saturating_sub(1);
+                let at = match step {
+                    Spot::Drop { walks: true } => Some(last_kept),
+                    Spot::Near { walks: true } => Some(0),
+                    _ => None,
+                };
+                if let Some(at) = at {
+                    let (a, b) = (crate::geom::flatten::start_point(&seg), crate::geom::flatten::end_point(&seg));
+                    poly.push_skip(js.apply(a), js.apply(b), at)?;
+                }
                 match step {
-                    Spot::Drop => continue,
+                    Spot::Drop { .. } => continue,
+                    Spot::Near { .. } => {}
                     Spot::First => {
                         // 前の、見分けられないほど短い線分は落とす
                         poly.truncate(1);
@@ -4586,7 +4644,7 @@ pub(crate) fn subpaths(
         }
     }
     if open {
-        emit(poly, false, drew, f)?;
+        emit(poly, false, drew, spots.wide, f)?;
     }
     Ok(())
 }
@@ -4789,6 +4847,8 @@ fn stroke_edges(
     }
     let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
     // 閉じた部分パスの全体が 1 本の破線に入るときの始めの角（[`joins_whole_dash`]）
+    poly.keep_skips = dashes.is_some();
+    let dashes = dashes.map(|d| d.with_near(NEAR / Spots::new(t, &mode.space, false).scale));
     let whole_open = dashes.is_some() && !joins_whole_dash(path, &mode.space, &pen, budget)?;
     // round の継ぎ目の点の残り：制御多角形の曲がる角の和から、見積もりと同じ式で（区間ごとに払う）
     // （滑らかな点の外側は継ぎ目の形に依らず円弧なので、どの継ぎ目でも求める。ADR-101）
@@ -4810,7 +4870,7 @@ fn stroke_edges(
             // 端の向きは、線を作る座標系で求めてある
             (devbuf.start_dir, devbuf.end_dir) = (line.start_dir, line.end_dir);
             stroke_one(
-                devbuf.view(),
+                Poly { skips: line.skips, ..devbuf.view() },
                 closed,
                 whole_open,
                 &pen,

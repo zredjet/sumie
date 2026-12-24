@@ -1248,7 +1248,9 @@ pub fn stroke_ops(data: &[u8]) -> Check {
         // 計画と同じ許し（ADR-97 (1)）と、計画と同じ部分パスの集め方（滑らかな点の印とつなぎ目の判定を含む）
         let pen = Pen { half, cap, join, miter_limit: limit, scale: 1.0, tol: 0.1, major: false };
         let dashes = Dashes::new(dash, offset, crate::geom::stroke::PHASE_SNAP, &b)?;
+        let dashes = dashes.map(|d| d.with_near(1.0 / 16384.0));
         let mut poly = PolyBuf::new(&b);
+        poly.keep_skips = dashes.is_some();
         let mut scratch = PolyBuf::new(&b);
         let mut buf = PolyBuf::new(&b);
         let mut hd = PolyBuf::new(&b);

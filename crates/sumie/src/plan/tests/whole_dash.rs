@@ -44,7 +44,7 @@ fn path(d: &str, at: &str, wrap: &str) -> String {
 fn joined(d: &str, closed: &str, open: &str, at: &str, wrap: &str) -> bool {
     let [a, c, o] = [(d, " stroke-dasharray=\"1000\""), (closed, ""), (open, "")]
         .map(|(d, x)| draw(&path(d, &format!("{at}{x}"), wrap)));
-    assert_ne!(c, o, "{d} {at}");
+    assert!(c != o, "{d} {at}");
     assert!(a == c || a == o, "どちらとも違う：{d} {at} {wrap}");
     a == c
 }
@@ -109,6 +109,9 @@ fn only_a_lone_axis_aligned_rectangle_joins_its_first_corner() {
         let first = p.split_at(1).1.split(['H', 'L']).next().unwrap();
         assert!(!joined(&format!("{p}z"), &format!("{p}z"), &format!("{p}L{first}"), "", ""), "{p}");
     }
+    // 逆に曲がって、始めの辺に重なって閉じる（butt ではどちらも同じ絵なので、四角い端で）
+    let p = "M30 20H90V75H70V20";
+    assert!(!joined(&format!("{p}z"), &format!("{p}z"), &format!("{p}L30 20"), "stroke-linecap=\"square\"", ""));
 }
 
 /// f32 で 1 点につぶれる閉じた線は、端の点を描かない。f32 で違う点なら、開いた線の端を描く。
@@ -304,6 +307,9 @@ fn the_closing_line_is_measured_before_turning() {
         ("translate(60 50) rotate(45) scale(.8)", nss, 7.5e-5, true),
         ("translate(60 50) rotate(45) scale(.8)", nss, 1e-4, true),
         ("translate(60 50) scale(.8)", nss, 1e-4, false),
+        // 描く画素の長さでは 4e-5 と 1.2e-4（倍率を 2 度掛けると逆になる）
+        ("translate(60 50) scale(4)", nss, 1e-5, true),
+        ("translate(60 50) scale(.25)", nss, 4.8e-4, false),
         ("translate(60 50) scale(.8 .1)", "", 1e-4, false),
         ("translate(60 50) scale(.5 .1)", "", 1e-4, true),
         // 列の長さは .721 と 1.556（いちばん伸びる向きの倍率は 1 と 1.76）
@@ -313,8 +319,10 @@ fn the_closing_line_is_measured_before_turning() {
         ("translate(60 50) skewX(50)", "", 4e-5, false),
     ] {
         let wrap = format!("transform=\"{wrap}\"");
-        let [a, b] =
-            [format!("M0 -20l17 34h-34L0 {}z", y - 20.0), "M0 -20l17 34h-34z".into()].map(|d| path(&d, at, &wrap));
+        let k = if wrap.contains("scale(4)") { 0.25 } else { 1.0 };
+        let [w, h, top] = [17.0, 34.0, -20.0].map(|v| v * k);
+        let [a, b] = [format!("M0 {top}l{w} {h}h-{h}L0 {}z", y + top), format!("M0 {top}l{w} {h}h-{h}z")]
+            .map(|d| path(&d, at, &wrap));
         assert_eq!(furthest(&a, &b) <= 1, dropped, "{wrap} {at} {y}");
     }
     let wrap = "transform=\"scale(1000) translate(-12.04 -4.28)\"";
@@ -350,6 +358,7 @@ fn a_short_line_is_dropped_anywhere() {
         ("曲線の前", "M30 20{}C40 10 80 10 90 30L50 80z"),
         ("曲線のあと", "M30 20C40 10 80 10 90 30{}L50 80z"),
     ] {
+        // どれも、境が角や終わりの点に当たらない並び（当たる並びは次の試験）
         for dash in ["", "1000", "0 5 1000 7", "60 7", "12 9"] {
             for cap in ["butt", "round", "square"] {
                 let at_ = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"{dash}\"");
@@ -363,6 +372,81 @@ fn a_short_line_is_dropped_anywhere() {
         let at_ = "stroke-width=\"10\" stroke-linecap=\"square\"";
         let [two, one, none] = ["v.00005v.00005", "v.0001", ""].map(|s| path(&d.replace("{}", s), at_, ""));
         assert!(furthest(&two, &one) <= 4 && furthest(&one, &none) > 100, "{at}");
+    }
+}
+
+/// 落とした短い線分も、破線の長さには数える：周期の境のすぐ先に残る長さで、次の破線の点が出る。落とした線分だけの破線は、その
+/// 線分の向きの点（どれも Chrome 159 の出力と同じ）。
+#[test]
+fn a_dropped_line_still_counts_in_the_dashes() {
+    let caps = |c: &str, dash: &str| format!("stroke-width=\"6\" stroke-linecap=\"{c}\" stroke-dasharray=\"{dash}\"");
+    let wiggle = "v.00005v-.00005".repeat(40);
+    for (d, plain) in [
+        // 全長が周期（10）の 3 倍
+        ("M10 20H40{}", "M10 20H40"),
+        ("M10 20{}H40", "M10 20H40"),
+        ("M10 20H25{}H40", "M10 20H40"),
+    ] {
+        for (at, whole) in [(caps("square", "7 3"), "M10 20H40.00005"), (caps("round", "0 10"), "M10 20H40.00005")] {
+            let [want, none] = [whole, plain].map(|d| path(d, &at, ""));
+            assert!(furthest(&want, &none) > 200, "{at}");
+            for s in ["v.000002", "v.00005", "v-.00003", wiggle.as_str()] {
+                assert!(furthest(&path(&d.replace("{}", s), &at, ""), &want) <= 4, "{d} {s} {at}");
+            }
+            // f32 で同じ点になる線分は、長さも 0
+            assert!(furthest(&path(&d.replace("{}", "v.0000001"), &at, ""), &none) <= 4, "{d} {at}");
+        }
+    }
+    // 角の手前の境：butt の線が角の向こうへ動かない
+    let at = caps("butt", "7 3");
+    for (d, want) in [
+        ("M10 15H36.99997v.00005V45", "M10 15H36.99997M37 18V25M37 28V35M37 38V45"),
+        ("M10 15H37v.00005V45", "M10 15H37M37 18V25M37 28V35M37 38V45"),
+        // 短い線分がなくても、境が角のすぐ手前か先なら同じ（曲線の前の角も）
+        ("M10 15H36.99997V45", "M10 15H37M37 18V25M37 28V35M37 38V45"),
+        ("M10 15H40.00003V45", "M10 15H40M40 15V45"),
+        ("M10 15H40.00003C40 25 45 35 50 45", "M10 15H40M40 15C40 25 45 35 50 45"),
+    ] {
+        assert!(furthest(&path(d, &at, ""), &path(want, &at, "")) <= 4, "{d}");
+    }
+    // 落とした線分だけの破線は、その線分の向き（始め・途中・終わり）
+    for (s, dot) in [("l.00003 .00004", "l.0003 .0004"), ("l.00005 0", "h.0005"), ("l0 -.00005", "v-.0005")] {
+        let at = caps("square", "5 15");
+        let lone = "stroke-width=\"6\" stroke-linecap=\"square\"";
+        let a = path(&format!("M10 10l24 32{s}"), &at, "");
+        let b = format!("{}{}", path("M10 10l24 32", &at, ""), path(&format!("M34 42{dot}"), lone, ""));
+        assert!(furthest(&a, &b) <= 4, "{s}");
+    }
+    // 閉じの線分の中の境：位相を短い線分の長さだけ進めた、短い線分のない形と同じで、始めの角をつながない
+    let of = |d: &str, off: &str| path(d, &format!("{} stroke-dashoffset=\"{off}\"", caps("butt", "7 3")), "");
+    let (d, plain) = ("M14 14h24v32l-24 0l.00004 -32z", "M14 14h24v32h-24z");
+    assert!(furthest(&of(d, "5"), &of(plain, "5.00004")) <= 4);
+    assert!(furthest(&of(d, "5"), &of(plain, "5")) > 200);
+    // 落とした閉じの線分の手前で終わる破線でも、始めと終わりの端は 1 本の破線に入る形と同じ
+    let ring = "M60 30a.05 .05 0 0 1 .05 .05V70H30L59.99996 30z";
+    let long = |dash: &str| path(ring, &format!("stroke-width=\"20\" stroke-dasharray=\"{dash}\""), "");
+    let total = 0.05 * core::f64::consts::FRAC_PI_2 + 39.95 + 30.05 + (29.99996f64 * 29.99996 + 1600.0).sqrt();
+    assert!(furthest(&long(&format!("{} 500", total + 0.00002)), &long("1000")) <= 1);
+    // 短い線分の多い道でも、見積もりと範囲の約束を守る（境が短い線分の中に多くある並びも）
+    let many: String =
+        (0..150).map(|i| format!("M{} {}{wiggle}h9{wiggle}v5{wiggle}z", i % 11 * 10, i / 11 * 7)).collect();
+    for dash in ["7 3", ".00002 .00003", "0 .00001 5 0"] {
+        for at in [caps("square", dash), format!("{} vector-effect=\"non-scaling-stroke\"", caps("round", dash))] {
+            holds(&doc(&path(&many, &at, "")), &at);
+        }
+    }
+}
+
+/// 細い線では、f32 で同じ点になる線分だけを落とす（Chrome は細い線の外形を作らない）：短い線分の向きで端が延びる。
+#[test]
+fn a_thin_line_keeps_its_short_lines() {
+    let at = |w: &str| format!("stroke-width=\"{w}\" stroke-linecap=\"square\" stroke-dasharray=\"7 3\"");
+    for (w, wrap) in [("1", ""), (".1", "transform=\"scale(10)\"")] {
+        let k = if wrap.is_empty() { 1.0 } else { 0.1 };
+        let d = |tail: f64| format!("M{} {}H{}v{tail}", 10.0 * k, 20.5 * k, 35.0 * k);
+        let [short, long, none] = [5e-5 * k, 7e-5 * k, 0.0].map(|t| path(&d(t), &at(w), wrap));
+        assert!(furthest(&short, &long) <= 1 && furthest(&short, &none) > 30, "{w}");
+        assert!(furthest(&path(&d(1e-8), &at(w), wrap), &none) <= 1, "{w}");
     }
 }
 
@@ -589,6 +673,23 @@ fn a_whole_dash_on_tiny_corners_starts_along_the_edge() {
         let (x, y) = ((n % 120) as f64 + 0.5 - 45.0, (n / 120) as f64 + 0.5 - 40.0);
         if x < 0.0 && y < 0.0 && x.hypot(y) < 18.8 {
             assert_eq!(p[3], 255, "{x} {y}");
+        }
+    }
+    // 左右を反転した道の絵は、絵を反転したもの（始めの曲線がどちらに回っても、外側を円弧で回る）
+    for join in ["miter", "bevel"] {
+        let at = format!("stroke-width=\"20\" stroke-linejoin=\"{join}\" stroke-dasharray=\"1000\"");
+        let [a, b] = ["M60 30a.05 .05 0 0 0 -.05 .05V70H30z", "M60 30a.05 .05 0 0 1 .05 .05V70H90z"]
+            .map(|d| draw(&path(d, &at, "")));
+        for (n, p) in a.chunks(4).enumerate() {
+            let (x, y) = (n % 120, n / 120);
+            assert!(p[3].abs_diff(b[(y * 120 + 119 - x) * 4 + 3]) <= 1, "{join} {x} {y}");
+        }
+        // 始めの点のまわりの、太さの半分の円弧（線の始めは左向き、続く辺は下向きなので、外側は左上）
+        for (n, p) in a.chunks(4).enumerate() {
+            let (x, y) = ((n % 120) as f64 + 0.5 - 60.0, (n / 120) as f64 + 0.5 - 30.0);
+            if x < 0.0 && y < 0.0 && x.hypot(y) < 9.0 {
+                assert_eq!(p[3], 255, "{join} {x} {y}");
+            }
         }
     }
     // 終わりの小さな曲線も、弦でなく接線の向きで終わる（始めの点の左下が、終わりの線の角の外側）。線を描く座標系で作る
