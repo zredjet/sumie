@@ -1647,7 +1647,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     記号は、基の字形の原点に置く
   - 頭打ちに当たった区切りは、そこまでの字形で `marks::CAPPED` を付ける。ほかの区切りには効かない
 
-- L（位置・合成）：前半（L1）は `text::layout`・`text::synth`。本物の組み結果と右から左の文での照らしは後半（L2）と M6
+- L（位置・合成）：`text::layout`・`text::synth`。右から左の文での照らしは M6
   - 段は 2 つ。組む前の割り当て（`assign_places`。要素ごとの並びを字ごとの値にし、`x`・`y` を書いた字に `TextChar::placed`、倍率が 1 でないとき、
     直の親が替わる節の頭に `TextChar::apart` を立てる）と、組んだあとの並べ方（`arrange_text`）。入力（`PlaceInput`）は解いた数だけで、木も
     計算した値も知らない。書体のバイト列も読まない。`a` と `display: contents` の要素に書いた位置の属性と `textLength` は、Chrome が読まない
