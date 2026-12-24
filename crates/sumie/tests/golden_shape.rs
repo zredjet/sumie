@@ -319,6 +319,17 @@ fn lost_cases(versions: &[String]) -> Vec<String> {
     pairs.flat_map(|(a, b)| rows(a).difference(&rows(b)).map(|r| r[0].clone()).collect::<Vec<_>>()).collect()
 }
 
+/// ゴールデンの見張り（`scripts/check-goldens-append-only.sh`）が `src/lib.rs` の文面から読む版が、本当の版と同じ：`RENDERER` の出る行は、行の注釈の
+/// ほかには 1 つだけで、決めた形。
+#[test]
+fn the_guard_reads_the_real_version() {
+    let lib = std::fs::read_to_string(path("src/lib.rs")).unwrap();
+    let rows: Vec<&str> = lib.lines().filter(|l| l.contains("RENDERER") && !l.trim_start().starts_with("//")).collect();
+    assert_eq!(rows, [format!("pub const RENDERER: &str = \"{}\";", sumie::RENDERER)]);
+    let number = sumie::RENDERER.strip_prefix("sumie-render/").unwrap();
+    assert_eq!(number.parse::<u32>().unwrap().to_string(), number);
+}
+
 /// 版は 0 から切れ目なくあり、古い版の例は、次の版にも同じ入力である（ADR-41 (7)）。
 #[test]
 fn old_cases_stay_in_later_versions() {
@@ -474,6 +485,13 @@ fn cases() -> Vec<Case> {
             let v = format!("font={family};{v}");
             add(&format!("{short}/{name}"), &[file], "", &[(&v, "AVA office fi\u{301} e\u{301}x To 1\u{2044}2")]);
         }
+    }
+    // `morx` の並べ替え（`ki`）と挿入（`=`）
+    for (name, v) in [("moves", ""), ("moves-spaced", ";letter-spacing=2"), ("moves-synthetic", ";weight=700;italic=1")]
+    {
+        let v = format!("font=Sumie Test AAT Later{v}");
+        let t = "kiki=k=i ki\u{301}\u{323} =\u{301} a=\u{2003}=b";
+        add(&format!("aat-later/{name}"), &["aat/SumieTestAATLater-Regular.ttf"], "", &[(&v, t)]);
     }
     // `font-variant-*`（ビット 1 つずつ。この書体で字形の替わるもの）
     for bit in [1, 9, 10, 12, 14, 15, 25, 26] {
