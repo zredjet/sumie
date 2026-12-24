@@ -699,6 +699,12 @@ pub(crate) const TEXT_PART: u64 = 256;
 pub(crate) const GLYPH_AREA: u64 = 32;
 /// 合成の太字の、曲線の 1 部分を広げる手間（分けた部分の制御点・向き・広げた制御点）。
 pub(crate) const GLYPH_WIDEN: u64 = 128;
+/// 木の字形の項目 1 つを見て、型を引き、置く所を決める手間（見積もりと計画。型を作る・置いた字を積む手間は別）。
+pub(crate) const GLYPH_MAKE: u64 = 24 * OP_STEP;
+/// 置いた字 1 つの、描く箱を求める手間（描く段と範囲の見積もり）。
+pub(crate) const GLYPH_DRAW: u64 = 8 * OP_STEP;
+/// 型の辺 1 本をずらして写す手間。
+pub(crate) const GLYPH_EDGE: u64 = 4;
 
 // M6 の単位ごとの式と係数（使う単位が、自分の見出しの下に足す）
 

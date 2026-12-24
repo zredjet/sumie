@@ -1021,19 +1021,6 @@ fn synthetic_capitals_have_their_own_scale() {
     assert_eq!(glyphs(&t, &n[0]).iter().map(scale).collect::<Vec<_>>(), [10.0, 7.0]);
 }
 
-/// 描く段は、まだ字形の並びを描かない（単位 P まで）：木は作れて、描く段の見積もりが断る。組んだ字形が 1 つもない木は
-/// 断らない（隠れた字だけの木は、字形を持つので断る）。
-#[test]
-fn drawing_waits_for_the_next_stage() {
-    let estimate = |body: &str| tree(body).estimate(&crate::RenderOptions::DEFAULT, &Never);
-    match estimate("<text y='9'>a</text>") {
-        Err(Error::Unsupported(u)) => assert_eq!(u.feature, Feature::NotYet(Later::Text)),
-        r => panic!("{r:?}"),
-    }
-    assert!(estimate("<text y='9'> </text><rect width='9' height='9'/>").is_ok());
-    assert!(estimate("<text y='9' visibility='hidden'>a</text><rect width='9' height='9'/>").is_err());
-}
-
 /// 報告：使った書体（登録した順）・見つからなかった字（符号位置の順。use の写しの数だけ数える）。
 #[test]
 fn report_lists_fonts_and_missing_letters() {

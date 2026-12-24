@@ -127,7 +127,6 @@ impl TextParts {
 
 /// 「字形の並び」の節 1 つの中身（[`Tree::glyph_run`]）。
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code, reason = "P が読む")]
 pub(crate) struct GlyphRun<'t> {
     parts: &'t TextParts,
     /// 字形の項目の全部（描く順。輪郭の型を集める・数えるときに使う）
@@ -136,7 +135,6 @@ pub(crate) struct GlyphRun<'t> {
     pub(crate) pieces: &'t [GlyphPiece],
 }
 
-#[allow(dead_code, reason = "P が読む")]
 impl<'t> GlyphRun<'t> {
     /// 線の項目の数（かけらの線の範囲は続いている）。
     pub(crate) fn line_count(&self) -> u64 {
@@ -156,7 +154,6 @@ impl<'t> GlyphRun<'t> {
 
 /// かけらの中の、描くもの 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code, reason = "P が読む")]
 pub(crate) enum PieceItem<'t> {
     /// 続きの字形（空にはならない）：塗りの全部 → 線の全部の順に描く（`paint-order` で逆にもなる）
     Glyphs(&'t [GlyphItem]),
@@ -166,7 +163,6 @@ pub(crate) enum PieceItem<'t> {
 
 /// [`GlyphRun::piece_items`] の歩き。
 #[derive(Debug)]
-#[allow(dead_code, reason = "P が読む")]
 pub(crate) struct PieceItems<'t> {
     /// まだ返していない字形と、その頭の番号
     glyphs: &'t [GlyphItem],
@@ -202,7 +198,6 @@ fn part<T>(all: &[T], r: [u32; 2]) -> &[T] {
     all.get(start..start.saturating_add(r[1] as usize)).unwrap_or(&[])
 }
 
-#[allow(dead_code, reason = "P が読む")]
 impl Tree {
     /// 節が「字形の並び」なら、その中身（図形の節は None）。
     pub(crate) fn glyph_run(&self, n: &PathNode) -> Option<GlyphRun<'_>> {
@@ -231,6 +226,7 @@ impl Tree {
     }
 
     /// 飾りの線の形。
+    #[allow(dead_code, reason = "飾りの線を描く段（M6 の D の後半）が読む")]
     pub(crate) fn line_path(&self, l: &TextLine) -> PathRef<'_> {
         self.text.path(l.verbs, l.coords)
     }
