@@ -9,8 +9,7 @@
 //! システムの書体を並べる（どちらの書体の集まりでも測れる）。
 //!
 //! **爆弾が「通った」ことを、まだ安全の根拠にしない。** 文字を描くコードがない所で作ったので、狙いの所を本当に突くかは確かめきれて
-//! いない。文字を描けるようになったら、爆弾ごとに、狙いの上限か払いを 1 つだけ壊した写しで試験が落ちることを見る（M5 の単位 R の
-//! 後半の条件）。
+//! いない。爆弾ごとに、狙いの上限か払いを 1 つだけ壊した写しで試験が落ちることを見る（M5 の単位 R の後半の条件）。
 
 use std::fmt::Write as _;
 
@@ -276,6 +275,26 @@ fn texts(size: Size) -> Vec<Input> {
             1200,
             900,
             LATIN,
+            "font-size=\"11\" stroke=\"#fff\" stroke-width=\"2.5\" paint-order=\"stroke\"",
+            &body,
+        ),
+    );
+    let mut r = ChaCha::from_u64(19);
+    let body = each(size.of(8000, 20), |i| {
+        let (x, y) = (i * 37 % 1100, i * 53 % 850 + 20);
+        let turn = f64::from(u32::try_from(i).unwrap_or(0)) * 0.043;
+        let name = prose::japanese(&mut r, 5);
+        format!("<text transform=\"translate({x} {y}) rotate({turn:.3})\">{name}</text>\n")
+    });
+    put(
+        "text-usual-map-japanese",
+        "1200×900・1 つずつ違う角度に回した、縁取りつきの和文 5 字の札 × 8,000（地図の地名の形）・種 19",
+        Must,
+        "同じ形の、輪郭の点の多い字。見積もりの段の上限で払うと、約 1,000 枚から断る",
+        document(
+            1200,
+            900,
+            JAPANESE,
             "font-size=\"11\" stroke=\"#fff\" stroke-width=\"2.5\" paint-order=\"stroke\"",
             &body,
         ),

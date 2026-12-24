@@ -632,6 +632,7 @@ const DIGESTS: &[(&str, &str)] = &[
     ("text-usual-japanese", "ccf496011e6e47decc64a6238c7fcbd6b8c95be42ce8119d47599537befa9c77"),
     ("text-usual-looks", "72333aff8c7edbd876e5c4506553507999e02d3e877877e4501229f14c10de82"),
     ("text-usual-map", "86a73051c756bb418f82f76583ad78fb430791627e1b8265ae5f3da0ff2a6ec9"),
+    ("text-usual-map-japanese", "4ab8e41e81cd8f4391fd052d13fbdafe843186a31edcbb43a1e39ba02aeb2b32"),
     ("text-title-on-a-figure", "067c97c0b75ce7d4d96936b6316f6b33d6829102028fd4628dbc31a571b058e0"),
     ("text-use-doubling-size", "3ca1c5c868a9fb8e3de2a5e195dd196979e5e29e654ae1a08b04f4dcb9e9e23f"),
     ("text-use-doubling-style", "c83d7f0bcf33595bc51efb93c3013dca3de42ecc81ff918b9c516ac392d4502c"),
@@ -798,7 +799,7 @@ mod tests {
     }
 
     /// 小さい版の全部をまとめた BLAKE3（`attacks_text.rs` が公開の口で通すもの。1 件ずつの形は testkit の `shapes.txt`）。
-    const SMALL_DIGEST: &str = "7103151ebb5b72ea1b2b50157a80d4b7cf09cdd13ba07dd6bcbfb60ce871d7f6";
+    const SMALL_DIGEST: &str = "a8fe9f1b32c7c4a0b3d013f4975dfab2adb1738192d613610e6fa385f7bce869";
 
     #[test]
     fn small_versions_are_fixed() {
