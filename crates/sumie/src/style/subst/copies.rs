@@ -7,8 +7,7 @@
 //! - 参照先とその先に展開を待つ値がなければ、写しを作らない。書いてある場所と同じ組（[`Expander::env`]）で、中の `use` の先にも
 //!   展開を待つ値がなければ、書いてある場所の表を使う
 //! - 同じ参照先の直前の写しは、同じ組なら使い回す
-//! - いまの道の上の参照先（輪）は写さない：輪の辺のどれかは参照の段が取り除く。取り除いた辺の `use` を 1 段だけ描く形では、中身の
-//!   `var()` が書いてある場所の値になる（既知の差。写しを 2 段にすると、輪の多い文書の写しが膨れる）
+//! - いまの道の上の参照先（輪。書いてある場所の祖先も）は写さない：そこから先は描かれない
 //! - 写した要素の数は `Limits::instances` で抑える
 
 use super::{
@@ -341,8 +340,7 @@ impl<'b> Expander<'_, 'b> {
     ) -> Result<(u32, bool), Error> {
         let budget = self.budget;
         budget.spend(cost::OP_STEP)?;
-        // 自分を含む参照先（輪。頭の注釈のとおり写さない）
-        if !m.plan.is_hot(l.target) || (l.target <= l.node && l.node < l.end) {
+        if !m.plan.is_hot(l.target) {
             return Ok((base, false));
         }
         if self.busy.get(l.target as usize).is_some_and(|&x| x > 0) {

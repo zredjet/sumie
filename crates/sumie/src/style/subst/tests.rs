@@ -247,9 +247,16 @@ fn values_sumie_does_not_read_fall_back() {
         assert_eq!(fill(&format!("fill:lime;fill:{v}")), "<unset>", "{v}");
     }
     // Chrome も読まない関数と、色の関数の引数でない `from`
-    for v in
-        ["linear-gradient(red,blue)", "foo(1)", "counter(a)", "from", "rgb(from)", "rgb(from )", "foo(oklch(1 1 1))"]
-    {
+    for v in [
+        "linear-gradient(red,blue)",
+        "foo(1)",
+        "counter(a)",
+        "from",
+        "from red",
+        "rgb(from)",
+        "rgb(from )",
+        "foo(oklch(1 1 1))",
+    ] {
         assert_eq!(fill(&format!("fill:lime;fill:var(--n,{v})")), "<unset>", "{v}");
     }
     // 戻った先が待っている宣言なら、それも展開する

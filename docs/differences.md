@@ -403,8 +403,7 @@ sumie は画像のデコーダを持たず、呼び手が渡す。以下は渡�
   確かめない（未決。ADR-139 (4)）、`foreignObject` の中の HTML の `<style>` を読まない（ADR-76 (9)）、SVG でない要素にも class のセレクタを
   当てる（ADR-77 (6)）、縦書きの要素の filter の範囲に書いた `vi`・`vb`（ADR-251 (13)）、珍しい `::-webkit-` のセレクタ
   （未決。ADR-109 (5)・ADR-110 (5)・ADR-112 (2)）
-- **`var()`**：`use` の輪を切って 1 段だけ描く中身の `var()` が、`use` の場所でなく書いた場所の値になる、`all: var(--a)` を読まない、
-  `@container style()` を読まない、縦書きの要素の `inline-size: var(--n, revert-layer)` が下の層へ戻らない、sumie の読まない値
+- **`var()`**：`all: var(--a)` を読まない、`@container style()` を読まない、縦書きの要素の `inline-size: var(--n, revert-layer)` が下の層へ戻らない、sumie の読まない値
   （`10dvw` など）に展開された `inline-size` が、前の宣言へ戻らずに図形を消す、`revert-rule` を読まない
 - **図形**：点 1 つの `polyline`（ADR-127 (4)）、ちょうど 180° の細い弧（最大 16。ADR-185 (6)(b)）、描かれない中身にだけ
   `mix-blend-mode` のある群（多くは 1。ADR-122 (2)・ADR-160 (3)）

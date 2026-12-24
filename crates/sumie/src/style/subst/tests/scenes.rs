@@ -129,6 +129,22 @@ fn rules_that_match_only_in_copies() {
 /// 互いを指す `use` の輪：輪のために中身の欠けた写しを、輪でない道では使わない（絵は、値を分けない形と同じ所に描く）。
 #[test]
 fn copies_cut_by_a_cycle_are_not_reused() {
+    // 自分を含む参照先を指す `use` を、よそから使う：輪を切るまでの 1 段は、使う場所の値になる
+    let loops = |v: &str, c: &dyn Fn(&str) -> String| {
+        let p = format!("<path d='M0 0H18V18H0Z' fill='{v}'/>");
+        format!(
+            "<g id='a'><use id='u' {} href='#a' y='40'/>{p}</g><use href='#u' x='40'/><g {}><use href='#u' x='60'/></g>\
+             <defs><symbol id='s' overflow='visible'>{p}<use id='w' href='#s' x='3' y='20'/></symbol></defs><use {} \
+             href='#w' x='20' y='20'/>",
+            c("blue"),
+            c("lime"),
+            c("red")
+        )
+    };
+    same(
+        &loops("var(--c,black)", &|c| format!("style='--c:{c}'")),
+        &loops("currentColor", &|c| format!("color='{c}'")),
+    );
     let defs = |a: &str| {
         format!(
             "<defs><g id='a'><path d='M0 0H20V20H0Z' {a}/><use href='#b' x='30'/></g><g id='b'><path d='M0 0H20V20H0Z' \
@@ -227,18 +243,17 @@ fn warnings_by_place() {
 #[test]
 fn joints_do_not_count_as_length() {
     let half = "x".repeat(1 << 20);
-    let of = |more: &str, unused: &str| {
+    let of = |more: &str| {
         let src = format!(
             "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' style='--a:{half}'><path d='M0 0H20V20H0Z' \
-             style='--b:var(--a)var(--a){more};{unused}fill:var(--b,lime)'/></svg>"
+             style='--b:var(--a)var(--a){more};--c:var(--b);fill:var(--c,lime)'/></svg>"
         );
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
         super::drawn(&d, &src).get(..4).unwrap().to_vec()
     };
-    // 使えれば「ある、色でない値」なので黒、長すぎれば壊れた値なので代わりの値
-    assert_eq!(of("", ""), [0, 0, 0, 255]);
-    assert_eq!(of("", "--c:var(--b,);"), [0, 0, 0, 255]);
-    assert_eq!(of("y", ""), [0, 255, 0, 255]);
+    // 使えれば「ある、色でない値」なので黒、長すぎれば --c が壊れた値なので代わりの値
+    assert_eq!(of(""), [0, 0, 0, 255]);
+    assert_eq!(of("y"), [0, 255, 0, 255]);
 }
 
 /// `@property` で登録した名前を使ったことは、つないだ値・輪の組・受け継いだ値・根の大きさ・分からない条件の規則を通っても残る。
@@ -247,7 +262,7 @@ fn registered_names_flow_everywhere() {
     let at = |syntax: &str| format!("@property --x{{syntax:\"{syntax}\";inherits:true;initial-value:red}}");
     let refused = |css: &str, rest: &str| with(&format!("<style>{css}</style>{rest}"), |d| d.styles.registered);
     let p = |css: &str| format!("<path style='{css}'/>");
-    assert!(refused(&at("*"), &p("--a:foo(1) var(--x,1);fill:red;fill:var(--a)")));
+    assert!(refused(&at("*"), &p("--a:oklch(1 1 1) var(--x,1);fill:red;fill:var(--a)")));
     assert!(refused(&at("<color>").replace('<', "\\3c "), &p("fill:red")) == refused("", &p("fill:red")));
     assert!(refused(&at("*"), &p("--a:var(--b);--b:var(--a) var(--x);fill:var(--a,lime)")));
     assert!(refused(&at("*"), &format!("<g style='--a:var(--x)'>{}</g>", p("--a:inherit;fill:var(--a)"))));
@@ -281,13 +296,15 @@ fn estimates_follow_the_expanded_values() {
     let fx = |v: &str| {
         format!("<filter id='g' x='{v}'><feOffset x='{v}'/></filter><path d='M0 0H9V9H0Z' filter='url(#g)'/>")
     };
-    for (name, make, reads) in
-        [("line", &line as &dyn Fn(&str) -> String, 3u64), ("gradient", &grad, 1), ("filter", &fx, 2)]
+    // 値の 1 バイトごとに増える手間（属性の行・グラデーション・filter の項の、どれを落としても変わる。手間の定数を変えたら直す）
+    for (name, make, want) in
+        [("line", &line as &dyn Fn(&str) -> String, 432u64), ("gradient", &grad, 160), ("filter", &fx, 498)]
     {
         let more = est(&make(&long(""))) - est(&make("var(--a,0)"));
-        let bytes = reads * n as u64;
-        assert!(more > bytes * crate::cost::BUILD_BYTE / 2, "{name}: {more}");
-        assert!(more < bytes * crate::cost::BUILD_BYTE * 16, "{name}: {more}");
+        assert_eq!(more / (n as u64 - 1), want, "{name}");
+        // 直に書いたときの増え方を下回らない
+        let plain = est(&make(&"0".repeat(n))) - est(&make("0"));
+        assert!(more >= plain, "{name}: {more} と {plain}");
     }
     // 中身の同じ写しは、共有する値（長いパス）を 1 度だけ読む
     let uses =
@@ -364,4 +381,27 @@ fn filters_without_references_do_not_mix_with_cycles() {
             part("filter:url(#e) url(#e)")
         ),
     );
+}
+
+/// 展開した参照の並びは、種類と参照先の並びが同じときだけ 1 つにまとめる。
+#[test]
+fn lists_are_merged_by_their_targets() {
+    let lists = |prop: &str, values: &[&str]| {
+        let uses = values.iter().map(|v| format!("<use href='#p' style='--k:{v}'/>")).collect::<String>();
+        let body = format!(
+            "<defs><clipPath id='c'/><clipPath id='d'/><filter id='f'/><filter id='g'/><rect id='p' \
+             style='{prop}:var(--k)'/></defs>{uses}"
+        );
+        with(&body, |d| {
+            let p = d.xml.nodes.as_slice().iter().position(|n| n.local.of(d.input) == b"rect").unwrap() as u32;
+            let own = d.refs.of(p).iter().map(|e| e.target).collect::<Vec<_>>();
+            own.iter().map(|&l| d.refs.of(l).iter().map(|e| e.target).collect::<Vec<_>>()).collect::<Vec<_>>()
+        })
+    };
+    let same = lists("clip-path", &["url(#c)", "url( #c )", "url(\"#c\")", "url(#c) view-box"]);
+    assert!(same.len() == 1 && same.iter().all(|l| l.len() == 1), "{same:?}");
+    let two = lists("clip-path", &["url(#c)", "url(#d)", "url(#c)", "circle()", "url(#none)"]);
+    assert!(two.len() == 2 && two.first() != two.get(1), "{two:?}");
+    let filters = lists("filter", &["url(#f) url(#g)", "url(#g) url(#f)", "url(#f)", "url(#f) url(#f)", "blur(1px)"]);
+    assert_eq!(filters.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 1, 2]);
 }
