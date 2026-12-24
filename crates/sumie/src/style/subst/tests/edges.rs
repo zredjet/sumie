@@ -171,9 +171,9 @@ fn warnings_of_the_copied_element_only() {
     let defs =
         "<defs><rect id='p' fill='var(--p)'/><rect id='q' stroke='var(--q)'/><rect id='r' color='var(--r)'/></defs>";
     assert_eq!(bad(defs).0, 0);
-    for (id, name) in [("p", "fill='var(--p"), ("q", "stroke='var("), ("r", "color='var(-")] {
+    for (id, name) in [("p", "fill='var(--"), ("q", "stroke='var("), ("r", "color='var(-")] {
         let (n, at) = bad(&format!("{defs}<use href='#{id}'/>"));
-        assert_eq!((n, &name[..name.len().min(12)]), (1, &at[..name.len().min(12)]), "{id}");
+        assert_eq!((n, at.as_str()), (1, name), "{id}");
     }
 }
 
