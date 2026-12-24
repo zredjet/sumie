@@ -18,6 +18,7 @@ use crate::values::Length;
 use crate::{PixelRect, PixmapMut};
 
 mod adversarial;
+mod dash_dots;
 mod filter;
 mod filter_chain;
 mod filter_colors;

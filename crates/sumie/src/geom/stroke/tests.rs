@@ -353,8 +353,60 @@ fn dashes_split_by_length() {
     assert_eq!(p.len(), 1);
     // 閉じた長さ 0 の部分パスは描かない（Chrome と同じ）
     assert!(pieces(&[(5.0, 5.0)], true, &[5.0, 5.0], 0.0).is_empty());
-    // 開いた長さ 0 は端を描く（同じ 2 点）
-    assert_eq!(pieces(&[(5.0, 5.0), (5.0, 5.0)], false, &[5.0, 5.0], 0.0).len(), 1);
+    // 開いた長さ 0 も描かない（道が線 1 本だけのときは `dashed_zero_length_subpaths`）
+    assert!(pieces(&[(5.0, 5.0), (5.0, 5.0)], false, &[5.0, 5.0], 0.0).is_empty());
+}
+
+/// 長さ 0 の部分パスに破線を付けたときの点の数（`lone`：道の全体が線 1 本だけか）。
+fn dots(pts: &[(f64, f64)], closed: bool, dashes: &[f64], offset: f64, lone: bool) -> usize {
+    let budget = nb();
+    let (mut buf, mut head) = (PolyBuf::new(&budget), PolyBuf::new(&budget));
+    let v: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+    let d = Dashes::new(dashes, offset, &budget).unwrap().unwrap().with_lone(lone);
+    let mut n = 0;
+    dash_polyline(Poly::corners(&v), closed, false, &d, &mut buf, &mut head, &budget, None, &mut |s, c| {
+        assert!(!c && s.pts == [v[0], v[0]], "点は開いた長さ 0 の線：{:?}", s.pts);
+        n += 1;
+        Ok(())
+    })
+    .unwrap();
+    n
+}
+
+/// 破線を付けた長さ 0 の部分パスは描かない。道の全体が線 1 本だけなら、頭の位相が線の部分にあれば点を 1 つ描く（条件は
+/// Chrome 159 の出力）。
+#[test]
+fn dashed_zero_length_subpaths() {
+    let p = (60.0, 40.0);
+    for (dashes, offset, want) in [
+        (&[20.0, 18.0][..], 0.0, 1),
+        (&[20.0, 18.0], 19.99, 1),
+        // ちょうど隙間の頭・隙間の中・1 周・負の位相（−1 は 37、−18 は 20、−19 は 19）
+        (&[20.0, 18.0], 20.0, 0),
+        (&[20.0, 18.0], 25.0, 0),
+        (&[20.0, 18.0], 38.0, 1),
+        (&[20.0, 18.0], -1.0, 0),
+        (&[20.0, 18.0], -18.0, 0),
+        (&[20.0, 18.0], -19.0, 1),
+        // 長さ 0 の線の部分・隙間
+        (&[0.0, 6.0], 0.0, 1),
+        (&[0.0, 6.0], 1.0, 0),
+        (&[4.0, 0.0, 0.0, 8.0], 2.0, 1),
+        (&[4.0, 0.0, 0.0, 8.0], 4.0, 1),
+        (&[4.0, 0.0, 0.0, 8.0], 5.0, 0),
+        (&[4.0, 0.0, 6.0, 8.0], 4.0, 1),
+        (&[0.0, 0.0, 9.0, 4.0], 10.0, 0),
+    ] {
+        assert_eq!(dots(&[p, p], false, dashes, offset, true), want, "{dashes:?} {offset}");
+        // ほかの道の長さ 0 の部分パスと、閉じたもの・移動だけのものは描かない
+        assert_eq!(dots(&[p, p], false, dashes, offset, false), 0, "{dashes:?} {offset}");
+        assert_eq!(dots(&[p, p, p], false, dashes, offset, false), 0, "{dashes:?} {offset}");
+        assert_eq!(dots(&[p, p], true, dashes, offset, true), 0, "{dashes:?} {offset}");
+        assert_eq!(dots(&[p], false, dashes, offset, true), 0, "{dashes:?} {offset}");
+    }
+    // 長さのある線の上の、長さ 0 の線の部分の点は描く（4・16・28 と、長さ 4 の線の 3 つ）
+    let on = pieces(&[(0.0, 0.0), (30.0, 0.0)], false, &[4.0, 0.0, 0.0, 8.0], 0.0);
+    assert_eq!(on.iter().filter(|q| q.iter().all(|r| *r == q[0])).count(), 3, "{on:?}");
 }
 
 #[test]

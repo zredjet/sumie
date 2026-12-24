@@ -4584,8 +4584,10 @@ fn stroke_edges(
             dash_scaled.push(v)?;
         }
     }
-    let dashes = Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)?
-        .map(|d| d.with_metric(mode.dash_metric));
+    let dashes = match Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)? {
+        Some(d) => Some(d.with_metric(mode.dash_metric).with_lone(is_lone_dot(path, budget)?)),
+        None => None,
+    };
     // 破線の部分は見る箱にかかるものだけを作る（ADR-30 (4)。見積もりと同じ箱）
     let cull = Cull { to_dev, view: View::new(need, reach) };
     if mode.hair {
@@ -4636,6 +4638,22 @@ fn stroke_edges(
         }
     })?;
     sink.close_loop()
+}
+
+/// 道の全体が長さ 0 の線 1 本だけか（`M x y h0`・line・2 点の polyline。頭に続く移動はよい。曲線・閉じ・末尾の移動・2 本目が
+/// あれば違う）。見る箱に依らず道だけで決める。手間は、頭に続く移動と、あと 2 つまでの節：移動だけの部分パスは破線の歩き
+/// （[`dash_polyline`]）が払わないので、その点と部分パスの分の見積もり（1 つにつき `OP_STEP` 2 つ）の内に収まる。
+fn is_lone_dot(path: PathRef<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
+    let mut it = path.segments();
+    while let Some(seg) = it.next() {
+        budget.spend(cost::OP_STEP)?;
+        match seg {
+            PathSeg::Move(_) => {}
+            PathSeg::Line(a, b) => return Ok(a == b && it.next().is_none()),
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 /// 細い線の区間を作る条件（ペン・破線・破線の部分を落とす箱・タイルの格子・平坦化の届く幅）。
