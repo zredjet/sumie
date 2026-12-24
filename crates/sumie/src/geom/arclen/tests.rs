@@ -86,11 +86,11 @@ fn polylines_are_exact() {
     let out = [-1e-9, -1.0, 15.000001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
     assert_eq!(ask(&d, &ID, 1.0, &out).unwrap().1, [None; 6]);
     // 丸めの分だけ後は、境とみなす。そのすぐ後は、後の区間
-    let (_, next) = ask(&d, &ID, 1.0, &[5f64.next_up(), 5.0 + 1e-11, 5.0 + 1e-10]).unwrap();
+    let (_, next) = ask(&d, &ID, 1.0, &[5f64.next_up(), 5.0 + 2e-7, 5.0 + 3e-7]).unwrap();
     assert_eq!(next[..2], [want[2], want[2]]);
     assert_eq!(next[2].unwrap().dir, Point::new(0.0, 1.0));
     // 始めの区間が丸めの分より短くても、始めは道の頭
-    let tiny = data("M1 2h1e-12V1000");
+    let tiny = data("M1 2h1e-6V1000");
     assert_eq!(ask(&tiny, &ID, 1.0, &[0.0]).unwrap().1, [spot(1.0, 2.0, 1.0, 0.0)]);
     // -0 は 0 と同じ
     assert_eq!(ask(&d, &ID, 1.0, &[-0.0]).unwrap().1, [want[0]]);
@@ -326,6 +326,13 @@ fn middles_of_symmetric_paths() {
         // 部分パスの境
         let g = mid(format!("M{x} {y}l{w} -{h}M{x} {}l{w} {h}", y + 50.0));
         assert!(g.dir.y < 0.0 && g.point.y < y);
+        // 回して拡大し、小数 6 桁で書いた角（真ん中が、座標の丸めの分だけずれる）
+        let (sn, cs) = (0.03 * x).sin_cos();
+        let k = y / 60.0;
+        let p = |u: f64, v: f64| format!("{:.6} {:.6}", k * (cs * u - sn * v), k * (sn * u + cs * v));
+        let g = mid(format!("M{}L{}L{}", p(0.0, 0.0), p(w, -h), p(2.0 * w, 0.0)));
+        let l = w.hypot(h);
+        assert!(dist(g.dir, Point::new((cs * w + sn * h) / l, (sn * w - cs * h) / l)) < 1e-5, "{g:?}");
         // 尖った点・行って戻る点
         assert_eq!(mid(format!("M{x} {y}c{w} -{h} 0 -{h} {w} 0")).dir, Point::new(1.0, 0.0));
         assert_eq!(mid(format!("M{x} {y}q-{w} {h} 0 0")).dir, Point::new(1.0, 0.0));
@@ -852,7 +859,7 @@ fn digest_is_the_same_everywhere() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "4d7808625396caec");
+    assert_eq!(format!("{h:016x}"), "cf236c6e367b0d3f");
 }
 
 /// 手間の係数の校正（`cargo test --release -p sumie --lib arclen::tests::calibrate -- --ignored --nocapture`）。
