@@ -406,6 +406,20 @@ fn text_length() {
     }
 }
 
+/// `textLength` の `var()` は、`use` の中身なら `use` の場所の値で展開する。
+#[test]
+fn text_length_takes_var() {
+    let all = |body: &str| doc(body).iter().map(|f| f.elems[0].text_length).collect::<Vec<_>>();
+    assert_eq!(all("<text textLength='var(--l,80)'>ab</text>"), [80.0]);
+    assert_eq!(
+        all(
+            "<defs><text id='t' textLength='var(--l,20)'>ab</text></defs><use href='#t' style='--l:80'/><use href='#t'/>\
+             <use href='#t' style='--l:40'/>"
+        ),
+        [80.0, 20.0, 40.0]
+    );
+}
+
 /// 末尾の空白を落としたあとも、並びは要素の字の数まで（乱数の文書が見つけた）。
 #[test]
 fn trailing_space_cuts_the_lists() {

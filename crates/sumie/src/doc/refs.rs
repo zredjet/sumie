@@ -23,7 +23,7 @@ use crate::css::lex::{Kind, Lexer, decode_string, ident_is};
 use crate::css::sheet::Sheet;
 use crate::doc::ids::Ids;
 use crate::error::Error;
-use crate::mem::{Frozen, MVec, Plain, stable_sort, stable_sort_try};
+use crate::mem::{Frozen, MVec, Memo, Plain, stable_sort, stable_sort_try};
 use crate::style::cascade::{
     SRC_SHEET, SRC_STORE, Specified, Styles, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_UNSET,
 };
@@ -482,6 +482,49 @@ impl SharedValues<'_> {
             return Ok(None);
         }
         Ok(Some(crate::mem::lower_bound_try(budget, self.inherited.as_slice(), |&x| Ok(x < s.value.start))?))
+    }
+}
+
+/// 展開した値の並びのまとめ：`use` ごとに展開した値は、参照先が同じでも置き場の位置が違う。要素からの辺の数が `use` の数だけ増えない
+/// よう（部品の要素の展開の数が、使う回数の 2 乗になる）、種類と参照先の同じ並びは、先に解いた並びの番号を使う。
+struct SameLists<'b> {
+    /// 展開した値（[`SharedValues::expanded`] の順）ごとの、使う並びの番号（参照先のない並びは NONE：辺を張らない）
+    no: MVec<'b, u32>,
+    /// 種類と参照先の並びから、先に解いた並びの番号へ
+    seen: Memo<'b, u32>,
+    key: MVec<'b, u32>,
+}
+
+impl<'b> SameLists<'b> {
+    fn new(n: usize, budget: &'b Budget<'b>) -> Result<SameLists<'b>, Error> {
+        let mut no = MVec::with_capacity(budget, n)?;
+        no.resize_to(n, NONE)?;
+        Ok(SameLists { no, seen: Memo::new(budget), key: MVec::new(budget) })
+    }
+
+    /// `k` 番目の展開した値の、いま解いた並び `id`（種類 `kind`・参照先の辺 `targets`）を覚える。
+    fn add(&mut self, k: usize, id: usize, kind: u8, targets: &[Edge], budget: &Budget<'_>) -> Result<(), Error> {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        self.key.clear();
+        self.key.push(u32::from(kind))?;
+        for e in targets {
+            budget.spend(cost::OP_STEP)?;
+            self.key.push(e.target)?;
+        }
+        let no = match self.seen.get(self.key.as_slice())? {
+            Some(no) => no,
+            None => {
+                let no = u32::try_from(id).unwrap_or(NONE);
+                self.seen.put(no)?;
+                no
+            }
+        };
+        if let Some(x) = self.no.get_mut(k) {
+            *x = no;
+        }
+        Ok(())
     }
 }
 
@@ -950,6 +993,7 @@ pub(crate) fn build(
     inh_cache.resize_to(inh_n, UNRESOLVED)?;
     let mut lists: MVec<'_, ListRec> = MVec::with_capacity(budget, keep)?;
     lists.resize_to(keep, ListRec { start: 0, len: 0, pos: 0, resolved: 0, pad: [0; 3] })?;
+    let mut same_lists = SameLists::new(shared.expanded.len(), budget)?;
     let mut ledges: MVec<'_, Edge> = MVec::new(budget);
     let mut own_lists: MVec<'_, Lists> = MVec::with_capacity(budget, n)?;
     // 節ごとの、受け継がない参照の inherit の印（1 clip-path・2 mask・4 filter。展開の数が use の中身で使う）
@@ -1086,6 +1130,7 @@ pub(crate) fn build(
                 notes: &mut notes,
                 inh_cache: &mut inh_cache,
                 lists: &mut lists,
+                same_lists: &mut same_lists,
                 ledges: &mut ledges,
                 edges: &mut edges,
                 inherit_bits: &mut inherit_bits,
@@ -1113,6 +1158,7 @@ pub(crate) fn build(
     start.push(edges.len() as u32)?;
     // 要素の辺を作るだけの入れ物は、輪の取り除きと数えの前に捨てる（確保の山を小さくする。文書の 6 回目のレビュー）
     drop((cx, inh, inh_cache, own_lists, switch_chosen, switch_chosen_use, shared, sweep, sstate, cache, edge_keys));
+    drop(same_lists);
     let split = restore_held(doc, input, &mut start, &mut edges, held.as_slice(), budget)?;
     drop(held);
     let parts = Parts {
@@ -1229,6 +1275,7 @@ struct NodeWork<'s, 'a, 'b> {
     notes: &'s mut MVec<'b, RefNote>,
     inh_cache: &'s mut MVec<'b, u32>,
     lists: &'s mut MVec<'b, ListRec>,
+    same_lists: &'s mut SameLists<'b>,
     ledges: &'s mut MVec<'b, Edge>,
     edges: &'s mut MVec<'b, Edge>,
     inherit_bits: &'s mut MVec<'b, u8>,
@@ -1266,6 +1313,7 @@ fn node_specs(
         notes,
         inh_cache,
         lists,
+        same_lists,
         ledges,
         edges,
         inherit_bits,
@@ -1445,8 +1493,16 @@ fn node_specs(
                                 pad: [0; 3],
                             };
                         }
+                        if s.expanded() {
+                            let targets = ledges.as_slice().get(at..).unwrap_or(&[]);
+                            same_lists.add(id.saturating_sub(values.plain_n), id, kind, targets, budget)?;
+                        }
                     }
-                    u32::try_from(id).unwrap_or(NONE)
+                    if s.expanded() {
+                        same_lists.no.get(id.saturating_sub(values.plain_n)).copied().unwrap_or(NONE)
+                    } else {
+                        u32::try_from(id).unwrap_or(NONE)
+                    }
                 }
                 _ => NONE,
             };

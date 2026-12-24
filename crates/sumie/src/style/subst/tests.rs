@@ -9,6 +9,7 @@
 )]
 
 mod lengths;
+mod scenes;
 
 use crate::cancel::Never;
 use crate::doc::{Document, Watch, parse_watch};
@@ -485,13 +486,18 @@ fn invalid_use_warns_once_per_declaration() {
 
 /// 読んで描く（見積もり ≥ 実際も確かめる）。
 fn pixels(body: &str) -> Vec<u8> {
-    use crate::pixmap::PixmapMut;
-    use crate::plan::RenderOptions;
     let src = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"100\" \
          height=\"100\">{body}</svg>"
     );
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    drawn(&d, &src)
+}
+
+/// 100×100 の文書を描く。
+fn drawn(d: &Document<'_>, src: &str) -> Vec<u8> {
+    use crate::pixmap::PixmapMut;
+    use crate::plan::RenderOptions;
     let est = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
     let mut w = Watch::default();
     let t = d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
