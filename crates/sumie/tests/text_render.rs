@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use sumie::fuzzing::{Check, StageOutcome, text_render_ops};
 use sumie::{
-    FontKey, FontLimits, FontSet, FontSource, Never, ParseOptions, PixelRect, PixmapMut, Plan, RenderEstimate,
-    RenderOptions, Resources, StyleDefaults,
+    Error, FontKey, FontLimits, FontSet, FontSource, Never, ParseOptions, PixelRect, PixmapMut, Plan, RenderEstimate,
+    RenderLimits, RenderOptions, Resource, Resources, StyleDefaults,
 };
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
@@ -403,6 +403,22 @@ fn strokes_lie_over_every_fill() {
     }
 }
 
+/// 向きの違う marker の中の字は、同じ見た目でも、向きごとに型を作る。
+#[test]
+fn letters_in_turned_markers_are_made_again() {
+    let f = noto();
+    let marker = "<marker id=\"m\" orient=\"auto\" markerUnits=\"userSpaceOnUse\" markerWidth=\"160\" \
+        markerHeight=\"160\" overflow=\"visible\"><text stroke=\"red\">R</text></marker>";
+    let ends = "marker-start=\"url(#m)\" marker-end=\"url(#m)\"";
+    let marked = draw(&f, &format!("{marker}<path d=\"M20 60H90V100\" fill=\"none\" {ends}/>"));
+    let plain = draw(
+        &f,
+        "<text stroke=\"red\" transform=\"translate(20 60)\">R</text>\
+         <text stroke=\"red\" transform=\"translate(90 100) rotate(90)\">R</text>",
+    );
+    assert!(most(&marked, &plain) <= 1 && ink(&plain) > 200.0, "{}", most(&marked, &plain));
+}
+
 /// 細い線の墨は、太さに比例する（1 画素より細くても、本当の太さの外形を塗る）。
 #[test]
 fn thin_strokes_keep_their_ink() {
@@ -425,6 +441,35 @@ fn rendering_hints_do_not_change_the_paint() {
     for v in ["crispEdges", "optimizeSpeed", "geometricPrecision"] {
         assert!(draw(&f, &at(10.0, 60.0, &format!("stroke=\"red\" shape-rendering=\"{v}\""))) == base, "{v}");
     }
+    // 寄せない大きな字の、1 画素より細い線でも
+    for look in ["stroke-width=\"1\"", "stroke-width=\".3\"", "stroke-width=\".5\" stroke-dasharray=\"9 4\""] {
+        let of = |rest: &str| {
+            draw(&f, &at(5.0, 100.0, &format!("font-size=\"300\" fill=\"none\" stroke=\"red\" {look} {rest}")))
+        };
+        let base = of("");
+        assert!(ink(&base) > 50.0, "{look}");
+        for v in ["crispEdges", "optimizeSpeed", "geometricPrecision"] {
+            assert!(of(&format!("shape-rendering=\"{v}\"")) == base, "{look} {v}");
+        }
+    }
+}
+
+/// `geometricPrecision` の字では、画面の単位の線も、ふつうの線と同じ太さ。
+#[test]
+fn exact_letters_scale_their_strokes() {
+    let f = noto();
+    let of = |rest: &str| {
+        let line = "fill=\"none\" stroke=\"#000\" stroke-width=\"2\"";
+        draw(
+            &f,
+            &format!("<g transform=\"scale(4)\"><text x=\"2\" y=\"25\" font-size=\"20\" {line} {rest}>aR</text></g>"),
+        )
+    };
+    let fixed = "vector-effect=\"non-scaling-stroke\"";
+    assert!(
+        of(&format!("{fixed} text-rendering=\"geometricPrecision\"")) == of("text-rendering=\"geometricPrecision\"")
+    );
+    assert!(ink(&of(fixed)) * 2.0 < ink(&of("")));
 }
 
 /// どこに置いた字も、じかに置いた字と同じ絵になる（許しは、色と面の丸めの分）。
@@ -536,6 +581,66 @@ fn tiles_cover_every_letter() {
     let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
     assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
     assert!(right.as_chunks::<4>().0.contains(&[0, 0, 255, 255]));
+    // 寄せない大きな字でも
+    let (both, left, right) = (
+        of("font-size=\"300\" x=\"-130 110\">HI"),
+        of("font-size=\"300\" x=\"-130\">H"),
+        of("font-size=\"300\" x=\"110\">I"),
+    );
+    let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
+    assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
+}
+
+/// 縮めて回した filter の最後の写しは、中身の箱で縁を切る：四角い字（Noto Sans の「l」）は、同じ形の図形とちょうど同じ絵になる。
+#[test]
+fn filtered_letters_match_the_same_shape() {
+    let f = noto();
+    let of = |inner: &str| {
+        let defs = "<filter id=\"f\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset/></filter>";
+        draw(&f, &format!("{defs}<g transform=\"rotate(10) scale(.4)\"><g filter=\"url(#f)\">{inner}</g></g>"))
+    };
+    let text = of("<text x=\"60\" y=\"350\" font-size=\"1000\">l</text>");
+    assert!(text == of("<path d=\"M145 350V-410H233V350Z\"/>") && ink(&text) > 1000.0);
+    let line = "stroke=\"red\" stroke-width=\"20\"";
+    let text = of(&format!("<text x=\"60\" y=\"350\" font-size=\"1000\" {line}>l</text>"));
+    assert!(text == of(&format!("<path d=\"M145 350H233V-410H145Z\" {line}/>")));
+}
+
+/// 破線の並びは、数が同じでも単位が違えば別のもの。
+#[test]
+fn dashes_differ_by_their_unit() {
+    let f = noto();
+    let row = |y: u32, dash: &str| {
+        format!("<text x=\"5\" y=\"{y}\" fill=\"none\" stroke=\"#000\" stroke-dasharray=\"{dash}\">ag</text>")
+    };
+    let (both, plain, em) =
+        (draw(&f, &(row(50, "2") + &row(120, "2em"))), draw(&f, &row(50, "2")), draw(&f, &row(120, "2em")));
+    let sum: Vec<u8> = plain.iter().zip(&em).map(|(&a, &b)| a.max(b)).collect();
+    assert!(both == sum && ink(&em) > 1.2 * ink(&plain));
+}
+
+/// 範囲の外の字から届く線も、範囲に入る：1 列・1 行ずつ描いて、全体と同じ。
+#[test]
+fn strokes_reach_into_the_region() {
+    let f = noto();
+    for look in [
+        "x=\"60\" y=\"100\" font-size=\"60\" stroke-width=\"24\"",
+        "x=\"60.4\" y=\"100\" font-size=\"60\" stroke-width=\".4\"",
+        "x=\"-10\" y=\"190\" font-size=\"300\" stroke-width=\"24\"",
+        "x=\"-10.3\" y=\"190.3\" font-size=\"300\" stroke-width=\".4\"",
+        "x=\"-10.3\" y=\"190.3\" font-size=\"300\" stroke-width=\"1\" font-weight=\"bold\"",
+    ] {
+        let plan = planned(&f, &format!("<text fill=\"none\" stroke=\"red\" {look}>l</text>")).1;
+        let whole = region(&plan, 0, 0, SIDE, SIDE);
+        assert!(ink(&whole) > 10.0, "{look}");
+        for i in 0..SIDE {
+            let (row, col) = (region(&plan, 0, i, SIDE, 1), region(&plan, i, 0, 1, SIDE));
+            assert!(row[..] == whole[i * SIDE * 4..][..SIDE * 4], "{look}：{i} 行");
+            for (y, p) in col.as_chunks::<4>().0.iter().enumerate() {
+                assert!(p[..] == whole[(y * SIDE + i) * 4..][..4], "{look}：{i} 列 {y} 行");
+            }
+        }
+    }
 }
 
 /// 範囲の描画は、どこで切っても全体の切り出しと同じ。
@@ -686,12 +791,64 @@ fn large_bold_strokes_follow_three_outlines() {
     let bar = "<text x=\"20\" y=\"180\" font-size=\"300\" font-weight=\"bold\" fill=\"none\" stroke=\"#000\">l</text>";
     assert_eq!(runs(&draw(&f, bar)), 2);
     assert_eq!(runs(&of(300, 20, "stroke-dasharray=\"400 1\"")), 6);
-    // 元の輪郭がキャンバスの外でも、外側の輪郭の線は届く
-    let whole = of(300, 60, "stroke-linejoin=\"round\"");
-    let edge = alpha(&whole)[90 * SIDE..91 * SIDE].iter().position(|&a| a > 0).unwrap();
-    let far = of(300, 60 + (SIDE - edge) as i32 - 3, "stroke-linejoin=\"round\"");
-    let (a, b) = (alpha(&whole), alpha(&far));
-    let dx = SIDE - edge - 3;
-    let off = (0..SIDE * SIDE).filter(|i| i % SIDE >= dx).map(|i| (a[i - dx] - b[i]).abs()).max();
-    assert!(off <= Some(4) && ink(&far) > 50.0, "{edge} {off:?} {}", ink(&far));
+    // 元の輪郭がキャンバスの外でも、外側の輪郭の線は届く（「l」は長方形なので、字の端がそのまま線の端になる）
+    let bar = |x: i32| {
+        let style = "font-size=\"600\" font-weight=\"bold\" fill=\"none\" stroke=\"#000\" stroke-linejoin=\"round\"";
+        draw(&f, &format!("<text x=\"{x}\" y=\"180\" {style}>l</text>"))
+    };
+    let whole = alpha(&bar(20));
+    let edge = whole[90 * SIDE..91 * SIDE].iter().position(|&a| a > 0).unwrap();
+    for part in [9, 2] {
+        let dx = SIDE - edge - part;
+        let far = alpha(&bar(20 + dx as i32));
+        let off = (0..SIDE * SIDE).filter(|i| i % SIDE >= dx).map(|i| (whole[i - dx] - far[i]).abs()).max();
+        assert!(off <= Some(4) && far[91 * SIDE - part..91 * SIDE].iter().any(|&a| a > 32), "{part} {edge} {off:?}");
+    }
+}
+
+/// 見積もりが通れば、計画と描く段は手間で断らない：札（1 枚ずつ違う角度）と行（交互の見た目）の升で、手間と確保の上限を見積もりの値
+/// ちょうどにしても描け、計画の手間を 1 つ減らせば見積もりの段が断る。
+#[test]
+fn estimates_are_enough_for_the_later_stages() {
+    let f = noto();
+    let halo = "font-size=\"11\" stroke=\"#fff\" paint-order=\"stroke\"";
+    let mut works = Vec::new();
+    for (n, turned) in [(20, true), (200, true), (20, false), (200, false)] {
+        for words in ["Marina Bay", "本町三丁目"] {
+            let look = |i: i32| match turned {
+                true => {
+                    let (x, y, deg) = (i * 37 % 140, i * 53 % 150, f64::from(i) * 1.7);
+                    format!("stroke-width=\"2.5\" transform=\"translate({x} {y}) rotate({deg})\"")
+                }
+                false => format!("y=\"{}\" stroke-width=\"{}\"", i % 16 * 10, 1 + i % 3),
+            };
+            let body: String = (0..n).map(|i| format!("<text {halo} {}>{words}</text>", look(i))).collect();
+            let svg =
+                format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{SIDE}\" height=\"{SIDE}\">{body}</svg>");
+            let parsed = ParseOptions { style: STYLE, ..ParseOptions::DEFAULT };
+            let doc = sumie::parse(svg.as_bytes(), &parsed, &Never).unwrap();
+            let tree = doc.build(&Resources::with_fonts(&f), &Never).unwrap();
+            let est = tree.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+            let limits = RenderLimits {
+                plan_work: est.plan.work,
+                plan_bytes: est.plan.result_bytes,
+                render_work: est.render.work,
+                // 計画と描く段の、一時の確保の大きい方
+                temp_bytes: est.render.peak_bytes.max(est.plan.peak_bytes - est.plan.result_bytes),
+                ..RenderLimits::DEFAULT
+            };
+            let what = format!("{n} {turned} {words}");
+            let tight = RenderOptions { limits, ..RenderOptions::DEFAULT };
+            assert_eq!(tree.estimate(&tight, &Never), Ok(est), "{what}");
+            let plan = tree.plan(&tight, &Never).unwrap_or_else(|e| panic!("{what}：{e:?}"));
+            assert!(ink(&region(&plan, 0, 0, SIDE, SIDE)) > 100.0, "{what}");
+            let less = RenderLimits { plan_work: est.plan.work - 1, ..limits };
+            let refused = tree.plan(&RenderOptions { limits: less, ..RenderOptions::DEFAULT }, &Never);
+            assert!(matches!(&refused, Err(Error::Limit(l)) if l.resource == Resource::Work), "{what}：{refused:?}");
+            works.push(est.plan.work);
+        }
+    }
+    // 角度の違う札は型を使い回せず、数に比例する。行は、増えても型は増えない
+    assert!(works[2] > 8 * works[0] && works[3] > 8 * works[1], "{works:?}");
+    assert!(works[6] < 6 * works[4] && works[7] < 6 * works[5], "{works:?}");
 }

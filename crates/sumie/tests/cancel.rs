@@ -182,6 +182,10 @@ fn stages_stop(svg: &str, resources: &sumie::Resources<'_>) {
         let t = doc.build(resources, c)?;
         draw(&t.plan(&opts, &Never)?, None, &Never)
     });
+    check_stage("見積もり", &|c| {
+        let est = tree.estimate(&opts, c)?;
+        Ok([est.plan.work, est.plan.peak_bytes, est.render.work].iter().flat_map(|v| v.to_le_bytes()).collect())
+    });
     check_stage("見積もりと計画", &|c| draw(&tree.plan(&opts, c)?, None, &Never));
     check_stage("全体の描画", &|c| draw(&plan, None, c));
     check_stage("範囲の描画", &|c| draw(&plan, Some(region), c));
