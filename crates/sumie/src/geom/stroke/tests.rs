@@ -144,6 +144,93 @@ fn zero_length_subpaths() {
     assert!(stroke(&[(5.0, 5.0)], false, &pen(Cap::Round, Join::Miter)).0.is_empty());
 }
 
+/// 折れ線 1 本の外形（`dashes` があれば破線に分けてから）を `out` に足す。
+fn add_stroke(out: &mut Loops, pts: &[(f64, f64)], closed: bool, dashes: &[f64], pen: &Pen) {
+    if dashes.is_empty() {
+        out.0.extend(stroke(pts, closed, pen).0);
+        return;
+    }
+    for (p, c) in pieces_closed(pts, closed, dashes, 0.0) {
+        let v: Vec<(f64, f64)> = p.iter().map(|q| (q.x, q.y)).collect();
+        out.0.extend(stroke(&v, c, pen).0);
+    }
+}
+
+/// 長さ 0 の点の輪は、線の外形と同じ向きに回る（逆なら、重なる所の巻き数が 0 になって白く抜ける）。
+#[test]
+fn zero_length_loops_turn_like_lines() {
+    let q = Point::new(5.1, 0.2);
+    for cap in [Cap::Round, Cap::Square] {
+        for join in [Join::Miter, Join::Round, Join::Bevel] {
+            let p = pen(cap, join);
+            let dot = stroke(&[(5.0, 0.0), (5.0, 0.0)], false, &p).winding(q);
+            assert_eq!(dot, -1, "{cap:?}");
+            assert_eq!(stroke(&[(5.0, 0.0)], true, &p).winding(q), dot, "閉じた点 {cap:?}");
+            // 線の向き・閉じた部分パスの回る向きに依らない
+            let line = [(0.0, 0.0), (10.0, 0.0)];
+            let ring = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+            for back in [false, true] {
+                let (mut l, mut r) = (line.to_vec(), ring.to_vec());
+                if back {
+                    l.reverse();
+                    r.reverse();
+                }
+                assert_eq!(stroke(&l, false, &p).winding(q), dot, "線 {cap:?} {join:?} {back}");
+                assert_eq!(stroke(&r, true, &p).winding(q), dot, "閉じた線 {cap:?} {join:?} {back}");
+                // 線の上の点と、長さ 0 の線の部分だけの破線（3 ごとの点）が線に重なる所も塗る
+                let mut both = stroke(&l, false, &p);
+                both.0.extend(stroke(&[(5.0, 0.0), (5.0, 0.0)], false, &p).0);
+                assert_eq!(both.winding(q), -2);
+                let mut dashed = stroke(&l, false, &p);
+                add_stroke(&mut dashed, &l, false, &[0.0, 3.0], &p);
+                for i in 0..100 {
+                    let x = 0.05 + f64::from(i) * 0.1;
+                    assert!(dashed.inside(x, 0.3), "破線の点 {cap:?} {x}");
+                }
+            }
+        }
+    }
+}
+
+/// 1 つのパスの外形を合わせた塗りは、部分ごとの塗りの和（線・閉じた線・長さ 0 の点・破線のどれも打ち消し合わない）。
+#[test]
+fn outlines_never_cancel_each_other() {
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x6737);
+    let (mut seen, mut pos, mut lost) = (0u32, 0u32, 0u32);
+    for _ in 0..800 {
+        let cap = [Cap::Butt, Cap::Round, Cap::Square][rng.below(3) as usize];
+        let join = [Join::Miter, Join::Round, Join::Bevel][rng.below(3) as usize];
+        let p = pen(cap, join);
+        let mut parts: Vec<Loops> = Vec::new();
+        for _ in 0..2 + rng.below(4) {
+            let first = (rng.unit_f64() * 12.0, rng.unit_f64() * 12.0);
+            let mut pts = vec![first];
+            if rng.chance(2, 5) {
+                pts.push(first);
+            } else {
+                for _ in 0..1 + rng.below(4) {
+                    pts.push((rng.unit_f64() * 12.0, rng.unit_f64() * 12.0));
+                }
+            }
+            let closed = rng.chance(1, 3);
+            let dashes: &[f64] = [&[][..], &[0.0, 1.5], &[2.0, 1.0, 0.0, 1.0]][rng.below(3) as usize];
+            let mut l = Loops::default();
+            add_stroke(&mut l, &pts, closed, dashes, &p);
+            parts.push(l);
+        }
+        let all = Loops(parts.iter().flat_map(|l| l.0.clone()).collect());
+        for _ in 0..200 {
+            let q = Point::new(rng.unit_f64() * 14.0 - 1.0, rng.unit_f64() * 14.0 - 1.0);
+            let each: Vec<i32> = parts.iter().map(|l| l.winding(q)).collect();
+            seen += u32::from(each.iter().filter(|w| **w != 0).count() > 1);
+            pos += u32::from(each.iter().any(|w| *w > 0));
+            lost += u32::from(all.winding(q) == 0 && each.iter().any(|w| *w != 0));
+        }
+    }
+    assert!(seen > 5000, "重なる所を見ていない：{seen}");
+    assert_eq!((pos, lost), (0, 0), "重なり {seen}");
+}
+
 #[test]
 fn round_pieces_follow_the_arc_formula() {
     let p = pen(Cap::Round, Join::Round);

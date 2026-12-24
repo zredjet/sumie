@@ -750,23 +750,24 @@ fn cap(e: &mut Emit<'_, '_>, pen: &Pen, p: Point, d: Point) -> Result<(), Error>
     }
 }
 
-/// 長さ 0 の部分パスの端（round は円、square は軸に沿う正方形、butt は描かない）。
+/// 長さ 0 の部分パスの端（round は円、square は軸に沿う正方形、butt は描かない）。輪は、線の外形（[`cap`] の円弧と同じ負の
+/// 向き）と同じに回す：逆に回すと、同じパスのほかの線と重なる所で巻き数が打ち消し合って穴になる。
 fn zero_length(e: &mut Emit<'_, '_>, pen: &Pen, p: Point) -> Result<(), Error> {
     match pen.cap {
         Cap::Butt => Ok(()),
         Cap::Square => {
             e.begin()?;
             let h = pen.half;
-            e.point(Point::new(p.x - h, p.y - h))?;
-            e.point(Point::new(p.x + h, p.y - h))?;
+            e.point(Point::new(p.x - h, p.y + h))?;
             e.point(Point::new(p.x + h, p.y + h))?;
-            e.point(Point::new(p.x - h, p.y + h))
+            e.point(Point::new(p.x + h, p.y - h))?;
+            e.point(Point::new(p.x - h, p.y - h))
         }
         Cap::Round => {
             e.begin()?;
             let start = Point::new(p.x + pen.half, p.y);
             e.point(start)?;
-            e.arc(pen, p, Point::new(1.0, 0.0), 2.0 * core::f64::consts::PI)
+            e.arc(pen, p, Point::new(1.0, 0.0), -2.0 * core::f64::consts::PI)
         }
     }
 }
