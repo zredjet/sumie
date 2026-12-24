@@ -803,6 +803,8 @@ pub(crate) const fn arclen_queries(queries: u64, rows: u64, curves: u64, pieces:
 }
 
 // J：接続の形・記号の順・OpenType の右から左
+/// つなぎの形を決めるために見る字 1 つ（属性を引く分を含む）。
+pub(crate) const JOIN_CHAR: u64 = UNICODE_PROPS + 4;
 
 // Y：向きの区切りと見た目の順の並べ
 
