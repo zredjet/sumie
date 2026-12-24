@@ -1,6 +1,6 @@
 //! `layout-diff` の、本物の組みで照らす文の材料：書体の並びと、その書体（か、並びの後ろの書体）が持つ字の言葉と、組みに効く宣言。
 //!
-//! 右から左の文字と、字形の並べ替えの要る文字は入れない（M6）。
+//! 右から左の文字は入れない（M6）。字形の並べ替えの要る文字は、`morx` で組む書体だけ（`GSUB` の書体の並べ替えは M6）。
 
 use sumie_testkit::chacha::ChaCha;
 
@@ -115,6 +115,66 @@ const THAI: &[&str] = &[
     "\u{e0d}\u{e38}",
     "\u{e1b}\u{e49}\u{e32}",
 ];
+/// ラオ文字：声調と母音の重なり・「ຳ」（書体の `morx` が字形を挿す）。
+const LAO: &[&str] = &[
+    "\u{ea5}\u{eb2}\u{ea7}",
+    "\u{e99}\u{ec9}\u{eb3}",
+    "\u{e94}\u{eb5}",
+    "\u{e81}\u{eb4}\u{e99}",
+    "\u{e84}\u{eb3}",
+    "\u{e97}\u{eb5}\u{ec8}",
+    "\u{ea2}\u{eb9}\u{ec8}",
+];
+/// デーヴァナーガリー：前に回る母音・結んだ子音・頭の「र्」。
+const DEVANAGARI: &[&str] = &[
+    "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
+    "\u{915}\u{94d}\u{937}\u{924}\u{94d}\u{930}\u{93f}\u{92f}",
+    "\u{915}\u{93f}\u{924}\u{93e}\u{92c}",
+    "\u{92a}\u{94d}\u{930}\u{947}\u{92e}",
+    "\u{927}\u{930}\u{94d}\u{92e}",
+    "\u{938}\u{94d}\u{924}\u{94d}\u{930}\u{940}",
+    "\u{915}\u{93f}",
+    "\u{928}\u{92e}\u{903}",
+    "\u{91c}\u{94d}\u{91e}\u{93e}\u{928}",
+    "\u{967}\u{968}",
+];
+/// ベンガル：前に回る母音と、左右に分かれる母音。
+const BENGALI: &[&str] = &[
+    "\u{9ac}\u{9be}\u{982}\u{9b2}\u{9be}",
+    "\u{995}\u{9bf}",
+    "\u{995}\u{9cb}",
+    "\u{995}\u{9cd}\u{9b7}\u{9ae}\u{9be}",
+    "\u{9a6}\u{9c7}\u{9b6}",
+    "\u{995}\u{9b0}\u{9cd}\u{9ae}",
+    "\u{9b8}\u{9cd}\u{9a4}\u{9cd}\u{9b0}\u{9c0}",
+];
+/// タミル：前に回る母音と、左右に分かれる母音。
+const TAMIL: &[&str] = &[
+    "\u{ba4}\u{bae}\u{bbf}\u{bb4}\u{bcd}",
+    "\u{b95}\u{bca}",
+    "\u{b95}\u{bc8}",
+    "\u{ba8}\u{bc0}",
+    "\u{bb8}\u{bcd}\u{bb0}\u{bc0}",
+    "\u{baa}\u{bcb}",
+];
+/// ミャンマー：前に回る母音・囲む子音・まとまりの頭になる記号。
+const MYANMAR: &[&str] = &[
+    "\u{1019}\u{103c}\u{1014}\u{103a}\u{1019}\u{102c}",
+    "\u{1000}\u{102d}\u{102f}",
+    "\u{1000}\u{103c}\u{1031}\u{102c}\u{1004}\u{103a}\u{1038}",
+    "\u{1005}\u{102c}",
+    "\u{101b}\u{1031}\u{1038}",
+    "\u{101e}\u{103d}\u{102c}\u{1038}",
+];
+/// クメール：下に付く子音と、前に回る母音。
+const KHMER: &[&str] = &[
+    "\u{1781}\u{17d2}\u{1798}\u{17c2}\u{179a}",
+    "\u{1797}\u{17b6}\u{179f}\u{17b6}",
+    "\u{178f}\u{17d2}\u{179a}\u{17b8}",
+    "\u{1780}\u{17be}\u{178f}",
+    "\u{179f}\u{17d2}\u{179a}\u{17bb}\u{1780}",
+    "\u{1791}\u{17c5}",
+];
 /// 楽譜の記号（基の字と、上下に付く記号）。
 const NEUMES: &[&str] = &[
     "\u{1cf50}",
@@ -181,6 +241,15 @@ pub const SYSTEM: &[Voice] = &[
     Voice { families: "Thonburi", words: &[THAI, THAI, LATIN] },
     Voice { families: "Helvetica,Thonburi", words: &[THAI, LATIN] },
     Voice { families: "Tahoma", words: &[THAI, LATIN] },
+    Voice { families: "Ayuthaya", words: &[THAI, THAI, LATIN] },
+    Voice { families: "Silom", words: &[THAI] },
+    Voice { families: "'Lao Sangam MN'", words: &[LAO] },
+    Voice { families: "'Devanagari Sangam MN'", words: &[DEVANAGARI] },
+    Voice { families: "'Devanagari MT'", words: &[DEVANAGARI] },
+    Voice { families: "'Bangla Sangam MN'", words: &[BENGALI] },
+    Voice { families: "'Tamil MN'", words: &[TAMIL] },
+    Voice { families: "'Myanmar Sangam MN'", words: &[MYANMAR] },
+    Voice { families: "'Khmer Sangam MN'", words: &[KHMER] },
     Voice { families: "'Apple SD Gothic Neo'", words: &[KOREAN, KOREAN, LATIN] },
     Voice { families: "'Songti SC'", words: &[CHINESE, CHINESE, LATIN] },
 ];

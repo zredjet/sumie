@@ -302,7 +302,7 @@ fn with_case(
         TextCase { chars: &w.chars, owners: &w.owners, nodes: &w.nodes, spans: &spans, looks: &looks, linear, nudges };
     match run(&case) {
         Ok(done) if done.drawn => Ok(()),
-        Ok(_) => Err("まだ描かない並びがある（右から左か、並べ替え）".into()),
+        Ok(_) => Err("まだ描かない並びがある（右から左）".into()),
         Err(e) => Err(format!("{e:?}")),
     }
 }

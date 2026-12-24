@@ -142,7 +142,7 @@ fn split_run<'b>(
 /// 通しの終わり。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellsDone {
-    /// 並べたか（まだ描かない並び〔右から左・字形の並べ替え〕があれば、並べない）
+    /// 並べたか（まだ描かない並び〔右から左〕があれば、並べない）
     pub drawn: bool,
     /// 払った手間と、数えた確保の山（割り当て・組版・並べ方の全部。入力の置き場を含む）
     pub work: u64,

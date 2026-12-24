@@ -35,6 +35,22 @@ const LATIN: &[&str] = &[
 ];
 const KANA: &[&str] = &["\u{304b}\u{309a}", "\u{30bb}\u{309a}", "\u{30c4}\u{309a}", "\u{304b}\u{3099}", "x\u{323}"];
 const THAI: &[&str] = &["\u{e01}\u{e35}\u{e48}", "\u{e1b}\u{e39}\u{e48}", "\u{e17}\u{e35}\u{e48}", "\u{e0d}\u{e38}"];
+/// 書体の `morx` が字形を並べ替えるか挿す言葉。
+const INSERTED: &[&str] =
+    &["\u{e19}\u{e49}\u{e33}", "\u{e01}\u{e35}\u{e48}", "\u{e1b}\u{e39}\u{e48}", "\u{e17}\u{e33}"];
+const DEVANAGARI: &[&str] = &[
+    "\u{939}\u{93f}",
+    "\u{915}\u{94d}\u{937}\u{93f}",
+    "\u{930}\u{94d}\u{915}\u{93f}",
+    "\u{92a}\u{94d}\u{930}\u{947}",
+    "\u{928}\u{902}",
+];
+const MYANMAR: &[&str] = &[
+    "\u{1019}\u{103c}",
+    "\u{1000}\u{102d}\u{102f}",
+    "\u{1000}\u{103c}\u{1031}\u{102c}\u{1004}\u{103a}\u{1038}",
+    "\u{1005}\u{102c}",
+];
 
 /// 書体の並びと、記号の付いた言葉。
 type Family = (&'static str, &'static [&'static str]);
@@ -61,6 +77,9 @@ const SYSTEM: &[Family] = &[
     ("'Hiragino Sans'", KANA),
     ("Thonburi", THAI),
     ("Tahoma", THAI),
+    ("Ayuthaya", INSERTED),
+    ("'Devanagari Sangam MN'", DEVANAGARI),
+    ("'Myanmar Sangam MN'", MYANMAR),
 ];
 
 /// 文 1 つと、sumie の字形のパス・平行移動と絵の大きさ。
