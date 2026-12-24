@@ -862,7 +862,7 @@ fn solved(s: &[u8], ty: Ty, range: Span, env: &Env, budget: &Budget<'_>) -> Resu
         Some(v * k).filter(|x| x.is_finite())
     };
     let mut v = Values::new(s, range, budget_ref(budget));
-    let Read::Value(x) = v.math(&Scene { percents: Percents::No, px: &px })? else { return Ok(None) };
+    let Read::Value(x) = v.math(&Scene { percents: Percents::No, px: &px, size: None })? else { return Ok(None) };
     if !v.at_end()? {
         return Ok(None);
     }

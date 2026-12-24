@@ -394,6 +394,28 @@ fn inherited_lengths_are_computed_where_they_are_used() {
     assert!(drawn(&math) == drawn(&of("width='.25'", "width='10'")), "{math}");
 }
 
+/// 見積もり：破線の数学の関数は線を描く要素ごとに計算して並べ、`calc-size()` は入れ子の数だけ計算する。
+#[test]
+fn math_for_each_element_fits_the_estimate() {
+    let sizes = format!("{}20px{}", "calc-size(".repeat(60), ",rem(9e99%,9%) + size)".repeat(60));
+    for (css, count) in [
+        ("stroke-dasharray:calc(1px),2,3,4,5,6,7,8,9,1,2,3,4,5,6,7,8,9", 300),
+        ("stroke-dasharray:calc(1%)", 300),
+        ("stroke-dasharray:rem(9e99%,9%) log(e,e)", 300),
+        ("stroke-dasharray:calc(1px) banana", 300),
+        (&format!("width:{sizes};height:{sizes}"), 20),
+        (&format!("width:{}", sizes.replace("20px", "auto")), 20),
+        (&format!("width:{sizes} 3"), 20),
+    ] {
+        let one = "<rect width='9' height='9' stroke='red'/>";
+        built(&format!(
+            "<style>rect{{{css}}}</style><defs><g id='a'>{one}</g></defs>{}<use href='#a'/>",
+            one.repeat(count)
+        ));
+        built(&format!("<g style='{css}'>{}</g>", one.repeat(count)));
+    }
+}
+
 /// 文書の見積もり：長さの属性の数学の関数を、鎖の頭の数だけ計算し直す形・大きさを中身で決める文書でも足りる。
 #[test]
 fn math_in_attributes_fits_the_estimate() {
@@ -429,6 +451,116 @@ fn math_in_attributes_fits_the_estimate() {
     }
 }
 
+/// 受け継ぐ長さの、割合の混ざった計算は、使う要素の表示の領域で解く（Chrome 159 と同じ）。破線は要素ごとに計算する。
+#[test]
+fn inherited_math_uses_the_basis_of_each_element() {
+    // 外は 200 × 100（対角 / √2 は 158.11…）、中は 50 × 50（50）
+    let doc = |css: &str, outer: &str, inner: &str| {
+        let line = |s: &str| format!("<path d='M5 25H45' stroke='red' fill='none' style='{s}'/>");
+        format!(
+            "<g style='stroke-width:9px;{css}'>{}<svg x='60' width='50' height='50'>{}</svg><g style='font-size:30px'>\
+             <svg x='120' width='50' height='50'>{}</svg></g></g>",
+            line(outer),
+            line(inner),
+            line(inner)
+        )
+    };
+    let diag = (200.0f64 * 200.0 + 100.0 * 100.0).sqrt() / 2f64.sqrt();
+    for (css, prop, px, pct) in [
+        ("stroke-width:calc(2px + 5%)", "stroke-width", 2.0, 5.0),
+        ("stroke-width:calc(1em - 4%)", "stroke-width", 10.0, -4.0),
+        ("stroke-width:calc(-2px + 5%)", "stroke-width", -2.0, 5.0),
+        ("stroke-width:calc(-20px + 5%)", "stroke-width", -20.0, 5.0),
+        ("stroke-dasharray:9px;stroke-dashoffset:calc(2px + 5%)", "stroke-dashoffset", 2.0, 5.0),
+        ("stroke-dasharray:calc(2px + 5%)", "stroke-dasharray", 2.0, 5.0),
+        ("stroke-dasharray:calc(2px + 5%),3 4%,calc(6)", "stroke-dasharray", 2.0, 5.0),
+        ("stroke-dasharray:calc(-20px + 5%) 5px", "stroke-dasharray", -20.0, 5.0),
+        ("stroke-dasharray:min(9px,8%) max(1px,5%)", "", 0.0, 0.0),
+    ] {
+        let at = |basis: f64| {
+            let v = f64::from(px as f32) + pct * basis / 100.0;
+            let v = if prop == "stroke-dashoffset" { v } else { v.max(0.0) };
+            let more = match css {
+                c if c.contains(",3 4%") => format!(",3 {}px,6", 4.0 * basis / 100.0),
+                c if c.ends_with(" 5px") => String::from(" 5px"),
+                _ => String::new(),
+            };
+            if prop.is_empty() {
+                format!("stroke-dasharray:{}px {}px", (8.0 * basis / 100.0).min(9.0), (5.0 * basis / 100.0).max(1.0))
+            } else {
+                format!("{prop}:{v}px{more}")
+            }
+        };
+        let plain = if css.starts_with("stroke-dasharray:9px") { "stroke-dasharray:9px" } else { "" };
+        assert!(drawn(&doc(css, "", "")) == drawn(&doc(plain, &at(diag), &at(50.0))), "{css}");
+    }
+}
+
+/// CSS の width・height の `calc-size()`（答えは Chrome 159 で測った。`-` は壊れた値）。
+#[test]
+fn calc_size_in_widths() {
+    for (v, want) in [
+        ("calc-size(auto, size + 10px)", "0"),
+        ("calc-size(auto, (size))", "0"),
+        ("calc-size(min-content, max(size,40px))", "0"),
+        ("calc-size(calc-size(auto, size), size + 5px)", "0"),
+        ("calc-size(any, 10px)", "10"),
+        ("calc-size(any, 5px + 10%)", "25"),
+        ("calc-size(any, size)", "-"),
+        ("calc-size(20px, size)", "20"),
+        ("CALC-SIZE( 20px , SIZE*2 )", "40"),
+        ("calc-size(20px, size + 10%)", "40"),
+        ("calc-size(20px, 10%)", "20"),
+        ("calc-size(10%, size + 5px)", "25"),
+        ("calc-size(calc(10% + 5px), size*2)", "50"),
+        ("calc-size(min(20px,50%), size)", "20"),
+        ("calc-size(calc-size(20px, size*2), size + 1px)", "41"),
+        ("calc-size(calc-size(20px, size 3px), size*2)", "40"),
+        ("calc-size(calc-size(any, 5px), size + 5px)", "10"),
+        ("calc-size(20px, (size)*2)", "40"),
+        ("calc-size(20px, min(size,5px))", "5"),
+        ("calc-size(20px, size*size/1px)", "400"),
+        ("calc-size(20px, sign(size)*30px)", "30"),
+        ("calc-size(20px, round(size,30px))", "30"),
+        ("calc-size(20px, clamp(size, 30px, none))", "30"),
+        ("calc-size(20px, size + 1em)", "30"),
+        ("calc-size(2em, size)", "20"),
+        ("calc-size(10vw, size)", "20"),
+        ("calc-size(-20px, size)", "0"),
+        ("calc-size(-20px, size * -1)", "20"),
+        // 式のあとは、閉じのかっこまで見ない
+        ("calc-size(20px, size,)", "20"),
+        ("calc-size(20px, size +1px)", "20"),
+        ("calc-size(20px, size + 1px 3)", "21"),
+        ("calc-size(20px, size (3px) {4})", "20"),
+        ("calc-size(20px, size", "20"),
+        ("calc-size(20px, size+ 1px)", "-"),
+        ("calc-size(20px, size * )", "-"),
+        ("calc-size(20px, size*1px)", "-"),
+        ("calc-size(20px, 5)", "-"),
+        ("calc-size(20px, 0)", "-"),
+        ("calc-size(20px, --x)", "-"),
+        ("calc-size(20px size)", "-"),
+        ("calc-size(20px, size) 5px", "-"),
+        ("calc-size(20px)", "-"),
+        ("calc-size(20, size)", "-"),
+        ("calc-size(0, size + 5px)", "-"),
+        ("calc-size(none, 5px)", "-"),
+        ("calc(calc-size(20px, size))", "-"),
+    ] {
+        let rect = |w: &str, css: &str| format!("<rect width='{w}' height='9' fill='red' style='{css}'/>");
+        let plain = rect(if want == "-" { "77" } else { want }, "");
+        assert!(drawn(&rect("77", &format!("width:{v}"))) == drawn(&plain), "{v} は {want} のはず");
+        let both =
+            format!("<style>@supports (width:{v}) {{ rect {{ fill:blue }} }}</style><rect width='9' height='9'/>");
+        let blue = "<rect width='9' height='9' fill='blue'/>";
+        let black = "<rect width='9' height='9'/>";
+        if !v.ends_with("size") {
+            assert!(drawn(&both) == drawn(if want == "-" { black } else { blue }), "@supports {v}");
+        }
+    }
+}
+
 /// 長さと割合に分けられない式は、書いた要素の基準とほかの基準で使うときだけ断る（黙って違う絵にしない）。
 #[test]
 fn math_that_needs_another_basis_is_refused() {
@@ -460,6 +592,19 @@ fn math_that_needs_another_basis_is_refused() {
     assert!(refused(&format!("{f}<svg width='50' height='50'>{r}</svg>")));
     assert!(!refused(&format!("{f}<svg width='50' height='50'><rect width='9' height='9'/></svg>")));
     assert!(!refused(&format!("{}<svg width='50' height='50'>{r}</svg>", f.replace("10% + 5px", "10%"))));
+    // 受け継ぐ線の太さと位相：基準の違う要素の線に効くときだけ断る
+    for css in ["stroke-width:min(10px,10%)", "stroke-dasharray:3px;stroke-dashoffset:min(10px,10%)"] {
+        let of = |style: &str, stroke: &str| {
+            format!(
+                "<g style='{css}'><path d='M0 5H9' stroke='red'/><svg width='50' height='50'>\
+                 <path d='M0 5H9' stroke='{stroke}' style='{style}'/></svg></g>"
+            )
+        };
+        assert!(refused(&of("", "red")), "{css}");
+        assert!(!refused(&of("", "none")), "{css}");
+        assert!(!refused(&of("stroke-width:2px;stroke-dasharray:none", "red")), "{css}");
+        assert!(!refused(&of("", "red").replace("width='50' height='50'", "width='200' height='100'")), "{css}");
+    }
     // 形の箱は書くときに決まるので、どの式も解ける
     assert!(!refused("<rect width='9' height='9' style='clip-path:circle(min(10px,50%))'/>"));
 }

@@ -349,8 +349,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.ends.capacity() < flow.elems.len() {
             self.ends = MVec::with_capacity(budget, flow.elems.len())?;
         }
-        let later = (block.later as usize).checked_sub(1).and_then(|k| BLOCK_LATERS.get(k));
-        Ok(Composed { flow, block, later: later.map(|&(_, l)| (l, item.node)) })
+        let later = (block.later as usize).checked_sub(1).and_then(|k| BLOCK_LATERS.get(k)).map(|&(_, l)| l);
+        let later = later.or(rows.unfit.then_some(Later::TransformBox));
+        Ok(Composed { flow, block, later: later.map(|l| (l, item.node)) })
     }
 
     /// 要素の数だけの容量のある、空の積み上げを貸す（使い終わったら [`TextMaker::take_back`] で返す。見積もりの段でも同じ確保になるよう、

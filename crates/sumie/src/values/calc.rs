@@ -13,7 +13,7 @@
 use super::{Unit, Values};
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::lex::{Kind, Token, ident_is};
+use crate::css::lex::{Kind, Nest, Token, ident_is};
 use crate::error::Error;
 use crate::math;
 use crate::mem::{MVec, Plain};
@@ -71,6 +71,8 @@ pub(crate) enum Percents {
 pub(crate) struct Scene<'f> {
     pub(crate) percents: Percents,
     pub(crate) px: &'f dyn Fn(f64, Unit) -> Option<f64>,
+    /// `size` という言葉の px（`calc-size()` の式だけ。ほかでは書けない）
+    pub(crate) size: Option<f64>,
 }
 
 /// 計算の途中と結果の値：`v`（px・度・秒・Hz・dppx・割合の数）と長さになる割合の係数 `pct`、それを基準で数にした `full`（割合が
@@ -139,6 +141,11 @@ impl Num {
 
     fn paired(&self) -> bool {
         self.flags & PAIR != 0
+    }
+
+    /// 割合の項だけで、長さの項のない式の答えか（組で書けない式も）。
+    pub(crate) fn is_percentage(&self) -> bool {
+        self.flags & (HAS_PERCENT | HAS_LENGTH) == HAS_PERCENT
     }
 
     /// 値が基準に依るか（組か、組で書けない式か）。
@@ -786,14 +793,20 @@ impl Values<'_, '_> {
         let t = self.peek()?;
         let Some(first) = func_of(self.s, &t) else { return Ok(Read::Other) };
         self.next()?;
-        let x = self.math_body(first, scene)?;
+        let x = self.math_body(first, scene, false)?;
         // 長さでない値に割合が残っていれば、組では書けない
         Ok(x.map_or(Read::Bad, |x| {
             Read::Value(if x.paired() && x.dims != unit_dims(LENGTH) { x.needing_basis() } else { x })
         }))
     }
 
-    fn math_body(&mut self, first: Func, scene: &Scene<'_>) -> Result<Option<Num>, Error> {
+    /// `calc-size()` の 2 つ目の引数を、関数の閉じのかっこまで読む。式のあとの字句は、閉じのかっこまで見ない（Chrome と同じ）。
+    pub(super) fn size_sum(&mut self, scene: &Scene<'_>) -> Result<Option<Num>, Error> {
+        self.math_body(Func::Calc, scene, true)
+    }
+
+    /// `first` は読んだ `(`・`,` の前の関数。`loose` なら、いちばん外の段の式は知らない字句で終わり、閉じのかっこまで飛ばす。
+    fn math_body(&mut self, first: Func, scene: &Scene<'_>, loose: bool) -> Result<Option<Num>, Error> {
         let budget = self.budget;
         let mut stack: MVec<'_, Frame> = MVec::new(budget);
         let mut top = Frame::new(first);
@@ -812,7 +825,12 @@ impl Values<'_, '_> {
                 let x = match t.kind {
                     Kind::Number | Kind::Percentage | Kind::Dimension => self.math_leaf(&t, scene),
                     Kind::Ident if top.take_word(self.s, &t).is_some() => continue,
-                    Kind::Ident => math_constant(self.s, &t).map(|v| Num::made(v, NUMBER, 0)),
+                    Kind::Ident => match scene.size {
+                        Some(px) if ident_is(self.s, t.inner, t.escaped, b"size") => {
+                            Some(Num::made(px, unit_dims(LENGTH), HAS_LENGTH))
+                        }
+                        _ => math_constant(self.s, &t).map(|v| Num::made(v, NUMBER, 0)),
+                    },
                     Kind::LParen | Kind::Function => {
                         let f = if t.kind == Kind::LParen { Some(Func::Calc) } else { func_of(self.s, &t) };
                         // 積み上げといまの段と新しい段で MATH_DEPTH 段まで
@@ -838,6 +856,14 @@ impl Values<'_, '_> {
                     continue;
                 }
                 None => return Ok(None),
+            }
+            let operator = matches!(t.kind, Kind::RParen | Kind::Eof) || b"*/+-".iter().any(|&c| t.is_delim(c));
+            if loose && stack.is_empty() && !operator {
+                self.skip_rest(t)?;
+                return Ok(match top.end_argument(true, budget)? {
+                    Step::Done(x) => Some(x),
+                    _ => None,
+                });
             }
             match t.kind {
                 Kind::Delim if t.is_delim(b'*') || t.is_delim(b'/') => {
@@ -875,6 +901,16 @@ impl Values<'_, '_> {
                 _ => return Ok(None),
             }
         }
+    }
+
+    /// 読んだ字句 `t` から、開いているかっこの閉じまで飛ばす。
+    fn skip_rest(&mut self, mut t: Token) -> Result<(), Error> {
+        let mut nest = Nest::new(self.budget);
+        while t.kind != Kind::Eof && !(t.kind == Kind::RParen && nest.top()) {
+            nest.feed(&t)?;
+            t = self.lex.next()?;
+        }
+        Ok(())
     }
 
     /// 数・割合・単位のある数（有限でない数は ±∞ として読む）。

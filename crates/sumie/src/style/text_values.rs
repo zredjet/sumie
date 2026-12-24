@@ -17,7 +17,8 @@ use crate::error::Error;
 use crate::mem::{Frozen, MVec, Plain};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
 use crate::style::computed::{
-    Axis, Base, Bufs, Computed, FX_CONTENTS, Metric, numbers_of, resolve, unitless_of, upright,
+    Axis, Base, Bufs, Computed, FX_CONTENTS, Metric, carried_code, carried_length, numbers_of, resolve, unitless_of,
+    upright,
 };
 use crate::style::props::{FONT_STRETCH, PROPS, PropertyId, TEXT_PROPS, lookup, prop};
 use crate::style::text::{self, TRANSFORM_NONE, TRIM_NORMAL, VariantSet, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
@@ -94,7 +95,7 @@ pub(crate) struct TextValues {
     pub(crate) angle: f64,
     /// `font-size-adjust` の数（`from-font` なら 0）
     pub(crate) adjust: f64,
-    /// 字の間・語の間（% なら文字の大きさに対する %。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
+    /// 字の間・語の間（% か % の混ざった計算なら、文字の大きさに対するもの。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
     letter: f64,
     word: f64,
     /// `font-size-adjust: from-font` を書いた要素（値を持つ並びの中の番号。書いた要素の書体で数に直してから受け継ぐ）
@@ -206,9 +207,18 @@ impl TextValues {
         self.spacing(self.word, self.word_pct, screen)
     }
 
-    fn spacing(&self, v: f64, pct: u8, screen: f64) -> f64 {
-        let v = if pct != 0 { v * (self.size * screen) / 100.0 } else { v };
+    fn spacing(&self, v: f64, code: u8, screen: f64) -> f64 {
+        let v = if code != 0 { carried_length(code, v).on(Some(self.size * screen)).unwrap_or(0.0) } else { v };
         if v.is_finite() { v } else { 0.0 }
+    }
+
+    /// 字の間か語の間が、割合と長さに分けられない計算（`min(1px, 5%)` など）で、書いた要素と違う文字の大きさでは解けないか。
+    pub(crate) fn unfit_spacing(&self, screen: f64) -> bool {
+        let lost = |code: u8, v: f64| {
+            let l = carried_length(code, v);
+            code != 0 && l.unit == Unit::Split && l.on(Some(self.size * screen)).is_none()
+        };
+        lost(self.letter_pct, self.letter) || lost(self.word_pct, self.word)
     }
 
     /// 飾りの線と、決まった基準線（どれも Chrome と同じ）。箱のない要素（`display: contents`）では自分の線と基準線は効かず、親 `parent` の
@@ -803,7 +813,7 @@ fn slant(buf: &[u8], value: Span, math_at: MathAt<'_>, budget: &Budget<'_>) -> R
     Ok(if angle == 0.0 { (SLANT_NORMAL, 0.0) } else { (SLANT_OBLIQUE, angle) })
 }
 
-/// `letter-spacing`・`word-spacing`：値と % か（解けなければ None：親の値のまま）。
+/// `letter-spacing`・`word-spacing`：値と、% か % の混ざった計算か（[`carried_code`]。解けなければ None：親の値のまま）。
 fn spacing(
     s: &Specified,
     buf: &[u8],
@@ -817,9 +827,9 @@ fn spacing(
     if v.eat_ident(b"normal")? {
         return Ok(Some((0.0, 0)));
     }
-    let Some(l) = v.length(unitless_of(s))? else { return Ok(None) };
-    Ok(match l.unit {
-        Unit::Percent => Some((l.value, 1)),
+    let Some(l) = v.carried(unitless_of(s))? else { return Ok(None) };
+    Ok(match carried_code(l.unit) {
+        code if code != 0 => Some((l.value, code)),
         _ => resolve(upright(l, c.vertical), c.font_size, c.line_height, base, Axis::Diag).map(|x| (x, 0)),
     })
 }

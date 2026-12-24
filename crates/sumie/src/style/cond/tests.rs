@@ -231,7 +231,7 @@ fn many_not_queries_stay_linear() {
 }
 
 /// `@supports` の filter：関数の引数を確かめて Chrome 158 と同じ真偽にする（M4 の単位 B。前は関数があれば分からない）。sumie が
-/// まだ読まない引数（calc など）と、読まない形の色の関数を含むものは分からない。`-webkit-filter` は filter の別名。
+/// まだ読まない引数（`sibling-index()` など）と、読まない形の色の関数を含むものは分からない。`-webkit-filter` は filter の別名。
 #[test]
 fn supports_filter_functions() {
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
@@ -252,7 +252,8 @@ fn supports_filter_functions() {
         ("(-webkit-filter: blur(1px))", Tri::True),
         ("(-webkit-filter: blur(-1px))", Tri::False),
         ("(filter: blur(calc(1px + 2px)))", Tri::True),
-        ("(filter: blur(calc(1px + 2%)))", Tri::Unknown),
+        ("(filter: blur(calc(1px + 2%)))", Tri::False),
+        ("(filter: blur(calc(1px + 1px * sibling-index())))", Tri::Unknown),
         ("(filter: invert(var(--x)))", Tri::True),
         // filter の関数の名前は「読まない関数」に数えないので、ほかのプロパティでは壊れた値（Chrome と同じ）
         ("(fill: blur(1px))", Tri::False),

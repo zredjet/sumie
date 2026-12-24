@@ -124,8 +124,9 @@ pub(crate) const CALL_VAR: u8 = 1;
 pub(crate) const CALL_MATH: u8 = 2;
 
 /// 数学の関数の名前（`values::calc` の表と同じ。試験が照らす）。
-pub(crate) const MATH_NAMES: [&[u8]; 23] = [
+pub(crate) const MATH_NAMES: [&[u8]; 24] = [
     b"calc",
+    b"calc-size",
     b"min",
     b"max",
     b"clamp",

@@ -818,7 +818,7 @@ pub fn calc_value(text: &[u8], percents: u8) -> Option<(u8, f64, f64)> {
         2 => Percents::Of(None),
         _ => Percents::Of(Some(200.0)),
     };
-    let Read::Value(n) = v.math(&Scene { percents, px: &px }).ok()? else { return None };
+    let Read::Value(n) = v.math(&Scene { percents, px: &px, size: None }).ok()? else { return None };
     if !v.at_end().ok()? {
         return None;
     }

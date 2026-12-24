@@ -165,6 +165,8 @@ pub(crate) struct Globals {
     lit_verbs: u64,
     lit_coords: u64,
     dashes: u64,
+    /// 数学の関数のある、いちばん長い破線の値のバイト数
+    max_math_dash: u64,
     /// CSS の `d` の値・`points` の値の最大のバイト数（escape を解いた写しと点の一時の置き場）
     max_css_d: u64,
     max_points: u64,
@@ -424,6 +426,9 @@ fn decl(
             g.decl_work =
                 g.decl_work.saturating_add(read.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.dashes = g.dashes.saturating_add(bytes);
+            if g.times > 1 && contains(value.of(buf), b'(', budget)? {
+                g.max_math_dash = g.max_math_dash.max(bytes);
+            }
             Ok(PathCount::default())
         }
     }
@@ -1518,7 +1523,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS))
         .saturating_add(clip_shapes.saturating_mul(shape_coords(g.max_clip_shape)))
         .saturating_add(g.markers.saturating_mul(cost::SHAPE_COORDS));
-    let dashes = g.dashes;
+    // 数学の関数のある破線は、線を描く節ごとに計算して並べる（値は 2 バイトに 1 つまで）
+    let solved_dashes = if g.max_math_dash == 0 { 0 } else { shapes };
+    let dashes = g.dashes.saturating_add(solved_dashes.saturating_mul((g.max_math_dash / 2).saturating_add(1)));
     let length_size = size_of::<crate::values::Length>() as u64;
     // marker の要素の群（不透明度・clip-path・mask）と、節に付けた marker の記録（節ごとに 1 つまで。C5）
     let groups = e.groups.saturating_add(g.markers);
@@ -1704,6 +1711,13 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(cost::fill(g.gradients.saturating_mul(RESOLVED_BYTES)))
         .saturating_add(grow_work(g.gradients, 4))
         .saturating_add(server_math(g, servers, pendings))
+        .saturating_add(
+            solved_dashes.saturating_mul(
+                g.max_math_dash
+                    .saturating_mul(cost::DECL_BYTE.saturating_mul(g.times))
+                    .saturating_add(cost::OP_STEP.saturating_mul(2)),
+            ),
+        )
         // pattern（C4）：要素を表に積み（属性を名前で引いて読み、子をなめる）、鎖を覚えつきで解く
         .saturating_add(
             g.patterns.saturating_mul(
