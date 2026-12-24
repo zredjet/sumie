@@ -4,9 +4,10 @@
 //! - **持ち分**は値に効く（使い切ると、それ以上当てはめずに続けるので字形が変わる）。版に入る定数で、区切りの字の数だけで決まる
 //! - **1 歩の手間**は `cost::SHAPE_STEP`。見積もりだけに効き、校正で変えてよい
 //!
-//! 1 歩は、lookup を 1 つの字形に当てること・文脈の 1 字形の照合・飛ばした 1 字形・規則の候補 1 つ・状態機械の 1 遷移（O・K）。lookup の
-//! 中身を開いてカバレッジを見るだけの軽い仕事は、[`LIGHT_PER_STEP`] 個で 1 歩（[`Steps::take_light`]）：中身が 2,479 個ある lookup を持つ
-//! 書体（BM Kirang Haerang）があり、1 個を 1 歩にすると、10 字ほどで持ち分を使い切る。
+//! 1 歩は、lookup を 1 つの字形に当てること・文脈の 1 字形の照合・飛ばした 1 字形・2 つ目の値の合った規則の候補 1 つ・状態機械の 1 遷移（O・K）。lookup の
+//! 中身を開いてカバレッジを見るのと、候補の 2 つ目の値を次の字形と比べるだけの軽い仕事は、[`LIGHT_PER_STEP`] 個で 1 歩（[`Steps::take_light`]）：中身が
+//! 2,479 個ある lookup を持つ書体（BM Kirang Haerang）と、1 字に数千の候補がある書体（DecoType Nastaleeq Urdu）があり、1 個を 1 歩にすると、10 字ほどで
+//! 持ち分を使い切る。
 //! 区切りの始めの仕事（lookup を集める・可変の条件・副表に入る）も数える（H）。覚えに当たって仕事をしなかったときも、同じだけ
 //! 引く（[`Steps::take_remembered`]）：引き方が変わると、前に同じ書体の文があったかどうかで字形が変わる。
 
@@ -14,8 +15,8 @@ use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
-/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数）。手元の 787 書体の最大は、1 字あたり
-/// 1,093 歩（8 字の区切り。DecoType Nastaleeq Urdu）と 729 歩（200 字）で、AAT は 429 歩。
+/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数）。手元の書体で多いのは、続け書きの書体の「ب」200 字で、1 字あたり 474 歩
+/// （Noto Nastaliq Urdu Bold）と 327 歩（DecoType Nastaleeq Urdu）。AAT は 429 歩。
 pub(crate) const STEPS_PER_CHAR: u64 = 1024;
 pub(crate) const STEPS_BASE: u64 = 1 << 14;
 /// 字形の数の頭打ち：字の数 × これ ＋ [`GLYPHS_BASE`]（同じく版に入る）。

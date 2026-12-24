@@ -76,6 +76,33 @@ fn show(doc: &Doc, set: &FontSet) -> String {
     })
 }
 
+/// 1 つの組み手で、同じ書体・同じ文字の種類の区切りを左から右・右から左の順に組んでも、計画を使い回さない（どちらの向きでも組む文字で）。
+#[test]
+fn one_shaper_keeps_the_plans_of_both_directions() {
+    let b = budget();
+    let spec = Spec {
+        gsub: layout(&[(b"ltra", 0), (b"rtla", 1)], vec![singles(&[(1, 3)]), singles(&[(1, 4)])]),
+        ..Spec::default()
+    };
+    let set = font_set(&[spec.tables(main("\u{2d30}\u{2d31}xy"))]);
+    let doc = one("\u{2d30}\u{2d31}", |_| {});
+    let none = FamilyNames::new(&b);
+    let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+    let mut docs = TextDocs {
+        selector: &mut FontSelector::new(&b, &set, fallbacks),
+        book: &mut StyleBook::new(&b),
+        variations: &mut Variations::new(&b),
+    };
+    let mut shaper = Shaper::new(&b, &set);
+    let script = Script::all().find(|s| s.tag() == *b"Tfng").unwrap();
+    let mut ids = |rtl| {
+        let whole = WholeItem { chars: TextRange { from: 0, to: 2 }, face: FaceNo(0), script, rtl };
+        let out = shaper.shape_whole(&mut docs, &doc.input(), whole).unwrap();
+        out.glyphs.as_slice().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
+    };
+    assert_eq!([ids(false), ids(true), ids(false)], [[(3, 0), (2, 1)], [(2, 1), (4, 0)], [(3, 0), (2, 1)]]);
+}
+
 /// 値の組 1 つの文。
 fn one(text: &str, set: impl FnOnce(&mut TextStyle)) -> Doc {
     let mut doc = Doc::default();
