@@ -808,6 +808,188 @@ fn only_the_free_widths_are_fitted() {
     assert_eq!(fitted(&fonts, &s, &d, &found).unwrap(), Fit::Unsure);
 }
 
+/// 当てはめの答え：理由つきになる文 `text` の、`free` の字を `by` だけ広げ、`bend` で曲げた答えのもの。
+fn fit_of(fonts: &Fonts, text: &str, add: &dyn Fn(&TextCell, &Walked) -> f64, bend: &Bend) -> Fit {
+    let s = read(ONE, text);
+    let d = drawn_wide(fonts, &s, add, bend);
+    let found = reason_of(fonts, &s, &d).unwrap();
+    assert!(matches!(found, Verdict::Known(..)), "{text}");
+    fitted(fonts, &s, &d, &found).unwrap()
+}
+
+/// 横に伸ばす要素では、伸びも当てはめる：全部の字の幅が違ってよいときは、回した字の縦の長さから、動かない幅が少ししかないときは、行き先を推し量って。
+#[test]
+fn stretches_are_fitted_too() {
+    let fonts = Fonts::embedded().unwrap();
+    let head = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\" lengthAdjust=\"spacingAndGlyphs\"";
+    let hangul =
+        |by: f64| move |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] > '\u{ac00}' { by } else { 0.0 };
+    let turned = format!("{head} rotate=\"4 -6 -20\" textLength=\"300\">\u{d55c}\u{ae00}\u{d55c}\u{ae00}</text>");
+    let many = format!("{head} textLength=\"30000\">A{}</text>", "\u{d55c}".repeat(120));
+    for by in [7.0, -5.0] {
+        for text in [&turned, &many] {
+            assert_eq!(fit_of(&fonts, text, &hangul(by), &as_is), Fit::Good, "{by}：{text}");
+        }
+    }
+    // 決まった幅の和が 0 に近いと、長さからは伸びが決まらない：決まった幅の字のうち、いちばん広い字から直に読む（`h` は間を足すと 1 px より狭い）
+    for known in [" WMi.", " WMi.h"] {
+        let even = format!(
+            "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Sans'\" letter-spacing=\"-13\" textLength=\"200\" \
+             lengthAdjust=\"spacingAndGlyphs\">{known}\u{d55c}\u{d55c}</text>"
+        );
+        assert_eq!(fit_of(&fonts, &even, &hangul(6.0), &as_is), Fit::Good, "{known}");
+    }
+    // 読んだ伸びも、幅が少しだけ違ってよい字では粗いので、繰り返して詰める
+    let rough = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Roboto Flex'\" style=\"font-variation-settings:'wght' 555\" \
+                 textLength=\"12000\" lengthAdjust=\"spacingAndGlyphs\">amber quick folks \u{d55c}</text>";
+    let mixed = |c: &TextCell, w: &Walked| if c.varied { -0.4 * c.unit } else { hangul(6.0)(c, w) };
+    assert_eq!(fit_of(&fonts, rough, &mixed, &as_is), Fit::Good);
+}
+
+/// 主な書体の送りで決まる倍率（`ch-width`）は、可変の書体の送りの丸めの分だけ、ほかの書体の字の幅も変える。足した負の間は、その量を減らさない。
+#[test]
+fn a_rounded_ratio_reaches_the_other_faces() {
+    let fonts = Fonts::embedded().unwrap();
+    let of = |first: &str, adjust: &str, gap: &str| {
+        let text = format!(
+            "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'{first}','Mplus 1p'\" letter-spacing=\"{gap}\" \
+             style=\"font-variation-settings:'wght' 555;font-size-adjust:{adjust}\">a\u{6f22}\
+             <tspan style=\"font-size-adjust:ch-width 0.5\">a</tspan></text>"
+        );
+        let s = read(ONE, &text);
+        let w = s.walk().unwrap();
+        let cells = lay(&fonts, &w, ONE).unwrap();
+        assert!(cells[0].varied == (first == "Roboto Flex") && !cells[1].varied);
+        (roundings(&fonts, &cells, &w, &mains(&fonts, &s, &w, ONE).unwrap())[1], cells[1].size)
+    };
+    let (wide, em) = of("Roboto Flex", "ch-width 0.6", "0");
+    // 送りの半単位（Roboto Flex は 2,048 単位）を、0 の送り（0.6 em）で割った割合
+    let ratio = 0.5 / 2048.0 / 0.6 * em / 20.0;
+    assert!((wide / em - ratio - 0.01 / em).abs() < 1e-5, "{wide} {em} {ratio}");
+    assert!(of("Roboto Flex", "ch-width 0.6", "-15").0 >= wide);
+    // ほかの寸法と、動かない書体では、大きさの切り捨ての分だけ
+    for (first, adjust) in [("Roboto Flex", "cap-height 0.6"), ("Noto Sans", "ch-width 0.6")] {
+        assert!(of(first, adjust, "0").0 < 0.0101, "{first} {adjust}");
+    }
+}
+
+/// 1 まとまりだけのかけらの幅の正負は、sumie の並べ方と違うことがある。
+#[test]
+fn a_lone_cluster_may_turn_positive() {
+    let fonts = Fonts::embedded().unwrap();
+    let text = "<text x=\"300\" y=\"40\" dx=\"0 0 5 5 5\" font-size=\"20\" letter-spacing=\"-30\" \
+                font-family=\"'Noto Mono','Mplus 1p'\" style=\"font-size-adjust:0.6\">Ae\u{304b}\u{3099}e</text>";
+    let kana = |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] == '\u{304b}' { 25.0 } else { 0.0 };
+    let w = read(ONE, text).walk().unwrap();
+    let cells = lay(&fonts, &w, ONE).unwrap();
+    assert!(cells[2].head && cells[2].last && cells[2].piece_chars == 2 && cells[2].to < cells[2].from);
+    assert_eq!(fit_of(&fonts, text, &kana, &as_is), Fit::Good);
+}
+
+/// 違ってよい字は、手前の字の小さいずれを吸わない：半 px より小さくても、積もれば見つかる。
+#[test]
+fn a_free_width_does_not_take_up_the_shift_before_it() {
+    let fonts = Fonts::embedded().unwrap();
+    let text = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono','Mplus 1p'\" \
+                style=\"font-size-adjust:0.6\">A\u{3042}A\u{3042}A\u{3042}A\u{3042}A\u{3042}A</text>";
+    let of = |plain: f64| move |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] == 'A' { plain } else { 4.0 };
+    assert_eq!(fit_of(&fonts, text, &of(0.0), &as_is), Fit::Good);
+    assert_eq!(fit_of(&fonts, text, &of(0.3), &as_is), Fit::Bad);
+}
+
+/// 許す量は、かけらの頭から積もった分を 1 度だけ使える。
+#[test]
+fn an_allowance_is_used_once() {
+    let fonts = Fonts::embedded().unwrap();
+    let text = format!(
+        "<text x=\"2\" y=\"20\" font-size=\"800\" font-family=\"'Roboto Flex'\" \
+         style=\"font-variation-settings:'wght' 555,'wdth' 91\">{}</text>",
+        "n".repeat(60)
+    );
+    // 半単位（この大きさで 0.195 px）の、`first` と `second` 倍を、11 字目と 21 字目に
+    let of = |first: f64, second: f64| {
+        move |c: &TextCell, _: &Walked| {
+            let half = c.unit / 2.0;
+            if c.chars[0] == 10 {
+                first * half
+            } else if c.chars[0] == 20 {
+                second * half
+            } else {
+                0.0
+            }
+        }
+    };
+    assert_eq!(fit_of(&fonts, &text, &of(10.0, 10.0), &as_is), Fit::Good);
+    assert_eq!(fit_of(&fonts, &text, &of(10.0, 20.0), &as_is), Fit::Bad);
+}
+
+/// 幅が決まらない文でも、幅に依らない所（回転・縦の位置・違ってよい初めの字の始まりまで）の違いは認めない。
+#[test]
+fn what_no_width_moves_is_compared_first() {
+    let fonts = Fonts::embedded().unwrap();
+    let head = "<text x=\"300\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\"";
+    let free = |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] > '\u{ac00}' { 6.0 } else { 0.0 };
+    let from = |at: u32, change: fn(&mut TextCell)| {
+        move |cells: &mut [TextCell], _: &Walked| cells.iter_mut().filter(|c| c.chars[0] >= at).for_each(change)
+    };
+    let dots = format!("{head} letter-spacing=\"-40\" dy=\"0 0 30\" rotate=\"10\">AV\u{d55c}\u{ae00}To</text>");
+    let near = format!("{head} letter-spacing=\"-22\" dx=\"0 0 9 9 9\">AV\u{d55c}\u{ae00}To</text>");
+    for text in [&dots, &near] {
+        assert_eq!(fit_of(&fonts, text, &free, &as_is), Fit::Unsure, "{text}");
+        assert_eq!(fit_of(&fonts, text, &free, &from(2, |c| c.origin[0] += 9.0)), Fit::Bad, "{text}");
+        assert_eq!(fit_of(&fonts, text, &free, &from(1, |c| c.origin[0] += 9.0)), Fit::Bad, "{text}");
+    }
+    // 違ってよい初めの字より前の字だけ・1 つ前の塊の全部
+    let second = |cells: &mut [TextCell], _: &Walked| cells[1].origin[0] += 9.0;
+    assert_eq!(fit_of(&fonts, &near, &free, &second), Fit::Bad);
+    let two = format!(
+        "{head}>A\u{d55c}V<tspan x=\"300\" dx=\"0 9 9\" letter-spacing=\"-40\">\u{d55c}\u{ae00}\u{d55c}</tspan></text>"
+    );
+    let before = |cells: &mut [TextCell], _: &Walked| cells[..3].iter_mut().for_each(|c| c.origin[0] += 9.0);
+    assert_eq!(fit_of(&fonts, &two, &free, &as_is), Fit::Unsure);
+    assert_eq!(fit_of(&fonts, &two, &free, &before), Fit::Bad);
+    let turned = |cells: &mut [TextCell], _: &Walked| cells[3].rotate += 3.0;
+    let raised = |cells: &mut [TextCell], _: &Walked| cells[3].origin[1] += 3.0;
+    for bend in [&turned as &Bend, &raised] {
+        let s = read(ONE, &dots);
+        assert!(matches!(judge(&fonts, &s, &drawn_wide(&fonts, &s, &free, bend)).unwrap(), Verdict::Bad(..)));
+    }
+    // 大きく伸ばした多くの字でも
+    let wide = format!(
+        "{head}>AV<tspan dx=\"1.5\" textLength=\"5000\" lengthAdjust=\"spacingAndGlyphs\">{}</tspan></text>",
+        "\u{d55c}n".repeat(20)
+    );
+    assert_eq!(fit_of(&fonts, &wide, &free, &as_is), Fit::Good);
+    let last = |cells: &mut [TextCell], _: &Walked| cells.last_mut().unwrap().origin[0] += 1.6;
+    assert_eq!(fit_of(&fonts, &wide, &free, &last), Fit::Bad);
+}
+
+/// 外の `textLength` は、`x` を書いた後ろの塊があると、中の要素の伸ばす前の幅で、間の詰め方を決める：中の字の幅が全部違ってよく、伸びが見えないと、決められない。回した字があれば
+/// 決まる。詰めると、塊の頭も動く。
+#[test]
+fn a_hidden_stretch_is_not_an_error() {
+    let fonts = Fonts::embedded().unwrap();
+    let head = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\"";
+    let free = |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] > '\u{ac00}' { 6.0 } else { 0.0 };
+    let glyphs = "textLength=\"40\" lengthAdjust=\"spacingAndGlyphs\"";
+    let inner = |more: &str| {
+        format!(
+            "{head} textLength=\"70\"><tspan {glyphs} {more}\u{d55c}\u{ae00}\u{d55c}</tspan><tspan x=\"207\">Tyxo</tspan></text>"
+        )
+    };
+    assert_eq!(fit_of(&fonts, &inner(">"), &free, &as_is), Fit::Unsure);
+    assert_eq!(fit_of(&fonts, &inner("rotate=\"20\">"), &free, &as_is), Fit::Good);
+    // 伸びが決まるか、外に響かなければ、ほかの違いは見つかる
+    let last = |cells: &mut [TextCell], _: &Walked| cells.last_mut().unwrap().origin[0] += 3.0;
+    let alone = format!("{head} {glyphs}>\u{d55c}\u{ae00}<tspan dx=\"1\">\u{d55c}</tspan></text>");
+    for text in [inner("rotate=\"20\">"), inner(">A"), alone] {
+        assert_eq!(fit_of(&fonts, &text, &free, &last), Fit::Bad, "{text}");
+    }
+    // 詰めた長さより広い終わりの字も違ってよいと、`x` を書いた頭も動く
+    let packed = format!("{head} textLength=\"5\">\u{d55c}AV\u{ae00}</text>");
+    assert_eq!(fit_of(&fonts, &packed, &free, &as_is), Fit::Good);
+}
+
 /// 書体を固定しても同じ理由が残る文は、合わない文に数える。
 #[test]
 fn a_reason_left_after_everything_is_an_error() {

@@ -1298,14 +1298,14 @@ const USUAL: [(Reason, f64, f64); 12] = [
     (Reason::Edge, 7.0, 0.0),
     (Reason::Shifted, 71.0, 0.0),
     (Reason::Pulled, 18.0, 0.0),
-    (Reason::Renumbered, 4.0, 0.0),
-    (Reason::Varied, 500.0, 120.0),
+    (Reason::Renumbered, 5.0, 0.0),
+    (Reason::Varied, 501.0, 120.0),
     (Reason::Halved, 14.0, 1249.0),
-    (Reason::Veiled, 3.0, 9.0),
+    (Reason::Veiled, 1.0, 9.0),
     (Reason::Fallback, 0.0, 33.0),
     (Reason::Colored, 384.0, 0.0),
-    (Reason::Adjusted, 199.0, 4.0),
-    (Reason::Neighbor, 3.0, 0.0),
+    (Reason::Adjusted, 198.0, 4.0),
+    (Reason::Neighbor, 4.0, 0.0),
 ];
 /// [`USUAL`] を数えた文の数。
 const COUNTED: [f64; 2] = [25_200.0, 15_120.0];
@@ -1353,7 +1353,7 @@ fn over(v: f64, slack: f64) -> f64 {
 }
 
 /// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`first` はかけらの頭の字、`alone` は 1 字だけのかけら、`across` は、送りの長さで動かない
-/// もの（回転と、回していない字の縦の位置）だけを見る。
+/// もの（回転と、かけらの頭か、回していない字の縦の位置）だけを見る。
 fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool, across: bool) -> f64 {
     let s = c.scale;
     let floor = |v: f64| (f64::from((v * s) as f32) * 64.0).floor() / 64.0 / s;
@@ -1376,7 +1376,9 @@ fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool, across: bool) -> f64
     let turn = over(turn.min(360.0 - turn), 0.0);
     let level = over(p[1] - d.start[1], slack[1]).max(over(q[1] - d.end[1], tick));
     if across {
-        return if c.rotate == 0.0 { turn.max(level) } else { turn };
+        // 回した字でも、かけらの頭は動かない（幅が負なら、始まりと終わりのどちらか）
+        let head = || (c.origin[1] - d.start[1]).abs().min((c.origin[1] - d.end[1]).abs());
+        return turn.max(if c.rotate == 0.0 { level } else { over(if first { head() } else { 0.0 }, tick) });
     }
     let along = over(p[0] - d.start[0], slack[0]).max(over(q[0] - d.end[0], c.stretch * tick));
     turn.max(level).max(along)
@@ -1694,14 +1696,42 @@ fn widened(c: &TextCell) -> f64 {
     if c.stretch > 1.0 { (c.stretch * 2.5e-4).max(c.origin[0].abs() * 1e-5) } else { 0.0 }
 }
 
-/// 送りと大きさの丸め方の違い（[`Reason::Varied`]・[`Reason::Colored`]・[`Reason::Adjusted`]）でずれてよい量。その字がなければ 0。
-fn rounded(fonts: &Fonts, cells: &[TextCell]) -> f64 {
-    let varied = cells.iter().filter(|c| c.varied).map(|c| c.unit * f64::from(c.glyphs) / 2.0);
+/// 送りと大きさの丸め方の違い（[`Reason::Varied`]・[`Reason::Colored`]・[`Reason::Adjusted`]）で、まとまりごとに、幅が違ってよい量。`main` は
+/// [`mains`]。
+fn roundings(fonts: &Fonts, cells: &[TextCell], w: &Walked, main: &[TextCell]) -> Vec<f64> {
     let cut = |px: f64| (px - (px * 64.0).floor() / 64.0) / px;
-    let colored = cells.iter().filter(|c| fonts.colored(c) && c.px > 0.0).map(|c| (c.to - c.from).abs() * cut(c.px));
-    // 書体の寸法の終わりの桁で、大きさの切り捨てが 0.01 px 変わる
-    let adjusted = cells.iter().filter(|c| c.grow != 1.0 && !c.small).map(|c| (c.to - c.from).abs() / 100.0 / c.px);
-    let sum = varied.sum::<f64>() + colored.sum::<f64>() + adjusted.sum::<f64>();
+    let of = |c: &TextCell| {
+        let span = &w.spans[w.owners[c.chars[0] as usize] as usize];
+        // 足した間は、大きさによらない
+        let wide = (c.to - c.from).abs() + span.letter.abs() + span.word.abs();
+        let varied = if c.varied { c.unit * f64::from(c.glyphs) / 2.0 } else { 0.0 };
+        let colored = if fonts.colored(c) && c.px > 0.0 { wide * cut(c.px) } else { 0.0 };
+        if c.grow == 1.0 || c.small || c.px <= 0.0 {
+            return varied + colored;
+        }
+        // 書体の寸法の終わりの桁で、大きさの切り捨てが 0.01 px 変わる。`ch-width` と `ic-width` の倍率は主な書体の送りで決まるので、可変の書体では、
+        // 送りを整数に丸めた分だけ違う（倍率を掛けたあとの送りは、書いた値 × 文字の大きさ）
+        let first = main.iter().find(|m| m.chars[0] == c.chars[0]).filter(|m| m.varied);
+        let ratio = match (span.set.values.adjust, first) {
+            ((3 | 4, v), Some(m)) if v > 0.0 => m.unit / 2.0 / (v * span.size),
+            _ => 0.0,
+        };
+        varied + colored + wide * (0.01 / c.px + ratio)
+    };
+    cells.iter().map(of).collect()
+}
+
+/// `font-size-adjust` の倍率が送りで決まる文（`ch-width`・`ic-width`）の、どの字も主な書体で描いた並べ方。ほかの文では空。
+fn mains(fonts: &Fonts, s: &Sample, w: &Walked, matrix: [f64; 4]) -> Result<Vec<TextCell>, String> {
+    if !w.spans.iter().any(|s| matches!(s.set.values.adjust, (3 | 4, v) if v > 0.0)) {
+        return Ok(Vec::new());
+    }
+    lay(fonts, &retest::with_n(s, w, None)?.walk()?, matrix)
+}
+
+/// [`roundings`] の分だけ、字の位置がずれてよい量。その字がなければ 0。
+fn rounded(cells: &[TextCell], roundings: &[f64]) -> f64 {
+    let sum: f64 = roundings.iter().sum();
     let ticks = cells.iter().filter(|c| c.head).map(|c| 1.0 / 64.0 / c.scale).sum::<f64>();
     if sum > 0.0 { (sum + ticks) * widest(cells) } else { 0.0 }
 }
@@ -1735,7 +1765,7 @@ fn font_names_of(fonts: &Fonts, cells: &[TextCell], d: &DomText) -> (BTreeSet<St
 
 /// [`rounded`] と [`halved`] の量は、許す（字の位置は 1/64 px の目盛りに広げた値なので、合って見えても、箱の幅が 1 目盛り違うことがある）。
 fn sides(fonts: &Fonts, cells: &[TextCell], w: &Walked, d: &DomText) -> Sides {
-    let slack = rounded(fonts, cells) + halved(fonts, cells, w);
+    let slack = rounded(cells, &roundings(fonts, cells, w, &[])) + halved(fonts, cells, w);
     let tiny = |s: &Span| s.from < s.to && s.size * cells[0].scale < 2.0;
     if cells.iter().any(|c| c.rotate != 0.0) || w.spans.iter().any(tiny) {
         return Sides::Skipped;
@@ -1869,15 +1899,11 @@ fn fitted(fonts: &Fonts, s: &Sample, d: &DomText, found: &Verdict) -> Result<Fit
 fn limits(fonts: &Fonts, s: &Sample, w: &Walked, d: &DomText, matrix: [f64; 4]) -> Result<fit::Limits, String> {
     let cells = lay(fonts, w, matrix)?;
     let mut out = fit::Limits::new();
-    let cut = |px: f64| if px > 0.0 { (px - (px * 64.0).floor() / 64.0) / px } else { 0.0 };
-    for c in &cells {
-        let wide = (c.to - c.from).abs();
-        let varied = if c.varied { c.unit * f64::from(c.glyphs) / 2.0 } else { 0.0 };
-        let colored = if fonts.colored(c) { wide * cut(c.px) } else { 0.0 };
-        let adjusted = if c.grow != 1.0 && !c.small && c.px > 0.0 { wide / 100.0 / c.px } else { 0.0 };
+    let roundings = roundings(fonts, &cells, w, &mains(fonts, s, w, matrix)?);
+    for (c, rounding) in cells.iter().zip(roundings) {
         let half = if c.rotate == 0.0 { c.unit / 2.0 } else { c.unit };
         let halved = if c.offset[0] != 0.0 || kerned(fonts, w, c) { half } else { 0.0 };
-        out.insert(c.chars[0], varied + colored + adjusted + halved);
+        out.insert(c.chars[0], rounding + halved);
     }
     let sized = cells.iter().copied().filter(|c| unlike(fonts, w, c)).chain(oversized(fonts, s, w, &cells)?);
     let odd = replaced(fonts, s, w, d, &cells)?.into_iter().chain(sized);
@@ -1951,8 +1977,9 @@ fn reason_of(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> 
     if half > 0.0 && (v < near + half && level(&cells) || chrome_read < near + half && level(&read)) {
         return Ok(Verdict::Known(Reason::Halved, v));
     }
-    let slack = rounded(fonts, &cells) * spread + half;
-    let read_slack = rounded(fonts, &read) * spread + half;
+    let main = mains(fonts, s, w, s.matrix)?;
+    let [slack, read_slack] =
+        [&cells, &read].map(|cells| rounded(cells, &roundings(fonts, cells, w, &main)) * spread + half);
     let fits = slack > half && v < near + slack && level(&cells);
     if fits || read_slack > half && chrome_read < near + read_slack && level(&read) {
         let reason = match () {
@@ -2016,6 +2043,11 @@ fn lone_chars(cells: &[TextCell], w: &Walked, first: u32) -> Vec<u32> {
     lone.flat_map(|c| c.chars[0]..c.chars[1]).collect()
 }
 
+/// `at` より前の字とその始まりが、そこからの字の幅に引かれないか（寄せと、またぐ `textLength` がない）。
+fn steady(w: &Walked, at: u32) -> bool {
+    w.spans.iter().all(|s| s.anchor == 0 && (s.length <= 0.0 || s.to <= at || s.from >= at))
+}
+
 /// 字形のないかけらのせいで、Chrome の DOM の答えか並べ方が違う文か。
 fn tail_reason(cells: &[TextCell], w: &Walked, d: &DomText) -> Option<Reason> {
     let tail = cells.iter().find(|c| c.tail)?.chars[0];
@@ -2031,9 +2063,7 @@ fn tail_reason(cells: &[TextCell], w: &Walked, d: &DomText) -> Option<Reason> {
         || tails > 1
         || (cells.iter().any(|c| c.to < c.from) && w.spans.iter().any(later))
         || !lone_chars(cells, w, first).is_empty();
-    // 残りより前の字は、寄せと `textLength` が後ろの幅に引かれない限り、動かない
-    let still = |s: &Span| s.anchor == 0 && (s.length <= 0.0 || s.to <= tail || s.from >= tail);
-    if w.spans.iter().all(still) && worst(cells, w, d, Look::Before(tail), 0.0).0 >= NEAR {
+    if steady(w, tail) && worst(cells, w, d, Look::Before(tail), 0.0).0 >= NEAR {
         return None;
     }
     let cuts = cells.iter().filter(|c| c.head && c.chars[0] > first).count();
