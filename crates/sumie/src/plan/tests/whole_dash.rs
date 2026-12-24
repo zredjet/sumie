@@ -17,6 +17,7 @@ use crate::fuzzing::{Check, render_ops_limited};
 use crate::geom::stroke::PolyBuf;
 use crate::geom::{PathRef, PathWriter, Transform};
 use crate::mem::MVec;
+use crate::plan::{LoneRect, lone_rect};
 use crate::{PixmapMut, RenderOptions};
 
 fn doc(body: &str) -> String {
@@ -241,7 +242,7 @@ fn looking_for_a_lone_rectangle_is_paid() {
         crate::values::path::path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
         let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
         let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
-        (super::super::is_lone_rect(path, &Transform::IDENTITY, &b).unwrap(), b.work())
+        (lone_rect(path, &Transform::IDENTITY, &b).unwrap(), b.work())
     };
     let n = 20_000u64;
     let (dots, zeros, moves) = ("h.001".repeat(n as usize), "h0".repeat(n as usize), "M1 1".repeat(n as usize));
@@ -253,7 +254,7 @@ fn looking_for_a_lone_rectangle_is_paid() {
         format!("M30 20H90V75H30z{closes}"),
     ] {
         let (rect, work) = walk(&d);
-        assert!(rect && work >= n * super::super::LONE_RECT_STEP, "{} {work}", &d[..20]);
+        assert!(rect == LoneRect::Only && work >= n * super::super::LONE_RECT_STEP, "{} {work}", &d[..20]);
         for at in
             ["stroke-dasharray=\"1000\"", "stroke-dasharray=\"3 2\"", "stroke-dasharray=\"1000\" pathLength=\"9\""]
         {
@@ -271,9 +272,9 @@ fn looking_for_a_lone_rectangle_is_paid() {
     let (dash, solid) = (more("stroke-dasharray=\"1000\""), more(""));
     assert!(dash >= solid + 1000 * super::super::LONE_RECT_STEP, "{dash} {solid}");
     let (rect, work) = walk(&format!("M30 20L40 30{dots}"));
-    assert!(!rect && work <= 2 * super::super::LONE_RECT_STEP, "{work}");
+    assert!(rect == LoneRect::No && work <= 2 * super::super::LONE_RECT_STEP, "{work}");
     let (rect, work) = walk(&"M30 20H90V75H30z".repeat(1000));
-    assert!(!rect && work <= 7 * super::super::LONE_RECT_STEP, "{work}");
+    assert!(rect == LoneRect::No && work <= 7 * super::super::LONE_RECT_STEP, "{work}");
 }
 
 /// 見積もり ≥ 実際・範囲 = 全体の切り出しなどの約束（[`render_ops_limited`]）。
@@ -491,6 +492,7 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     for (d, dash) in [
         ("M12 12L42 52V12", "4 45.999963379 .000158691 500"),
         ("M12 12L42 52v-.00012207H52", "4 45.999963379 .000158691 500"),
+        ("M12 12L42 52v-.00012207", "4 45.999963379 500"),
     ] {
         let want = format!("{}{}", solid("M12 12l2.4 3.2"), solid("M42 52l.0036 -.0152"));
         let gap = furthest(&wide(d, dash), &want);
@@ -619,6 +621,51 @@ fn a_dash_boundary_next_to_the_start_corner() {
         |d: &str, v: &str| path(d, &format!("{at} pathLength=\"100\" stroke-dasharray=\"0 {v} {v} {v}\""), "");
     for d in ["M42 14L70 66H14z", "M42 18L66 42L42 66L18 42z"] {
         assert!(furthest(&sevenths(d, "14.28571"), &sevenths(d, "14.2857")) <= 8, "{d}");
+    }
+    // 曲線で始まる形でも、点はまとめる
+    let curve = "M20 20Q70 10 60 50L38 66z";
+    assert!(furthest(&sevenths(curve, "14.28571"), &sevenths(curve, "14.2857")) <= 8);
+    // 長方形ではまとめず、軸に沿ったまま（閉じない同じ形と同じ。閉じたあとに移動が残っても）。ほかに線があれば、まとめる
+    for join in ["stroke-linejoin=\"round\"", "stroke-linejoin=\"bevel\"", "stroke-miterlimit=\"1\""] {
+        // 先が短いときと、短い線分より少し長いとき
+        for dash in [".00003 139.99994 500 1", ".00010376 139.999841309 500 1"] {
+            let of = |d: &str| path(d, &format!("{at} {join} stroke-dasharray=\"{dash}\""), "");
+            let open = of("M16 18H56V48H16V18");
+            for tail in ["z", "zz", "zM5 5", "zm0 0", "zh0"] {
+                assert!(furthest(&of(&format!("M16 18H56V48H16{tail}")), &open) <= 1, "{join} {dash} {tail}");
+            }
+            assert!(furthest(&of("M16 18H56V48H16zM4 56H4.001"), &of("M16 18H56V48H16V18M4 56H4.001")) > 100, "{join}");
+        }
+        let sevenths = |end: &str| {
+            let at =
+                format!("{at} {join} pathLength=\"100\" stroke-dasharray=\"14.28571\" stroke-dashoffset=\"-42.85714\"");
+            path(&format!("M17 20H65V60H17{end}"), &at, "")
+        };
+        assert!(furthest(&sevenths("z"), &sevenths("V20")) <= 1, "{join}");
+    }
+    // 最後の部分につなぐ点も、その始めの点から見て短ければ落とす（始めの短い線分が角を挟んでも）
+    for cap in ["butt", "square"] {
+        let of = |d: &str| {
+            let at = format!("stroke-width=\"12\" stroke-linecap=\"{cap}\" stroke-dasharray=\"20 113.0376167\"");
+            path(d, &at, "")
+        };
+        assert!(furthest(&of("M20 20v.00007L62 40L20 60z"), &of("M20 20L62 40L20 60z")) <= 4, "{cap}");
+    }
+    // 最初の部分が曲線の中で終わる（曲線で始まる・線のあとに曲線）ときは、最後の部分がない形と同じ
+    for (d, ends) in [
+        ("M20 20A20 20 0 0 1 40 40V60H20z", ["0.4480", "2.6880", "22.4000"]),
+        ("M20 20H40A20 20 0 0 1 60 40V60H20z", ["15", "16.6000", "28.0000"]),
+    ] {
+        for cap in ["butt", "square"] {
+            for e in ends {
+                let of = |rest: &str| {
+                    let at = format!("stroke-width=\"12\" stroke-linecap=\"{cap}\" pathLength=\"100\"");
+                    path(d, &format!("{at} stroke-dasharray=\"{e} {rest}\""), "")
+                };
+                let last = of(&format!("{:.6} 500 1", 100.0 - e.parse::<f64>().unwrap() - 0.00002));
+                assert!(furthest(&last, &of("500")) <= 4, "{d} {cap} {e}");
+            }
+        }
     }
     // 手前と先の長さを 1/16384 の .6 倍と、.8・2 倍にした、周が 120 の三角の始めの角
     for (dash, dot) in

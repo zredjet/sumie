@@ -1671,7 +1671,7 @@ const EDGE_WORK: u64 =
     push_cost(size_of::<Edge>() as u64).saturating_add(cost::OP_STEP.saturating_mul(2)).saturating_add(cost::PLAN_EDGE);
 /// 点 1 つを置き場に足す手間（折れ線の置き場は点と滑らかな点の印を並べて足す）。
 const POINT_WORK: u64 = push_cost(size_of::<Point>() as u64).saturating_add(push_cost(1));
-/// 道の全体が長方形 1 つかを見る歩きの、節 1 つの手間（点 2 つの写しと向きの比べ。[`is_lone_rect`]）。
+/// 道の全体が長方形 1 つかを見る歩きの、節 1 つの手間（点 2 つの写しと向きの比べ。[`lone_rect`]）。
 const LONE_RECT_STEP: u64 = cost::OP_STEP.saturating_mul(2);
 
 /// 描く段の手間の式（`cost` に置いたもの。範囲の見積もりと同じ口）。
@@ -2137,7 +2137,7 @@ fn bound_node(
             // 頂点の継ぎ目を見る回（両側）と、破線の区間ごとの払い・閉じた部分パスの最初の部分をつなぐ写し
             let vertex_calls = dedup.saturating_mul(2);
             let dash_segs = if dash_pieces > 0 { v.saturating_add(s).saturating_mul(passes) } else { 0 };
-            // 道の全体が長方形 1 つかを見る歩き（[`is_lone_rect`]）
+            // 道の全体が長方形 1 つかを見る歩き（[`lone_rect`]）
             let rect_segs = if dashes.is_empty() { 0 } else { c.segs };
             let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
             // 位相を進める手間と、区間ごとに見えない所を飛ばす手間（前と後ろで 2 度まで）
@@ -4853,8 +4853,10 @@ fn stroke_edges(
     let mut sink = EdgeSink { edges, t: to_dev, first: None, prev: None, budget: budget_ref(budget) };
     // 閉じた部分パスの全体が 1 本の破線に入るときの始めの角（[`joins_whole_dash`]）
     poly.keep_skips = dashes.is_some();
-    let dashes = dashes.map(|d| d.with_near(NEAR / Spots::new(t, &mode.space, false).scale));
-    let whole_open = dashes.is_some() && !joins_whole_dash(path, &mode.space, &pen, budget)?;
+    let rect = if dashes.is_some() { lone_rect(path, &mode.space, budget)? } else { LoneRect::No };
+    let near = NEAR / Spots::new(t, &mode.space, false).scale;
+    let dashes = dashes.map(|d| d.with_near(near).with_rect(rect != LoneRect::No));
+    let whole_open = dashes.is_some() && !joins_whole_dash(rect, &pen);
     // round の継ぎ目の点の残り：制御多角形の曲がる角の和から、見積もりと同じ式で（区間ごとに払う）
     // （滑らかな点の外側は継ぎ目の形に依らず円弧なので、どの継ぎ目でも求める。ADR-101）
     let stroke_space = mode.space;
@@ -4922,20 +4924,29 @@ fn is_lone_line(path: PathRef<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
 }
 
 /// 閉じた部分パスの全体が 1 本の破線に入るとき、始めの角をつなぐか（つながなければ、始めの点で始まり終わる開いた線）。
-/// つなぐのは、道の全体が軸に沿う長方形 1 つだけのとき（[`is_lone_rect`]）。そのとき Chrome の絵は、つないだ線と、両端に端の
+/// つなぐのは、道の全体が軸に沿う長方形 1 つだけのとき（[`LoneRect::Only`]）。そのとき Chrome の絵は、つないだ線と、両端に端の
 /// ある開いた線を重ねたもの：butt の端は何も足さず、直角の miter はどの端も覆うので、つないだ線と同じになる。ほかの
 /// 継ぎ目は、丸い端と四角い端が覆うので、開いた線と同じになる（どれも Chrome 159 の出力から）。
-fn joins_whole_dash(path: PathRef<'_>, space: &Transform, pen: &Pen, budget: &Budget<'_>) -> Result<bool, Error> {
+fn joins_whole_dash(rect: LoneRect, pen: &Pen) -> bool {
     // 直角の miter の比は √2（継ぎ目を作るときと同じ式）
     let miter = pen.join == Join::Miter && pen.miter_limit >= 1.0 && pen.miter_limit * pen.miter_limit >= 2.0;
-    if pen.cap == Cap::Butt || miter { is_lone_rect(path, space, budget) } else { Ok(false) }
+    rect == LoneRect::Only && (pen.cap == Cap::Butt || miter)
 }
 
-/// 道の全体が、軸に沿う長方形を 1 周して閉じた部分パス 1 つだけか（頭に続く移動と、閉じのあとの、始めの点での長さ 0 の
-/// 閉じた部分パス（`zz`・`zm0 0z`・`zh0z`）はよい）。線を作る座標系（`space` で写した点）の f32 の座標で見る。始めの点は
-/// 辺の途中でもよく、辺の途中に点があってもよいが、戻る辺・曲線・ほかの部分パス・末尾の移動があれば違う（どれも Chrome
-/// 159 の出力から）。見る箱に依らず道だけで決める。違うと分かった所で止まり、節ごとに [`LONE_RECT_STEP`] を払う。
-fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
+/// 道が、軸に沿う長方形 1 つか（[`lone_rect`]）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LoneRect {
+    No,
+    /// 線は長方形 1 つだけだが、閉じたあとに移動か、始めの点での長さ 0 の閉じない線が残る（`zM5 5`・`zm0 0`・`zh0`）
+    Trailed,
+    /// 長方形 1 つだけ（閉じのあとの、始めの点での長さ 0 の閉じた部分パス（`zz`・`zm0 0z`・`zh0z`）はよい）
+    Only,
+}
+
+/// 道が、軸に沿う長方形を 1 周して閉じた部分パス 1 つか（頭に続く移動はよい）。線を作る座標系（`space` で写した点）の f32 の
+/// 座標で見る。始めの点は辺の途中でもよく、辺の途中に点があってもよいが、戻る辺・曲線・ほかの部分パスがあれば違う（どれも
+/// Chrome 159 の出力から）。見る箱に依らず道だけで決める。違うと分かった所で止まり、節ごとに [`LONE_RECT_STEP`] を払う。
+fn lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Result<LoneRect, Error> {
     let at = |p: Point| {
         let p = space.apply(p);
         (p.x as f32, p.y as f32)
@@ -4972,7 +4983,7 @@ fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Re
                 closed = true;
                 (a, b)
             }
-            _ => return Ok(false),
+            _ => return Ok(LoneRect::No),
         };
         drew = true;
         let ((ax, ay), (bx, by)) = (at(a), at(b));
@@ -4992,14 +5003,14 @@ fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Re
                     3
                 }
             }
-            (false, false) => return Ok(false),
+            (false, false) => return Ok(LoneRect::No),
         };
         match dir.map(|p| d.wrapping_sub(p) & 3) {
             Some(0) => {}
             Some(t) => {
                 // 戻る辺・逆に曲がる角・2 周目
                 if t == 2 || turn.is_some_and(|u| u != t) || sides >= 5 {
-                    return Ok(false);
+                    return Ok(LoneRect::No);
                 }
                 turn = Some(t);
                 sides = sides.saturating_add(1);
@@ -5008,7 +5019,11 @@ fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Re
         }
         dir = Some(d);
     }
-    Ok(closed && moved.is_none() && sides >= 4)
+    Ok(match moved {
+        _ if !closed || sides < 4 => LoneRect::No,
+        Some(_) => LoneRect::Trailed,
+        None => LoneRect::Only,
+    })
 }
 
 /// 細い線の区間を作る条件（ペン・破線・破線の部分を落とす箱・タイルの格子・平坦化の届く幅）。

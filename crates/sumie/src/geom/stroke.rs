@@ -877,6 +877,9 @@ pub(crate) struct Dashes<'a> {
     /// 見分けられないほど短い線分の、x と y の差の上限（線を作る座標系。細い線では 0）。部分の始めか終わりが角からこれより
     /// 近ければ、間の短い線分は使わない（呼び手が落とす短い線分と同じ決まり。ADR-262）
     near: f64,
+    /// 道の線が、軸に沿う長方形 1 つだけか。始めの角のすぐ手前で始まる最後の部分を、角をまたぐ斜めの線にしない（Chrome 159 の
+    /// 出力から。ADR-262）
+    rect: bool,
 }
 
 /// `pathLength` のある破線で、位相が並びの境にあるとみなす近さ（合計に対する比）。並びと位相に倍を掛けて丸めた値どうしの
@@ -943,6 +946,7 @@ impl<'a> Dashes<'a> {
             metric: None,
             lone: false,
             near: 0.0,
+            rect: false,
         }))
     }
 
@@ -959,6 +963,11 @@ impl<'a> Dashes<'a> {
     /// 見分けられないほど短い線分の長さ（[`Dashes::near`]）。
     pub(crate) fn with_near(self, near: f64) -> Dashes<'a> {
         Dashes { near, ..self }
+    }
+
+    /// 道の線が、軸に沿う長方形 1 つだけか（[`Dashes::rect`]）。
+    pub(crate) fn with_rect(self, rect: bool) -> Dashes<'a> {
+        Dashes { rect, ..self }
     }
 
     /// `a` と `b` の間が見分けられないほど短いか。
@@ -1001,8 +1010,8 @@ pub(crate) type VisibleFn<'f> = &'f dyn Fn(Point, Point) -> Option<(f64, f64)>;
 /// でなければ閉じた線として描く（道の全体が軸に沿う長方形 1 つで、端が butt か、直角の miter が効くとき。呼び手が決める）。
 /// 見分けられないほど短い線分は、呼び手が折れ線から落とし、[`Poly::skips`] に入れておく：長さは進め、部分の中では、部分に
 /// 最後に残した点から見て短ければ落とす（角のすぐ手前で始まる・すぐ先で終わる部分も同じ）。落とした線分だけの部分は、始めから
-/// 終わりまでの 1 本の線になる。閉じた部分パスの始めの角も、最初の部分がすぐ先で終わるか最後の部分がすぐ手前で始まるなら
-/// つながない。ただし最後の部分がすぐ手前で始まる形は、`whole_open` でなければつなぐ（ADR-262）。長さ 0 の
+/// 終わりまでの 1 本の線になる。閉じた部分パスの始めの角も同じ：最初の部分がすぐ先で終わるなら角で終わり、最後の部分がすぐ手前で
+/// 始まるなら角の点を落として最初の部分につなぐ（`whole_open` でなければ、角も描く。ADR-262）。長さ 0 の
 /// 部分パス（同じ点だけ）は、開いていても閉じていても描かない。ただし道の全体が線 1 本だけなら（[`Dashes::with_lone`]）、頭の
 /// 位相が線の部分にあれば点を描く（どちらも Chrome と同じ）。区間の長さが有限でないか、境の足し算が進まなければ（破線の値が
 /// 区間の長さに比べて小さすぎる）、その部分パスの残りを分けない。
@@ -1385,25 +1394,36 @@ pub(crate) fn dash_polyline(
         return Ok(());
     }
     let mut joins = hold_head && !head.is_empty() && !ends_at_start;
-    // 最後の部分のつなぐ相手は、いまの部分の点の後に足す（始めの点を 2 度入れない）
-    let append = |buf: &mut PolyBuf<'_>, head: &mut PolyBuf<'_>| -> Result<(), Error> {
-        buf.append_from(head.view(), 1, budget)?;
+    // 最後の部分のつなぐ相手（最初の部分の `at` 番目の点から後ろ）を、いまの部分の点の後に足す
+    let append = |buf: &mut PolyBuf<'_>, head: &mut PolyBuf<'_>, at: usize| -> Result<(), Error> {
+        buf.append_from(head.view(), at, budget)?;
         buf.end_dir = head.end_dir;
         buf.last_ahead = head.last_ahead;
         Ok(())
     };
     if on && let Some(p) = loose {
-        // 落とした線分だけの、最後の部分：つながないなら 1 本の線。始めの点につなぐなら、長方形だけは始めの角も描く。ほかは
-        // 途中の角をまたぐ部分と同じで、始めの点を落として最初の部分につなぐ（曲線で始まるなら、最初の部分だけを描く）
+        // 落とした線分だけの、最後の部分：つながないなら 1 本の線。始めの点につなぐなら、長方形で角の継ぎ目が見えるときは、
+        // 始めの角も描く。ほかは途中の角をまたぐ部分と同じで、始めの点を落として最初の部分につなぐ。ほかの長方形と、曲線で
+        // 始まるときは、最初の部分だけを描く
         let curved = line.flag_at(0) == INTERIOR || line.flag_at(ring_next(0, np)) == INTERIOR;
         if !joins {
             buf.push(p, false)?;
             (buf.start_dir, buf.first_behind) = (None, None);
         } else if !whole_open {
             buf.push_flag(first, line.flag_at(0))?;
-        } else if !head_ends && (head_loose || !curved) {
+        } else if !head_ends && !dashes.rect && (head_loose || !curved) {
             (buf.start_dir, buf.first_behind) = (None, None);
-            append(buf, head)?;
+            // 最初の部分の点も、いまの部分の始めの点から見て短ければ落とす（終わりの点は残す）
+            let from = buf.pts.last().copied().unwrap_or(first);
+            let mut at = 1usize;
+            while at.saturating_add(1) < head.len()
+                && head.view().flag_at(at) != INTERIOR
+                && head.pts.get(at).is_some_and(|&q| near(from, q))
+            {
+                budget.spend(cost::OP_STEP)?;
+                at = at.saturating_add(1);
+            }
+            append(buf, head, at)?;
             head.clear();
             if buf.len() == 2 {
                 buf.end_dir = None;
@@ -1420,7 +1440,7 @@ pub(crate) fn dash_polyline(
         if joins {
             // 最後の部分（始めの点で終わる）に最初の部分をつなぐ（すぐ先までの短い線なら何も足さない）
             if !head_loose {
-                append(buf, head)?;
+                append(buf, head, 1)?;
             }
             head.clear();
         }
