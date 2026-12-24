@@ -447,8 +447,18 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             marks: MarkRule::Plain,
             hebrew_forms: false,
         };
-        let (ways, parts, turned) = (Ways::PLAIN, MVec::new(budget), MVec::new(budget));
-        Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts, turned }
+        Normalizer {
+            budget,
+            set,
+            no: FaceNo(0),
+            face: None,
+            ways: Ways::PLAIN,
+            item,
+            toned: false,
+            cluster: 0,
+            parts: MVec::new(budget),
+            turned: MVec::new(budget),
+        }
     }
 
     /// 区切りを替える：書体と、その組み方と、区切りが決めるもの。
