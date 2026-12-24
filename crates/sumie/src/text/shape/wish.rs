@@ -5,7 +5,7 @@
 
 use super::super::caps::CapsWay;
 use super::super::input::{CapsVariant, FeatureValue, Kerning, TextRendering, TextStyle, single, variants};
-use super::super::item::TextItem;
+use super::super::item::{TextItem, beside};
 use super::super::normalize::NormChar;
 use super::super::ot::plan::{FeatureRange, FontFeature, Plan, Side};
 use super::super::trim::{Punct, PunctShapes};
@@ -150,7 +150,8 @@ fn is_digit(c: char) -> bool {
 /// 字の範囲だけに当てる feature を、名前・始まりの順に `out` に並べる（番号は `norm` の中の番号）：
 ///
 /// - `calt`：ハングルの字母（音節の字と、字母でない字は除く）。値の 1 の桁だけを落とす（`hb-shape` 15.2.0・Chrome 159）
-/// - `halt`：詰める約物（`trims` はもとの字ごと）。`shapes` があれば（書体が `chws` を持つ）、続けて組む範囲の端の字だけ
+/// - `halt`：詰める約物（`trims` はもとの字ごと）。`shapes` があれば（書体が `chws` を持つ）、続けて組む範囲の端の字だけ。この書体が持たずに
+///   後ろの書体へ回る字（[`TextItem::beside`] の側）の隣は、端とみない：この書体では「ない字」が続いていて、`chws` に当たらない（Chrome 159）
 /// - `frac`・`numr`・`dnom`：両側に数字のある U+2044 と、その数字の続き。続く分数は、間の数字をどちらも使う（`hb-shape` 15.2.0）
 /// - `ljmo`・`vjmo`・`tjmo`：1 字の音節にならなかった、初声・中声（・終声）の続き（`hb-shape` 15.2.0）
 ///
@@ -165,10 +166,13 @@ pub(super) fn ranged_features(
 ) -> Result<(), Error> {
     let halts = |n: &NormChar| {
         let own = usize::try_from(n.source).ok().and_then(|k| trims.get(k)).copied().unwrap_or(false);
-        // `chws` を持つ書体では、開きは区切りの頭、閉じは区切りの終わりだけ
-        let edge = shapes.is_none_or(|s| match s.classify(n.c) {
-            Punct::WideOpen | Punct::NarrowOpen => n.source == item.chars.from,
-            _ => n.source.checked_add(1) == Some(item.chars.to),
+        // `chws` を持つ書体では、開きは区切りの頭、閉じは区切りの終わりだけ。並びで後ろの書体へ回る字の隣（一緒に組む側）は、範囲の中
+        let edge = shapes.is_none_or(|s| {
+            let (at, side) = match s.classify(n.c) {
+                Punct::WideOpen | Punct::NarrowOpen => (n.source == item.chars.from, beside::BEFORE),
+                _ => (n.source.checked_add(1) == Some(item.chars.to), beside::AFTER),
+            };
+            at && item.beside & side == 0
         });
         own && edge && n.source >= item.chars.from && n.source < item.chars.to
     };

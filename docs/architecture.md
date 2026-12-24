@@ -1467,7 +1467,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     後に書いた値で 0 でないか、`font-variant-east-asian` に `proportional-width` があれば）、印を付けない（`trim-start` の頭も）。隣の字の
     組と、書体がその feature を持つかは見ない。書体の `GPOS` に `chws` があるときは、
     `halt` を当てる側（`shape::wish`）が分ける：続けて組む範囲の中の組は `chws` が詰め、範囲の端（書体・値の組の境）と `trim-start` の頭だけを、
-    印のとおりに `halt` で詰める。`chws` を当てるのは、`text-spacing-trim` が `space-all` でなく、`palt` も `halt` も 0 でない値で書いて
+    印のとおりに `halt` で詰める。並びで後ろの書体へ回る字の隣（`TextItem::beside` の側）は、「ない字」が続く範囲の中なので、端とみずに詰めない。`chws` を当てるのは、`text-spacing-trim` が `space-all` でなく、`palt` も `halt` も 0 でない値で書いて
     いないとき（ほかの 7 つの feature と `proportional-width` では止まらない。`"halt" 0` でも止まらず、詰める）で、`font-feature-settings` に `chws` を書けば、その値が勝つ
     （Chrome 159 の実測。自作の書体）
   - 小型の大文字（`text::caps`）：書体の feature で 3 つに分かれる（`CapsWay`）。値の feature があれば全部の字に当て、なくても代わりの feature

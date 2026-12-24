@@ -745,6 +745,34 @@ fn chws_replaces_halt_inside_a_run() {
     assert_eq!(quote(&[(b"halt", 1)]), "0:1+207 2+314");
 }
 
+/// `chws` を持つ書体は、並びで後ろの書体へ回る字の隣では詰めない（続けて組む範囲の中で「ない字」が続く）。並びで前の書体が描く字の隣は範囲の端で、
+/// `halt` が詰める。`chws` がなければ、どちらの隣でも詰める（Chrome 159）。
+#[test]
+fn chws_keeps_the_side_facing_a_later_font() {
+    let show = |chws: bool, families: &[&str], text: &str| {
+        let chws = chws.then(|| (*b"chws", vec![2]));
+        let features: Vec<_> = chws.into_iter().chain([(*b"halt", vec![0, 1])]).collect();
+        let lookups = vec![widen(1, -100), widen(2, -100), pairs(&[])];
+        let spec = Spec { gpos: Some(LayoutSpec::simple(&features, lookups)), ..Spec::default() };
+        // 閉じは左、開きは右に寄せた墨
+        let main = spec.tables(boxes("」「", &[Some([0, 0, 100, 100]), Some([200, 0, 300, 100])]));
+        let set = font_set(&[main, char_font("Fall", "Regular", 400, "『』")]);
+        let mut doc = Doc::default();
+        let s = doc.style(families, "", |_| {});
+        doc.text(s, text);
+        self::show(&doc, &set)
+    };
+    for (families, chws, [open, close]) in [
+        (["Main", "Fall"], true, [314, 307]),
+        (["Main", "Fall"], false, [214, 207]),
+        (["Fall", "Main"], true, [214, 207]),
+        (["Fall", "Main"], false, [214, 207]),
+    ] {
+        assert_eq!(show(chws, &families, "』「"), format!("1:2+314|0:2+{open}"), "{families:?} {chws}");
+        assert_eq!(show(chws, &families, "」』"), format!("0:1+{close}|1:2+314"), "{families:?} {chws}");
+    }
+}
+
 /// `trak` は、旗の組の 2 つ目と、つないだ絵文字の後ろの字の前では足さない。
 #[test]
 fn track_counts_treat_flags_and_joined_pictures_as_one() {
