@@ -614,8 +614,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
             if let Some(p) = &mut part {
                 p.sized = u32::from(tall.is_some());
             }
-            let tall = tall.unwrap_or((0.0, 0.0));
-            let (shape, drawn) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
+            let shift = tall.map_or((0.0, 0.0), |(up, _, s)| piece_shift(piece, turn, up, s));
+            let tall = tall.map_or((0.0, 0.0), |(up, down, s)| (up / s, down / s));
+            let (shape, drawn) = self.add_glyphs(piece, (turn, shift), (shaped, layout), &mut block.warn)?;
             let own = reference_box(piece, turn, tall, &shape);
             if own.has_area() {
                 block.bounds = block.bounds.union(&own);
@@ -641,9 +642,10 @@ impl<'b> TextMaker<'_, '_, 'b> {
         self.parts.push(p)
     }
 
-    /// かけらの箱の高さ（基準線から上と下。ユーザー単位）：要素の値の主な書体の高さに、画面での大きさを掛けて別々に四捨五入し、画面への
-    /// 倍率で割る（B13）。代わりの書体で描く字や、縮めた大文字でも変わらない。画面での大きさが 0 なら None。
-    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<Option<(f64, f64)>, Error> {
+    /// かけらの箱の高さ（基準線から上と下。画面の px の整数）と、画面への倍率：要素の値の主な書体の高さに、画面での大きさを掛けて別々に
+    /// 四捨五入する（B13。倍率で割ると、ユーザー単位の高さになる）。代わりの書体で描く字や、縮めた大文字でも変わらない。画面での大きさが
+    /// 0 なら None。
+    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<Option<(f64, f64, f64)>, Error> {
         let input = self.values.input(rows);
         let Some(style) = input.style(style) else { return Ok(None) };
         let MainFont { face, coords, scale: adjust, .. } =
@@ -665,7 +667,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
             up += round((up + down) * 0.15);
         }
-        Ok(Some((up / s, down / s)))
+        Ok(Some((up, down, s)))
     }
 
     /// 送りの箱（まとまりごとの送り × その書体の高さ。丸めない）を足す。
@@ -697,11 +699,11 @@ impl<'b> TextMaker<'_, '_, 'b> {
     }
 
     /// かけらの字形を項目にして、字の形の箱（かけらの中の u・v）と、描きうる所の箱（`text` の座標系）を返す。描きうる所は、描く変形そのもので
-    /// 写す：かけらの原点が巨大でも、丸めで字の幅が消えない。
+    /// 写す：かけらの原点が巨大でも、丸めで字の幅が消えない。項目と描きうる所は `shift`（[`piece_shift`]）だけずらし、字の形の箱はずらさない。
     fn add_glyphs(
         &mut self,
         piece: &TextPiece,
-        turn: (f64, f64),
+        (turn, shift): ((f64, f64), (f64, f64)),
         (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
         warned: &mut u32,
     ) -> Result<(Rect, Rect), Error> {
@@ -737,9 +739,10 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 }
             };
             bounds = bounds.union(&shape_box(piece, turn, (placed.x, placed.y), look.size, &swollen(&rec, 1.0)));
-            let to = Transform { a, b, c, d, e: placed.x, f: placed.y };
+            let (x, y) = (placed.x + shift.0, placed.y + shift.1);
+            let to = Transform { a, b, c, d, e: x, f: y };
             drawn = drawn.union(&swollen(&rec, BOLD_MITER).transformed(&to));
-            self.glyphs.push(GlyphItem { outline, linear: no, x: placed.x, y: placed.y })?;
+            self.glyphs.push(GlyphItem { outline, linear: no, x, y })?;
         }
         let n = self.index(self.glyphs.len())?.saturating_sub(from);
         if n != 0 {
@@ -789,6 +792,21 @@ fn settle_places<'b>(
     let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice());
     rows.chars = chars;
     places
+}
+
+/// 画面の px を、1/64 px の 0 の側へ切り捨てたときの動き。先に f32 に丸めるので、1/64 px の倍数に誤差が付いた値は、その倍数に寄る。32 ビットの
+/// 整数に入らない長さは、動かさない。
+fn cut_place(px: f64) -> f64 {
+    if math::max(px, -px) < f64::from(1u32 << 25) { (f64::from(px as f32) * 64.0).trunc() / 64.0 - px } else { 0.0 }
+}
+
+/// かけらの字を描く所の、並べた所からのずれ（ユーザー単位）。Chrome は、かけらの箱の左上（基準線の `up` 上。`up` は画面の px の整数）を画面の
+/// 1/64 px に切り捨ててから描く：箱が 0 より右・下なら左・上へ、0 より左・上なら右・下へ、1/64 px まで動く。`rotate` と `textLength` の
+/// 伸びは、切り捨てたあとに、切り捨てる前の原点を中心に掛かる。字の置き場は 1/4 px の刻みに寄せるので、このわずかなずれで 1/4 px 動く字が
+/// ある。基準の箱（グラデーションなど）は動かない。
+fn piece_shift(piece: &TextPiece, turn: (f64, f64), up: f64, s: f64) -> (f64, f64) {
+    let (u, v) = (cut_place(piece.x * s) / s, cut_place(piece.y * s - up) / s);
+    TextPiece { x: 0.0, y: 0.0, ..*piece }.point(turn, u, v)
 }
 
 /// 使った長さに詰めて写し、元を捨てる（木が持ち続ける量を、実際の量にする）。

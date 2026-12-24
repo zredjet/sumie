@@ -121,14 +121,15 @@ impl Grid {
     }
 }
 
-/// 座標 1 つを、1/4 画素（`fine`）か 1 画素の刻みへ四捨五入した固定小数（ちょうど半分は大きい側）。決まった箱の外と、有限でない
-/// ものは `None`。
+/// 座標 1 つを、1/4 画素（`fine`）か 1 画素の刻みへ四捨五入した固定小数（ちょうど半分は大きい側）。先に f32 に丸める
+/// （Chrome は画素の座標を f32 で持つ。倍率を掛けて割った誤差で、ちょうど境に来る字が外れない）。決まった箱の外と、有限でないものは
+/// `None`。
 fn snap(v: f64, fine: bool) -> Option<i32> {
     if !(-BOX..=BOX).contains(&v) {
         return None;
     }
     let steps = if fine { 4.0 } else { 1.0 };
-    Some(((v * steps + 0.5).floor() * (ONE as f64 / steps)) as i32)
+    Some(((f64::from(v as f32) * steps + 0.5).floor() * (ONE as f64 / steps)) as i32)
 }
 
 /// 曲線を半分に割る深さと、割る所。
