@@ -278,6 +278,11 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             && (g.flags & HIDDEN == 0 || gpos)
     }
 
+    /// 今の lookup が同じまとまりの中だけを見るのに、`g` が今の字形のまとまりの外か。
+    fn leaves<V: View>(&self, v: &V, g: &Glyph) -> bool {
+        self.now.within && v.ahead(0).is_some_and(|own| own.cluster != g.cluster)
+    }
+
     /// `from` 個目から `way` の向きに、飛ばすものを除いて次の字形を探す。`fits` に合えばその番号、合わない字形に当たるか並びが尽きれば
     /// `None`。
     pub(super) fn next_fit<V: View>(
@@ -296,6 +301,9 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             };
             let Some(g) = g else { return Ok(None) };
             self.take_steps(1)?;
+            if self.leaves(v, g) {
+                return Ok(None);
+            }
             if !self.gdef.skips(self.budget, props, g)? {
                 if fits(g)? && (role == Role::Around || self.own_value(g)? != 0) {
                     return Ok(Some(k));
@@ -314,6 +322,9 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         let mut k = 1usize;
         while let Some(g) = v.ahead(k) {
             self.take_steps(1)?;
+            if self.leaves(v, g) {
+                break;
+            }
             if !self.gdef.skips(self.budget, props, g)? {
                 return Ok(if self.may_pass(Role::Input, g) { Second::Any } else { Second::Only(g.id) });
             }

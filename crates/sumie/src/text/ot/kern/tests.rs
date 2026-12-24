@@ -140,7 +140,8 @@ fn kerning_stops_when_the_steps_run_out() {
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
-    let feature = FontFeature { tag: KERN, value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+    let feature =
+        FontFeature { tag: KERN, value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false, within: false };
     let plan =
         Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] }).unwrap();
     let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));
@@ -184,7 +185,15 @@ fn cross_stream_needs_no_gpos() {
         let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
         let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
         let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
-        let feature = FontFeature { tag: KERN, value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+        let feature = FontFeature {
+            tag: KERN,
+            value: 1,
+            stage: 0,
+            ranged: false,
+            keep_zwj: false,
+            keep_zwnj: false,
+            within: false,
+        };
         let ask = Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] };
         let plan = Plan::new(&budget, &layout, &ask).unwrap();
         let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));

@@ -955,6 +955,7 @@ fn with_gpos(font: Vec<u8>, text: &str) -> String {
         ranged: false,
         keep_zwj: true,
         keep_zwnj: true,
+        within: false,
     };
     let features = [on(b"mark"), on(b"mkmk")];
     let plan = Plan::new(&b, &layout, &Ask { scripts: &[], langs: &[], features: &features, coords: &[] }).unwrap();

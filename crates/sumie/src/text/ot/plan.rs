@@ -42,6 +42,8 @@ pub(crate) struct FontFeature {
     /// feature が指す lookup では、1 つでも飛ばさなければ飛ばさない）
     pub(crate) keep_zwj: bool,
     pub(crate) keep_zwnj: bool,
+    /// 今の字形と同じまとまり（[`Glyph::cluster`](crate::text::buffer::Glyph::cluster)）の字形だけを見るか：並びも前後の文脈も、外の字形で合わなくなる
+    pub(crate) within: bool,
 }
 
 impl Plain for FontFeature {}
@@ -92,6 +94,8 @@ pub(super) struct Planned {
     ranged: bool,
     pub(super) keep_zwj: bool,
     pub(super) keep_zwnj: bool,
+    /// 同じまとまりの字形だけを見るか（[`FontFeature::within`]）
+    pub(super) within: bool,
     stage: u32,
     /// 当てる feature（[`Plan::links`] の範囲）
     from: u32,
@@ -116,8 +120,15 @@ impl Plain for Gathered {}
 
 /// 言語の系がいつも当てる feature の印（番号として最後に並ぶ）。
 const REQUIRED: u32 = u32::MAX;
-const ALWAYS: FontFeature =
-    FontFeature { tag: Tag([0; 4]), value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+const ALWAYS: FontFeature = FontFeature {
+    tag: Tag([0; 4]),
+    value: 1,
+    stage: 0,
+    ranged: false,
+    keep_zwj: false,
+    keep_zwnj: false,
+    within: false,
+};
 
 /// GSUB か GPOS か。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +266,7 @@ impl<'b> Plan<'b> {
                     ranged: false,
                     keep_zwj: false,
                     keep_zwnj: false,
+                    within: false,
                     stage: e.stage,
                     from: at,
                     to: at,
@@ -266,6 +278,7 @@ impl<'b> Plan<'b> {
             p.ranged |= f.ranged;
             p.keep_zwj |= f.keep_zwj;
             p.keep_zwnj |= f.keep_zwnj;
+            p.within |= f.within;
             if p.value == 0 {
                 p.value = f.value;
             }

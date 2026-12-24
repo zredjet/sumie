@@ -122,6 +122,12 @@ impl FeatureWays {
         }
     }
 
+    /// 字のまとまりの中だけで当てる feature か：アラビア文字とシリア文字のほかのつながる文字で、つなぎの形より前の段のもの（本家は音節で切る。
+    /// 音節は、並べ替えのないこれらの文字では、字 1 つとその記号）。
+    fn stays_within(self, tag: Tag) -> bool {
+        self.joins == Joins::Clustered && (2..=5).contains(&self.stage(tag))
+    }
+
     /// 合字の列で、つなぐ印（ZWJ）を飛ばさない feature か（前後の字の照合では、どれも飛ばす）。
     fn keeps_zwj(self, tag: Tag) -> bool {
         match (self.joins, &tag.0) {
@@ -460,7 +466,8 @@ pub(super) fn plan_features(
         // `mark`・`mkmk` は、つながない印も飛ばさない
         let keep_zwnj = tag == Tag(*b"mark") || tag == Tag(*b"mkmk");
         let ranged = ranged || ways.splits(tag);
-        FontFeature { tag, value, stage: ways.stage(tag), ranged, keep_zwj: ways.keeps_zwj(tag), keep_zwnj }
+        let (stage, within) = (ways.stage(tag), ways.stays_within(tag));
+        FontFeature { tag, value, stage, ranged, keep_zwj: ways.keeps_zwj(tag), keep_zwnj, within }
     };
     let (forms, more): (&[Tag], &[Tag]) = match ways.joins {
         Joins::None => (&[], &[]),

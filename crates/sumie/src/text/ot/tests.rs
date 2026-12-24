@@ -135,7 +135,15 @@ fn a_remembered_plan_pays_for_every_lookup() {
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
-    let feature = FontFeature { tag: Tag(TEST), value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+    let feature = FontFeature {
+        tag: Tag(TEST),
+        value: 1,
+        stage: 0,
+        ranged: false,
+        keep_zwj: false,
+        keep_zwnj: false,
+        within: false,
+    };
     let plan =
         Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &[feature], coords: &[] }).unwrap();
     let mut steps = Steps::new(0);
@@ -160,7 +168,15 @@ fn values_are_paid_for_one_by_one() {
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let layout = Layout::for_face(&set.face(FaceNo(0)).unwrap(), &budget).unwrap();
-    let one = |t| FontFeature { tag: Tag(t), value: 0, stage: 0, ranged: true, keep_zwj: false, keep_zwnj: false };
+    let one = |t| FontFeature {
+        tag: Tag(t),
+        value: 0,
+        stage: 0,
+        ranged: true,
+        keep_zwj: false,
+        keep_zwnj: false,
+        within: false,
+    };
     let features: Vec<FontFeature> = names.iter().map(|&t| one(t)).collect();
     let plan = Plan::new(&budget, &layout, &Ask { scripts: &[], langs: &[], features: &features, coords: &[] });
     let plan = plan.unwrap();

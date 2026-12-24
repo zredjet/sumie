@@ -125,8 +125,15 @@ fn repeated_names() {
     assert_eq!([2, 3].map(|n| glyphs_by(&spec, "ab", Try { features: &asked[..n], ..PLAIN })), ["20.0", "20.0"]);
     // 印の扱いも初めのもの。範囲だけの求めは、全体の値を写せば、範囲の外が変わらない
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    let ask =
-        |value, ranged, keep| FontFeature { tag: Tag(TEST), value, stage: 0, ranged, keep_zwj: keep, keep_zwnj: !keep };
+    let ask = |value, ranged, keep| FontFeature {
+        tag: Tag(TEST),
+        value,
+        stage: 0,
+        ranged,
+        keep_zwj: keep,
+        keep_zwnj: !keep,
+        within: false,
+    };
     for keep in [false, true] {
         let all = wanted(&budget, &[ask(1, false, keep), ask(2, true, !keep)]).unwrap();
         assert_eq!(all.as_slice().iter().map(|w| w.feature).collect::<Vec<_>>(), [ask(2, true, keep)]);

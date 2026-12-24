@@ -5993,7 +5993,15 @@ fn ot_run<'b>(
     for &(tag, value, stage, ranged) in input.features {
         // `mark`・`mkmk` は、つなぐ印を飛ばさない（`curs` は飛ばす。ほかの feature の決めは H）
         let keep = matches!(&tag, b"mark" | b"mkmk");
-        features.push(FontFeature { tag: Tag(tag), value, stage, ranged, keep_zwj: keep, keep_zwnj: keep })?;
+        features.push(FontFeature {
+            tag: Tag(tag),
+            value,
+            stage,
+            ranged,
+            keep_zwj: keep,
+            keep_zwnj: keep,
+            within: false,
+        })?;
     }
     for &(tag, start, end, value) in input.ranges {
         ranges.push(FeatureRange { tag: Tag(tag), start, end, value })?;

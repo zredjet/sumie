@@ -425,8 +425,15 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if let Some(known) = self.puncts.get(&key)? {
             return Ok(known);
         }
-        let locl =
-            FontFeature { tag: Tag(*b"locl"), value: 1, stage: 0, ranged: false, keep_zwj: false, keep_zwnj: false };
+        let locl = FontFeature {
+            tag: Tag(*b"locl"),
+            value: 1,
+            stage: 0,
+            ranged: false,
+            keep_zwj: false,
+            keep_zwnj: false,
+            within: false,
+        };
         self.room.features.clear();
         self.room.features.push(locl)?;
         let plan = self.plan(variations, (item.face, &parts), coords, row.script, row.tags)?;
