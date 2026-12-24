@@ -38,7 +38,7 @@ const LINES: &[&str] = &[
     "stroke-width=\"2\" transform=\"translate(60 40) scale(.4) translate(-60 -40)\"",
 ];
 
-/// Chrome 159 で、960 の組（下の要素 × 線の種類 × 端 × 破線）の描く・描かないを照らした条件。
+/// 描く・描かないの条件。Chrome 159 の出力から決めた（照らした形は 1 万ほどで、下の表はその中の代表）。
 #[test]
 fn dashed_dots_follow_chrome() {
     let shapes: &[(&str, bool)] = &[

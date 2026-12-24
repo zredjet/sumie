@@ -433,6 +433,14 @@ fn every_point_is_paid() {
     assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
     assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
     let same: Vec<Point> = vec![Point::new(1.0, 1.0); n];
+    // 1 点の部分パスかを見る破線の歩き
+    let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let mut buf = PolyBuf::new(&budget);
+    let mut head = PolyBuf::new(&budget);
+    let d = Dashes::new(&[20.0, 18.0], 0.0, &budget).unwrap().unwrap();
+    dash_polyline(Poly::corners(&same), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(()))
+        .unwrap();
+    assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
     let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let mut scratch = PolyBuf::new(&budget);
     let mut out = Loops::default();
