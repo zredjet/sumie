@@ -140,6 +140,13 @@ fn supports_selector_and_custom_properties() {
         supports(q.as_bytes(), Span::new(0, q.len()), crate::css::select::NsTable::EMPTY, &budget).unwrap() == Tri::True
     };
     assert!(sp("(--x: 1)"));
+    // カスタムプロパティは値の書き方だけを見る（Chrome 159 と同じ）
+    for q in ["(--x:)", "(--x:{a} b)", "(--x: a !important)", "(--x:var(--y,))", "(\\2d-x:a)", "(-\\-x:a)"] {
+        assert!(sp(q), "{q}");
+    }
+    for q in ["(--:a)", "(--x:a])", "(--x:var(b))", "(--x:var())", "(--x:url(a b))", "(-x:a)"] {
+        assert!(!sp(q) && sp(&format!("not {q}")), "{q}");
+    }
     assert!(sp("(selector(a))"));
     // 1 つの複雑なセレクタだけ。当てないセレクタ（`:has()` など）は読めないので分からない（単位 3 の 9 回目のレビュー）
     assert!(!sp("selector(rect, a)"));

@@ -404,8 +404,8 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
     unread_but(s, range, &[], budget)
 }
 
-/// 壊れた値が、sumie が読まないので壊れた値にした形か（[`unread`] と同じ。sumie が引数まで読み切る色と変形の関数は、中に読まない
-/// ものがなければ、本当に壊れた値とみる）。
+/// 壊れた値が、sumie が読まないので壊れた値にした形か（[`unread`] と同じ。sumie が引数まで読み切る色・変形・形の関数は、中に読まない
+/// ものがなければ、本当に壊れた値とみる。Chrome も読まない関数があれば、本当に壊れた値）。
 pub(crate) fn unread_strict(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
     unread_but(s, range, READ_FUNCTIONS, budget)
 }
@@ -427,6 +427,80 @@ const READ_FUNCTIONS: &[&[u8]] = &[
     b"skew",
     b"skewx",
     b"skewy",
+    b"circle",
+    b"ellipse",
+    b"inset",
+    b"polygon",
+    b"rect",
+    b"xywh",
+];
+
+/// Chrome が、sumie の知るプロパティのどれかで受け、sumie が読まない関数（Chrome 159 の `CSS.supports` で測った。画像の関数は形を
+/// 確かめずに受けるので、ここには来ない）。`--` で始まる名前（`@function`）も。
+const LATE_FUNCTIONS: &[&[u8]] = &[
+    // どのプロパティでも
+    b"if",
+    b"attr",
+    b"env",
+    // 色
+    b"color",
+    b"color-mix",
+    b"lab",
+    b"lch",
+    b"oklab",
+    b"oklch",
+    b"hwb",
+    b"light-dark",
+    b"contrast-color",
+    // 数
+    b"calc",
+    b"-webkit-calc",
+    b"min",
+    b"max",
+    b"clamp",
+    b"round",
+    b"mod",
+    b"rem",
+    b"abs",
+    b"sign",
+    b"sin",
+    b"cos",
+    b"tan",
+    b"asin",
+    b"acos",
+    b"atan",
+    b"atan2",
+    b"pow",
+    b"sqrt",
+    b"hypot",
+    b"log",
+    b"exp",
+    b"progress",
+    b"random",
+    b"sibling-index",
+    b"sibling-count",
+    b"calc-size",
+    b"anchor-size",
+    // 変形と形
+    b"matrix3d",
+    b"translate3d",
+    b"translatez",
+    b"scale3d",
+    b"scalez",
+    b"rotate3d",
+    b"rotatex",
+    b"rotatey",
+    b"rotatez",
+    b"perspective",
+    b"shape",
+    // 書体
+    b"stylistic",
+    b"styleset",
+    b"character-variant",
+    b"swash",
+    b"ornaments",
+    b"annotation",
+    b"palette-mix",
 ];
 
 /// Chrome が読み、sumie が読まない長さの単位（読むものが混ざっていてもよい：先に sumie の読む口で確かめる）。
@@ -442,13 +516,24 @@ fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Res
         &[b"deg", b"grad", b"rad", b"turn", b"s", b"ms", b"hz", b"khz", b"dpi", b"dpcm", b"dppx", b"x", b"fr"];
     let budget = budget_ref(budget);
     let mut lex = Lexer::over(s, range, budget);
+    // `rgb(from …)`：色の関数のすぐあとの `from` は 1、そのあとに引数があれば読まない形
+    let (mut opened, mut from) = (false, false);
     loop {
         budget.spend(cost::OP_STEP)?;
         let t = lex.next()?;
+        if t.kind == Tk::Whitespace {
+            continue;
+        }
+        if from && !matches!(t.kind, Tk::RParen | Tk::Eof) {
+            return Ok(true);
+        }
+        from = opened && t.kind == Tk::Ident && ident_is(s, t.inner, t.escaped, b"from");
+        opened = !read.is_empty()
+            && t.kind == Tk::Function
+            && [b"rgb".as_slice(), b"rgba", b"hsl", b"hsla"].iter().any(|w| ident_is(s, t.inner, t.escaped, w));
         match t.kind {
             Tk::Eof => return Ok(false),
             Tk::Number | Tk::Percentage | Tk::Dimension if !t.finite => return Ok(true),
-            Tk::Ident if !read.is_empty() && ident_is(s, t.inner, t.escaped, b"from") => return Ok(true),
             Tk::Ident
                 if SYSTEM_COLORS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
                     || t.inner.of(s).get(..8).is_some_and(|h| h.eq_ignore_ascii_case(b"-webkit-")) =>
@@ -463,7 +548,9 @@ fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Res
                     && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
                     && !read.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
             {
-                return Ok(true);
+                return Ok(read.is_empty()
+                    || t.inner.of(s).starts_with(b"--")
+                    || LATE_FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)));
             }
             Tk::Dimension => {
                 let mut v = Values::new(s, t.span, budget);

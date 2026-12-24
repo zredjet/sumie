@@ -1,4 +1,4 @@
-//! `var()` の展開の試験。期待する値は Chrome 159 で測ったもの（M7 の計画 §1.3・§4）。
+//! `var()` の展開の試験。期待する値は Chrome 159 で測ったもの（requirements.md の FR-ST-17）。
 #![allow(
     clippy::disallowed_macros,
     clippy::disallowed_methods,
@@ -140,13 +140,7 @@ fn malformed_is_dropped_at_parse_time() {
     }
     // 塊 1 つだけの値と、代わりの値の中の塊は受けて、使うときに壊れる
     for late in ["{var(--p)}", "var(--n,{lime})", "var(--n,{lime} x)", "var(--n)", "var(--n,foo)", "src(var(--p))x"] {
-        let got = fill(&format!("fill:lime;fill:{late}"));
-        if late.starts_with("src") {
-            // sumie が読まない関数は、前の宣言に戻る
-            assert_eq!(got, "lime", "{late}");
-        } else {
-            assert_eq!(got, "<unset>", "{late}");
-        }
+        assert_eq!(fill(&format!("fill:lime;fill:{late}")), "<unset>", "{late}");
     }
     // カスタムプロパティ
     for bad in ["x!y", "x]", "url(a b)", "var(b)", "var()"] {
@@ -246,8 +240,17 @@ fn values_sumie_does_not_read_fall_back() {
         assert_eq!(fill(&format!("fill:lime;fill:{v}")), "lime", "{v}");
         assert_eq!(fill(&format!("fill:{v}")), "-", "{v}");
     }
+    for v in ["if(style(--q:1):red;else:blue)", "--f(1)", "RGB( FROM red r g b)", "calc(1)"] {
+        assert_eq!(fill(&format!("fill:lime;fill:var(--n,{v})")), "lime", "{v}");
+    }
     for v in ["var(--n,foo)", "rgb(var(--p))", "var(--p) var(--p)", "var(--n,rgb(1,2))"] {
         assert_eq!(fill(&format!("fill:lime;fill:{v}")), "<unset>", "{v}");
+    }
+    // Chrome も読まない関数と、色の関数の引数でない `from`
+    for v in
+        ["linear-gradient(red,blue)", "foo(1)", "counter(a)", "from", "rgb(from)", "rgb(from )", "foo(oklch(1 1 1))"]
+    {
+        assert_eq!(fill(&format!("fill:lime;fill:var(--n,{v})")), "<unset>", "{v}");
     }
     // 戻った先が待っている宣言なら、それも展開する
     assert_eq!(fill("fill:red;fill:var(--p);fill:var(--n,oklch(.5 .1 20))"), "navy");
@@ -388,7 +391,7 @@ fn parse_with(src: &str, limits: Limits) -> Result<u64, Error> {
     r
 }
 
-/// 倍々の値（計画 §1.1 の 1・2・4）：2²¹ 文字を超えた段から上だけが壊れた値になる。
+/// 倍々の値：2²¹ 文字を超えた段から上だけが壊れた値になる。
 #[test]
 fn doubling_stops_at_the_length_limit() {
     let doubled = |n: usize, seed: &str, gap: &str| {
@@ -517,7 +520,7 @@ fn same(var: &str, plain: &str) {
     assert!(pixels(var) == want, "{var}");
 }
 
-/// 同じ範囲を、違うプロパティ・違う要素・違う置き場の値が指しても、引いた先を取り違えない（計画 §1.6 の共有の鍵）。
+/// 同じ範囲を、違うプロパティ・違う要素・違う置き場の値が指しても、引いた先を取り違えない（`doc::refs` の共有の鍵）。
 #[test]
 fn shared_ranges_keep_their_kinds() {
     let defs = "<defs><marker id=\"m\" markerWidth=\"9\" markerHeight=\"9\" markerUnits=\"userSpaceOnUse\"><rect \
@@ -699,7 +702,7 @@ fn doubled_parts_make_one_copy_per_level() {
     }
 }
 
-/// `use` の輪は写さずに止まる。輪でない道の写しは、輪のために欠けない。
+/// `use` の輪は写さずに止まる（輪のために欠けた写しを使い回さないことは `scenes` が見る）。
 #[test]
 fn reference_cycles_terminate() {
     let p = "<path d=\"M0 0H20V20H0Z\" fill=\"var(--c,gray)\"/>";

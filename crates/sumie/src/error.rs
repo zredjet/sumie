@@ -42,7 +42,7 @@ pub enum Resource {
     Allocator,
     /// 入力のバイト数（`Limits::input_bytes`）
     Input,
-    /// 実体を展開したあとのバイト数（`Limits::expanded_bytes`）
+    /// 実体を展開したあとのバイト数か、`var()` の展開で写したバイトの合計（`Limits::expanded_bytes`）
     Expanded,
     /// XML の節の数（`Limits::nodes`）
     Nodes,

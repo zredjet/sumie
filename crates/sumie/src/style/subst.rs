@@ -435,6 +435,20 @@ pub(crate) fn well_formed(s: &[u8], value: Span, budget: &Budget<'_>) -> Result<
     Ok(Vars::new(budget).scan_value(s, value, What::Property)?.is_some())
 }
 
+/// カスタムプロパティの宣言の、値の書き方が正しいか（名前の escape は解く。カスタムプロパティの名前でなければ None）。
+pub(crate) fn custom_well_formed(
+    s: &[u8],
+    d: &crate::css::decl::Decl,
+    budget: &Budget<'_>,
+) -> Result<Option<bool>, Error> {
+    let budget = budget_ref(budget);
+    let mut vars = Vars::new(budget);
+    if vars.custom_name(s, d.name, d.name_escaped != 0)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(vars.scan_value(s, d.value, What::Custom)?.is_some()))
+}
+
 /// 値 `range` に関数 `var` があるか（CSS の字句で見る）。
 pub(crate) fn has_var(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
@@ -540,8 +554,7 @@ struct Frame {
     /// 自分の字の置き場
     src: u8,
     broken: u8,
-    /// 自分を指す `var()` があった
-    looped: u8,
+    /// 分からない条件の規則の値か、登録した名前を使った
     unsure: u8,
 }
 
@@ -1100,19 +1113,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     fn frame(&self, no: u32, local: u32, unsure: u8) -> Frame {
         let parts = self.parts.len() as u32;
         let outer = self.outer.len() as u32;
-        let mut f = Frame {
-            local,
-            pos: 0,
-            end: 0,
-            next: 0,
-            last: 0,
-            parts,
-            outer,
-            src: SRC_INPUT,
-            broken: 0,
-            looped: 0,
-            unsure,
-        };
+        let mut f = Frame { local, pos: 0, end: 0, next: 0, last: 0, parts, outer, src: SRC_INPUT, broken: 0, unsure };
         if let Some(d) = self.vars.decls.get(no as usize).filter(|d| d.wide == WIDE_NONE) {
             f = Frame { pos: d.value.start, end: d.value.end, next: d.refs.start, last: d.refs.end, src: d.src, ..f };
         }
@@ -1136,7 +1137,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             let Some(&l) = self.locals.get(f.local as usize) else { break };
             let alone = l.low == l.order && self.pending.last() == Some(&f.local);
             let mut val = VarVal { unsure: f.unsure, ..VarVal::NONE };
-            if alone && f.looped == 0 && f.broken == 0 {
+            if alone && f.broken == 0 {
                 match self.solved(&f, list.get(l.at as usize))? {
                     Solved::Val(v) => val = VarVal { unsure: f.unsure, ..v },
                     Solved::Inherit => val = self.inherited(l.name, f.unsure),
@@ -1267,9 +1268,8 @@ impl<'a, 'b> Expander<'a, 'b> {
             let local = self.local_of.get(r.name as usize).copied().unwrap_or(0).checked_sub(1);
             let val = match local.and_then(|j| self.locals.get(j as usize).map(|l| (j, *l))) {
                 Some((j, l)) if l.state == IS_NEW => return Ok(Step::Need(j)),
-                Some((j, l)) if l.state == IS_OPEN => {
+                Some((_, l)) if l.state == IS_OPEN => {
                     // 輪：代わりの値は見ない
-                    f.looped |= u8::from(j == f.local);
                     f.broken = 1;
                     if let Some(own) = self.locals.get_mut(f.local as usize) {
                         own.low = own.low.min(l.order);

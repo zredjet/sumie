@@ -30,16 +30,16 @@ fn expansion_matches_the_plain_document() {
         rng.fill(&mut bytes);
         inputs.push(bytes);
     }
-    let mut copied = 0usize;
+    let mut used = 0usize;
     for (i, bytes) in inputs.iter().enumerate() {
         let (var, plain) = sumie_testkit::var_gen::pair(bytes);
         let show = || format!("{i} 件目\n{}\n{}", String::from_utf8_lossy(&var), String::from_utf8_lossy(&plain));
         assert_eq!(same_pixels(&var, &plain), Check::Ok, "{}", show());
-        copied += usize::from(var.windows(5).any(|w| w == b"<use ") && plain.windows(5).any(|w| w == b"<rect"));
+        used += usize::from(var.windows(5).any(|w| w == b"<use ") && plain.windows(5).any(|w| w == b"<rect"));
         if i % 8 == 0 {
             assert_eq!(document_parse(&var).check, Check::Ok, "{}", show());
             assert_eq!(build_ops(&var).check, Check::Ok, "{}", show());
         }
     }
-    assert!(copied * 3 >= inputs.len(), "use と図形のある件 {copied}/{}", inputs.len());
+    assert!(used * 3 >= inputs.len(), "use と図形のある件 {used}/{}", inputs.len());
 }

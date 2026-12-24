@@ -918,9 +918,9 @@ fn declaration_leaf(s: &[u8], inner: Span, budget: &Budget<'_>) -> Result<Tri, E
         }
         nest.feed(&t)?;
     }
-    // カスタムプロパティ（`--` で始まる名前）はどの値も受ける
-    if d.name.of(s).starts_with(b"--") {
-        return Ok(Tri::True);
+    // カスタムプロパティは、書き方の正しい値をどれも受ける
+    if let Some(ok) = crate::style::subst::custom_well_formed(s, &d, budget)? {
+        return Ok(if ok { Tri::True } else { Tri::False });
     }
     // sumie の知らないプロパティは偽（Chrome の知る名前でも。名前の表を持たないので、分からないにすると `(foo: bar)` でも
     // 断る。ADR-107 の既知の差）
