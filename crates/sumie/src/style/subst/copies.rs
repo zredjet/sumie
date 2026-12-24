@@ -11,8 +11,8 @@
 //! - 写した要素の数は `Limits::instances` で抑える
 
 use super::{
-    ABSENT, Acc, Budget, Error, Expander, MVec, Plain, Resource, ShadowRoot, ShadowTable, Table, WIDE_PENDING, XmlDoc,
-    cost, stable_sort,
+    ABSENT, Acc, Budget, Error, Expander, MVec, Plain, Resource, ShadowRoot, ShadowTable, Source, Table, WIDE_PENDING,
+    XmlDoc, cost, stable_sort,
 };
 use crate::css::matcher::kept_in_use_shadow;
 use crate::mem::lower_bound_try;
@@ -59,20 +59,20 @@ pub(super) struct Plan<'b> {
 
 impl<'b> Plan<'b> {
     pub(super) fn new(
-        doc: &XmlDoc,
-        input: &[u8],
+        source: &Source<'_>,
         raw: &Acc<'_>,
         shadow: Option<&Acc<'_>>,
         uses: &Uses<'_>,
         budget: &'b Budget<'b>,
     ) -> Result<Plan<'b>, Error> {
-        let shown = shown(doc, input, uses.images, budget)?;
+        let doc = source.doc;
+        let shown = shown(doc, source.input, uses.images, budget)?;
         let mut plan =
             Plan { shown, hot: MVec::new(budget), hot_uses: MVec::new(budget), env: MVec::new(budget), wanted: false };
         if uses.links.is_empty() {
             return Ok(plan);
         }
-        plan.hot = hot(doc, raw, shadow, uses.links, budget)?;
+        plan.hot = hot(source, raw, shadow, uses.links, budget)?;
         for l in uses.links {
             budget.spend(cost::OP_STEP)?;
             if plan.is_hot(l.target) {
@@ -132,13 +132,13 @@ fn shown<'b>(doc: &XmlDoc, input: &[u8], images: &[u32], budget: &'b Budget<'b>)
 /// 節ごとの、部分木か、そこから `use` で届く先に展開を待つ値がある印。展開を待つ節から祖先へ、参照先に着けばそれを指す `use` へ
 /// さかのぼる（節ごとに 1 度しか立てないので、文書の大きさに比例）。
 fn hot<'b>(
-    doc: &XmlDoc,
+    source: &Source<'_>,
     raw: &Acc<'_>,
     shadow: Option<&Acc<'_>>,
     links: &[UseLink],
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, u8>, Error> {
-    let nodes = doc.nodes.as_slice();
+    let nodes = source.doc.nodes.as_slice();
     let mut hot: MVec<'b, u8> = MVec::with_capacity(budget, nodes.len())?;
     hot.resize_to(nodes.len(), 0)?;
     // 参照先の順の `use`
@@ -146,26 +146,34 @@ fn hot<'b>(
     by_target.append_slice(links)?;
     stable_sort(budget, by_target.as_mut_slice(), |a, b| a.target < b.target)?;
     let mut work: MVec<'_, u32> = MVec::new(budget);
+    // 節 `node` とその祖先、それを指す `use` に印を付ける
+    let mut raise = |node: u32| -> Result<(), Error> {
+        work.push(node)?;
+        while let Some(mut n) = work.pop() {
+            while let Some(h) = hot.get_mut(n as usize).filter(|h| **h == 0) {
+                budget.spend(cost::OP_STEP)?;
+                *h = 1;
+                let mut k = lower_bound_try(budget, by_target.as_slice(), |l| Ok(l.target < n))?;
+                while let Some(l) = by_target.get(k).filter(|l| l.target == n) {
+                    work.push(l.node)?;
+                    k = k.saturating_add(1);
+                }
+                n = nodes.get(n as usize).map_or(NONE, |x| x.parent);
+            }
+        }
+        Ok(())
+    };
     for specs in [Some(raw), shadow].into_iter().flatten().map(|a| a.specs.as_slice()) {
         for s in specs {
             budget.spend(cost::OP_STEP)?;
-            if s.wide != WIDE_PENDING {
-                continue;
-            }
-            work.push(s.node)?;
-            while let Some(mut n) = work.pop() {
-                while let Some(h) = hot.get_mut(n as usize).filter(|h| **h == 0) {
-                    budget.spend(cost::OP_STEP)?;
-                    *h = 1;
-                    let mut k = lower_bound_try(budget, by_target.as_slice(), |l| Ok(l.target < n))?;
-                    while let Some(l) = by_target.get(k).filter(|l| l.target == n) {
-                        work.push(l.node)?;
-                        k = k.saturating_add(1);
-                    }
-                    n = nodes.get(n as usize).map_or(NONE, |x| x.parent);
-                }
+            if s.wide == WIDE_PENDING {
+                raise(s.node)?;
             }
         }
+    }
+    for a in source.attrs.rows.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        raise(a.node)?;
     }
     Ok(hot)
 }

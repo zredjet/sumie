@@ -945,6 +945,14 @@ fn element_def(
             }
         }
     }
+    if d.styles.lengths {
+        // `var()` を展開した値
+        for (x, (name, _)) in lens.iter_mut().zip(REGION) {
+            if x.is_some() {
+                *x = d.length_attr(NONE, node, name, budget)?;
+            }
+        }
+    }
     // 領域（既定は -10%・-10%・120%・120%。壊れた値は既定）
     let mut region = [-0.1, -0.1, 1.2, 1.2];
     let mut pct = 0b1111u8;
@@ -1110,6 +1118,7 @@ fn prim(
                     let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
                     p.sub_set |= bit;
                     let axis = REGION.get(k).map_or(Axis::X, |r| r.1);
+                    let v = if d.styles.lengths { d.length_attr(NONE, node, name, budget)?.unwrap_or(v) } else { v };
                     let (x, is_pct) =
                         region_len(v, font, cx.base, axis, budget)?.unwrap_or((if k < 2 { 0.0 } else { 1.0 }, true));
                     if let Some(s) = p.sub.get_mut(k) {

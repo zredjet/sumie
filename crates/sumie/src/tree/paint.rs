@@ -152,7 +152,7 @@ pub(crate) fn gradient_root(
     let (mut lens, mut set, mut ok) = ([ZERO; 6], 0u8, 0u8);
     for (k, &(name, _)) in names.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        let Some(v) = attr(name)? else { continue };
+        let Some(v) = d.length_attr(NONE, item.node, name, budget)? else { continue };
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         set |= bit;
         let mut vals = Values::new(v, Span::new(0, v.len()), budget);

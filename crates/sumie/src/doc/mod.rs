@@ -26,7 +26,9 @@ use crate::limits::Limits;
 use crate::mem::{Frozen, MVec};
 use crate::report::{Report, ReportBuilder};
 use crate::style::ParseOptions;
-use crate::style::cascade::{Styles, cascade, cascade_document, cascade_shadow, finish_shadow, finish_styles};
+use crate::style::cascade::{
+    DECL_UNSURE, Styles, WIDE_NONE, cascade, cascade_document, cascade_shadow, finish_shadow, finish_styles,
+};
 use crate::style::computed::Bufs;
 use crate::style::cond::Env;
 use crate::style::shadow::{ShadowKey, UseRoot};
@@ -38,7 +40,7 @@ use ids::Ids;
 pub use needs::Needs;
 use refs::Refs;
 pub use size::{PixelSize, Size};
-use size::{SizeRule, size_rule};
+use size::{SizeRule, VarSides, size_rule, var_side};
 
 /// 読んだ文書（入力を借りる。名前と値は写さない）。
 pub struct Document<'s> {
@@ -141,6 +143,24 @@ impl<'s> Document<'s> {
         &self.styles
     }
 
+    /// 文脈 `root`（影の根か NONE）の節 `node` の、長さの属性 `name` の値（書いていなければ None）。`var()` のある属性は展開した値で、
+    /// 使うときに壊れた値は 0（`style::subst` の長さの属性）。
+    pub(crate) fn length_attr(
+        &self,
+        root: u32,
+        node: u32,
+        name: &[u8],
+        budget: &Budget<'_>,
+    ) -> Result<Option<&[u8]>, Error> {
+        if let Some(s) = self.styles.length_row(root, node, name, budget)? {
+            return Ok(Some(if s.wide == WIDE_NONE { s.value.of(self.bufs().of(s.src)) } else { b"0" }));
+        }
+        match self.xml.node(node) {
+            Some(n) => self.xml.attr(self.input, n, xml::NS_NONE, name, budget),
+            None => Ok(None),
+        }
+    }
+
     /// 指定の値の置き場。
     pub(crate) fn bufs(&self) -> Bufs<'_> {
         value_bufs(&self.xml, self.input, &self.sheet, &self.styles)
@@ -214,13 +234,13 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     let doc = xml::build(svg, &counts, limits, budget, Stage::Parse)?;
     let (sheet, text) = read_sheets(&doc, svg, budget)?;
     // `@media` と vw などに使う大きさは既定の文字の大きさで解く（根の文字の大きさは `@media` に依りうる。ADR-74 (7)）
-    let media_size = size_rule(&doc, svg, opts.style.font_size, budget)?;
+    let media_size = size_rule(&doc, svg, opts.style.font_size, [None; 2], budget)?;
     let env = Env {
         color_scheme: opts.style.color_scheme,
         size: media_size.known().map(|s| (s.width, s.height)),
         font_size: opts.style.font_size,
     };
-    let (styles, ids, size) = styled(&doc, svg, &sheet, &env, text, media_size, limits, budget)?;
+    let Styled { styles, ids, size, media } = styled(&doc, svg, &sheet, &env, text, media_size, limits, budget)?;
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
@@ -238,9 +258,17 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         limits: opts.limits,
         font_size: opts.style.font_size,
         fonts,
-        media_size: env.size,
+        media_size: media,
         report,
     })
+}
+
+/// [`styled`] の結果：カスケード・id の表・文書の大きさと、`@media` と vw などに使った大きさ。
+struct Styled {
+    styles: Styles,
+    ids: Ids,
+    size: SizeRule,
+    media: Option<(f64, f64)>,
 }
 
 /// カスケードと id の表と文書の大きさ（`media` は既定の文字の大きさで解いたもの）。`pipeline` の積み上げの枠を小さく保つため分ける。
@@ -255,23 +283,36 @@ fn styled(
     media: SizeRule,
     limits: &Limits,
     budget: &Budget<'_>,
-) -> Result<(Styles, Ids, SizeRule), Error> {
+) -> Result<Styled, Error> {
     // 文書の大きさの em などは根の要素の文字の大きさで解く（usvg と同じ）
     let size = |styles: &Styles| -> Result<SizeRule, Error> {
         let root_font = root_font_size(doc, svg, sheet, styles, env.font_size, env.size, budget)?;
-        if root_font == env.font_size { Ok(media) } else { size_rule(doc, svg, root_font, budget) }
+        if root_font == env.font_size { Ok(media) } else { size_rule(doc, svg, root_font, [None; 2], budget) }
     };
     // `var()` のある文書は、照らして展開した表を影の木まで 1 度に作る（use の中身は、use の場所の値に依る）
     if calls_var(doc, svg, sheet, budget)? {
         let ids = Ids::build(doc, svg, budget)?;
-        let styles = var_styles(doc, svg, sheet, env, text, &ids, limits, budget)?;
-        let size = size(&styles)?;
-        return Ok((styles, ids, size));
+        // 根の幅か高さが `var()` なら、大きさを先に決める
+        let root = root_size(doc, svg, sheet, env, limits, budget)?;
+        let media = root.as_ref().map_or(env.size, |r| r.size.known().map(|s| (s.width, s.height)));
+        let env = Env { size: media, ..*env };
+        let mut styles = var_styles(doc, svg, sheet, &env, text, &ids, limits, budget)?;
+        let size = match root {
+            Some(r) => {
+                if r.unsure {
+                    styles.unsure = 0;
+                }
+                r.size
+            }
+            None => size(&styles)?,
+        };
+        return Ok(Styled { styles, ids, size, media });
     }
     let styles = cascade(doc, svg, sheet, env, text, budget)?;
     let size = size(&styles)?;
     let ids = Ids::build(doc, svg, budget)?;
-    Ok((shadow_styles(styles, doc, svg, sheet, env, &ids, budget)?, ids, size))
+    let styles = shadow_styles(styles, doc, svg, sheet, env, &ids, budget)?;
+    Ok(Styled { styles, ids, size, media: env.size })
 }
 
 /// 影の根の鍵・use ごとの影の根・照らす節（[`refs::layer_plan`]・[`refs::shadow_plan`]。文脈で照らし方の変わる規則がなければ
@@ -334,6 +375,66 @@ fn calls_var(doc: &XmlDoc, input: &[u8], sheet: &Sheet, budget: &Budget<'_>) -> 
     Ok(false)
 }
 
+/// 先に決めた根の大きさ。
+struct RootSize {
+    size: SizeRule,
+    /// 値の分からない条件の規則に依るか
+    unsure: bool,
+}
+
+/// 根の幅か高さが `var()` の文書の大きさ（どちらも `var()` でなければ None）。`--w` は、まだ決まっていない大きさを 0 × 0 とみて照らした
+/// 規則で決まる（`@media (min-width:1px)` の中の `--w` は効かず、`(max-width:1px)` の中は効く。Chrome 159 で測った）。
+#[inline(never)]
+fn root_size(
+    doc: &XmlDoc,
+    svg: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    limits: &Limits,
+    budget: &Budget<'_>,
+) -> Result<Option<RootSize>, Error> {
+    const SIDES: [&[u8]; 2] = [b"width", b"height"];
+    let budget = budget_ref(budget);
+    let Some(root) = doc.nodes.as_slice().first() else { return Ok(None) };
+    let mut any = false;
+    for name in SIDES {
+        if let Some(a) = doc.find_attr(svg, root, xml::NS_NONE, name, budget)? {
+            let buf = if a.flags & xml::FLAG_IN_STORE != 0 { doc.store.as_slice() } else { svg };
+            any = any || subst::has_var(buf, a.value, budget)?;
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let env = Env { size: Some((0.0, 0.0)), ..*env };
+    let mut vars = subst::Vars::new(budget);
+    let raw = cascade_document(doc, svg, sheet, &env, false, Some(&mut vars), budget)?;
+    let attrs = subst::AttrVars::read(doc, svg, &[], &mut vars, budget)?;
+    let source = subst::Source {
+        doc,
+        input: svg,
+        sheet: sheet.text.as_slice(),
+        attrs: &attrs,
+        text: false,
+        viewport: true,
+        limit: limits.expanded_bytes,
+    };
+    let (acc, text) = subst::expand_root(source, vars, &raw, budget)?;
+    drop((raw, attrs));
+    let mut styles = finish_styles(acc, subst::exact(text, budget)?, doc, svg, false, budget)?;
+    styles.lengths = true;
+    let font = root_font_size(doc, svg, sheet, &styles, env.font_size, env.size, budget)?;
+    let bufs = value_bufs(doc, svg, sheet, &styles);
+    let mut unsure = false;
+    let mut vars: VarSides = [None; 2];
+    for (name, x) in SIDES.into_iter().zip(&mut vars) {
+        let Some(s) = styles.length_row(xml::NONE, 0, name, budget)? else { continue };
+        unsure = unsure || s.pad[1] & DECL_UNSURE != 0;
+        *x = Some(if s.wide == WIDE_NONE { var_side(s.value.of(bufs.of(s.src)), font, budget)? } else { 0.0 });
+    }
+    Ok(Some(RootSize { size: size_rule(doc, svg, font, vars, budget)?, unsure }))
+}
+
 /// `var()` のある文書のカスケード：宣言を照らして（`var()` のある宣言は展開を待つ印で置く）、文書の順に展開する。影の木の表も
 /// 同じたどりの中で、参照先の書いてある場所の値から展開する。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
@@ -370,10 +471,13 @@ fn var_styles(
         }
         None => None,
     };
+    let links = refs::subst_links(doc, svg, ids, budget)?;
+    let attrs = subst::AttrVars::read(doc, svg, links.servers.as_slice(), &mut vars, budget)?;
     let source = subst::Source {
         doc,
         input: svg,
         sheet: sheet.text.as_slice(),
+        attrs: &attrs,
         text,
         viewport: env.size.is_some(),
         limit: limits.expanded_bytes,
@@ -384,17 +488,18 @@ fn var_styles(
         // `@layer` の順だけのための影の木では、外の親の箱は文書の照合で済んでいるとみる（`Scope::Merged`）
         outer: if plan.as_ref().is_some_and(|p| p.2.is_some()) { 0 } else { u8::MAX },
     });
-    let (links, images) = refs::use_links(doc, svg, ids, budget)?;
     let uses = subst::Uses {
-        links: links.as_slice(),
-        images: images.as_slice(),
+        links: links.uses.as_slice(),
+        images: links.images.as_slice(),
         base: plan.as_ref().map_or(&[][..], |p| p.1.as_slice()),
         limit: limits.instances,
     };
     let out = subst::expand(source, vars, &mut raw, table, &uses, budget)?;
-    drop((raw, shadow, plan, links, images));
+    let lengths = !attrs.is_empty();
+    drop((raw, shadow, plan, links, attrs));
     let subst = subst::exact(out.text, budget)?;
-    let styles = finish_styles(out.doc, subst, doc, svg, text, budget)?;
+    let mut styles = finish_styles(out.doc, subst, doc, svg, text, budget)?;
+    styles.lengths = lengths;
     if out.roots.is_empty() {
         return Ok(styles);
     }

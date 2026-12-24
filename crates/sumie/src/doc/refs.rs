@@ -29,9 +29,9 @@ use crate::style::cascade::{
 };
 use crate::style::props::lookup;
 use crate::style::shadow::{Shadow, ShadowKey, Sweep, UseRoot, lang_attr, subtree_end};
-use crate::style::subst::UseLink;
+use crate::style::subst::{ServerLink, UseLink};
 use crate::xml::lex::Span;
-use crate::xml::{self, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, Node, XmlDoc};
+use crate::xml::{self, Attr, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, Node, XmlDoc};
 
 /// 自分の条件（`requiredExtensions`・`systemLanguage`）が偽。
 pub(crate) const HIDDEN_SELF: u8 = 1;
@@ -552,55 +552,86 @@ fn shared_values<'b>(
 
 /// use の参照先（[`build`] の use の `href` の辺と同じ解き方：`href`、なければ `xlink:href`。種類の合う要素）。
 fn use_target(cx: &mut Cx<'_, '_>, notes: &mut MVec<'_, RefNote>, node: &Node) -> Result<Option<u32>, Error> {
-    let (doc, input, budget) = (cx.doc, cx.input, cx.budget);
-    if node.kind != KIND_ELEMENT || node.ns != NS_SVG || node.local.of(input) != b"use" {
+    if node.kind != KIND_ELEMENT || node.ns != NS_SVG || node.local.of(cx.input) != b"use" {
         return Ok(None);
     }
-    let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
-        Some(a) => Some(a),
-        None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
-    };
-    let Some(a) = a else { return Ok(None) };
+    href_target(cx, notes, node, b"use")
+}
+
+/// 要素 `local` の、`href`（なければ `xlink:href`）の参照先（種類の合う要素）。
+fn href_target(
+    cx: &mut Cx<'_, '_>,
+    notes: &mut MVec<'_, RefNote>,
+    node: &Node,
+    local: &[u8],
+) -> Result<Option<u32>, Error> {
+    let (doc, input) = (cx.doc, cx.input);
+    let Some(a) = href_attr(doc, input, node, cx.budget)? else { return Ok(None) };
     let (buf, span, src) = attr_buf(doc, input, a);
     notes.clear();
     Ok(cx
         .resolve(buf, span, false, src, node.pos, notes)?
-        .filter(|&t| target_kind_ok(doc.nodes.as_slice(), input, t, href_targets(b"use"))))
+        .filter(|&t| target_kind_ok(doc.nodes.as_slice(), input, t, href_targets(local))))
 }
 
-/// `use` の写しの材料（`var()` のある文書だけが使う。`style::subst`）：`use` と参照先（`use` の節の順）と、feImage の参照先
-/// （節の昇順。同じ節が重なりうる）。
-pub(crate) fn use_links<'b>(
+/// `href`、なければ `xlink:href`。
+fn href_attr<'d>(doc: &'d XmlDoc, input: &[u8], node: &Node, budget: &Budget<'_>) -> Result<Option<&'d Attr>, Error> {
+    Ok(match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
+        Some(a) => Some(a),
+        None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
+    })
+}
+
+/// `var()` の展開の材料になる `href` の行き先（`var()` のある文書だけが使う。`style::subst`）。
+pub(crate) struct SubstLinks<'b> {
+    /// `use` と参照先（`use` の節の順）
+    pub(crate) uses: MVec<'b, UseLink>,
+    /// feImage の参照先（節の昇順。同じ節が重なりうる）
+    pub(crate) images: MVec<'b, u32>,
+    /// グラデーションと pattern の要素と、同じ種類の参照先（節の順）
+    pub(crate) servers: MVec<'b, ServerLink>,
+}
+
+pub(crate) fn subst_links<'b>(
     doc: &XmlDoc,
     input: &[u8],
     ids: &Ids,
     budget: &'b Budget<'b>,
-) -> Result<(MVec<'b, UseLink>, MVec<'b, u32>), Error> {
+) -> Result<SubstLinks<'b>, Error> {
     let mut cx = Cx { doc, input, ids, budget, scratch: MVec::new(budget) };
     let mut notes: MVec<'_, RefNote> = MVec::new(budget);
-    let mut links: MVec<'b, UseLink> = MVec::new(budget);
-    let mut images: MVec<'b, u32> = MVec::new(budget);
+    let mut out = SubstLinks { uses: MVec::new(budget), images: MVec::new(budget), servers: MVec::new(budget) };
     for (i, node) in doc.nodes.as_slice().iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        if let Some(target) = use_target(&mut cx, &mut notes, node)? {
-            links.push(UseLink { node: i as u32, target, end: subtree_end(doc, target, budget)? })?;
-        } else if node.kind == KIND_ELEMENT && node.ns == NS_SVG && node.local.of(input) == b"feImage" {
-            let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
-                Some(a) => Some(a),
-                None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
-            };
-            let Some(a) = a else { continue };
-            let (buf, span, src) = attr_buf(doc, input, a);
-            notes.clear();
-            if starts_with_hash(span.of(buf), budget)?
-                && let Some(t) = cx.resolve(buf, span, false, src, node.pos, &mut notes)?
-            {
-                images.push(t)?;
+        if node.kind != KIND_ELEMENT || node.ns != NS_SVG {
+            continue;
+        }
+        let local = node.local.of(input);
+        match local {
+            b"use" => {
+                if let Some(target) = use_target(&mut cx, &mut notes, node)? {
+                    out.uses.push(UseLink { node: i as u32, target, end: subtree_end(doc, target, budget)? })?;
+                }
             }
+            b"feImage" => {
+                let Some(a) = href_attr(doc, input, node, budget)? else { continue };
+                let (buf, span, src) = attr_buf(doc, input, a);
+                notes.clear();
+                if starts_with_hash(span.of(buf), budget)?
+                    && let Some(t) = cx.resolve(buf, span, false, src, node.pos, &mut notes)?
+                {
+                    out.images.push(t)?;
+                }
+            }
+            b"linearGradient" | b"radialGradient" | b"pattern" => {
+                let target = href_target(&mut cx, &mut notes, node, local)?.unwrap_or(NONE);
+                out.servers.push(ServerLink { node: i as u32, target })?;
+            }
+            _ => {}
         }
     }
-    stable_sort(budget, images.as_mut_slice(), |a, b| a < b)?;
-    Ok((links, images))
+    stable_sort(budget, out.images.as_mut_slice(), |a, b| a < b)?;
+    Ok(out)
 }
 
 /// 言語の属性とその値の代表。

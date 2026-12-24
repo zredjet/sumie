@@ -11,6 +11,7 @@
 //! - 上限：1 つの値は [`SUBST_CHARS`]（超えたら、その値だけ壊れた値。Chrome と同じ境）、写したバイトの合計は
 //!   `Limits::expanded_bytes`（超えたら断る）
 //! - `use` の中身は `use` の場所の値を受け継ぐ：違う値で使うたびに、参照先の部分木を展開し直す（[`copies`]）
+//! - CSS のプロパティでない長さの属性は、カスケードに入れずに集めておき、節の行の後ろに展開した値を足す（[`attrs`]）
 //! - 使うときに壊れた値は `unset`。sumie が読まない書き方に展開された値は、直に書いたときと同じに、次に弱い宣言へ戻る
 //!
 //! 再帰しない（鎖・輪・代わりの値の入れ子は積み上げでたどる）。
@@ -25,18 +26,21 @@ use crate::report::WarningKind;
 use crate::style::cascade::{
     Acc, Board, Custom, DECL_UNSURE, EXPANDED, FontRec, Marks, NestedSize, ORIGIN_ATTR, ORIGIN_RULE, SRC_INPUT,
     SRC_SHEET, SRC_STORE, SRC_SUBST, Specified, VERTICAL_SIZE, WIDE_INITIAL, WIDE_NONE, WIDE_PENDING,
-    WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, wide_code,
+    WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, first_node, wide_code,
 };
 use crate::style::props::{PropertyId, prop};
 use crate::style::shadow::{ABSENT, ShadowRoot, UseRoot};
 use crate::style::valid::{Ctx, unread_strict, valid, wide};
+use crate::values::Values;
 use crate::xml::lex::{ScanMeter, Span};
 use crate::xml::{NONE, Node, XmlDoc};
 
+mod attrs;
 mod copies;
 
 use copies::Plan;
 
+pub(crate) use attrs::{ATTR_FIRST, AttrVars, ServerLink, attr_name};
 pub(crate) use copies::{UseLink, Uses};
 
 /// 1 つの値（カスタムプロパティの値と、展開したあとの宣言の値）の長さの上限（UTF-16 の単位。つなぎ目の `/**/` は数えない）。
@@ -606,6 +610,15 @@ enum Outcome {
     Unread,
 }
 
+/// 長さの属性を展開した結果。
+enum AttrLength {
+    Value(VarVal),
+    /// 使うときに壊れた値（0）
+    Broken,
+    /// sumie が読まない値（直に書いたときと同じ：読む側が、書いてある属性を読めない値とみる）
+    Unread,
+}
+
 /// カスタムプロパティの値の決まり方。
 enum Solved {
     Val(VarVal),
@@ -675,6 +688,8 @@ pub(crate) struct Source<'a> {
     pub(crate) doc: &'a XmlDoc,
     pub(crate) input: &'a [u8],
     pub(crate) sheet: &'a [u8],
+    /// `var()` のある長さの属性
+    pub(crate) attrs: &'a AttrVars<'a>,
     /// 文字だけに効く値も持つか
     pub(crate) text: bool,
     /// 表示の領域の単位を読めるか
@@ -715,7 +730,7 @@ pub(crate) fn expand<'b>(
     uses: &Uses<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<Expanded<'b>, Error> {
-    let mut plan = Plan::new(source.doc, source.input, raw, shadow.as_ref().map(|s| s.raw), uses, budget)?;
+    let mut plan = Plan::new(&source, raw, shadow.as_ref().map(|s| s.raw), uses, budget)?;
     let mut x = Expander::new(source, vars, budget)?;
     let mut doc = Acc::new(raw.unsure, raw.nested, budget);
     doc.warns = core::mem::replace(&mut raw.warns, MVec::new(budget));
@@ -745,6 +760,22 @@ pub(crate) fn expand<'b>(
     let (roots, uses) = x.copies(&plan, uses, raw, shadow.as_ref(), &mut content)?;
     doc.warns.append_slice(x.warns.as_slice())?;
     Ok(Expanded { doc, shadow: content, copied: roots.len() > bases.len(), roots, uses, text: x.text })
+}
+
+/// 根の要素だけを解く（文書の大きさを先に決めるため）。表と、展開した文字を返す。
+pub(crate) fn expand_root<'b>(
+    source: Source<'_>,
+    vars: Vars<'b>,
+    raw: &Acc<'b>,
+    budget: &'b Budget<'b>,
+) -> Result<(Acc<'b>, MVec<'b, u8>), Error> {
+    let mut x = Expander::new(source, vars, budget)?;
+    let mut out = Acc::new(NONE, NestedSize::EMPTY, budget);
+    if let Some(n) = source.doc.nodes.as_slice().first() {
+        x.element(0, n, Table::of(raw), 0, 0, Some(1), &mut out)?;
+    }
+    out.index.push(out.specs.len() as u32)?;
+    Ok((out, x.text))
 }
 
 /// [`Expander::hushed`] の番号：文書の表と、影の木の表。
@@ -919,11 +950,29 @@ impl<'a, 'b> Expander<'a, 'b> {
         };
         self.at = at as u32;
         self.enter(i, table.customs(at), env)?;
-        if b <= a {
-            return Ok(());
+        if a < b {
+            self.properties(
+                i,
+                n,
+                table.specs.get(a..b).unwrap_or(&[]),
+                table.levels.get(a..b).unwrap_or(&[]),
+                parent,
+                out,
+            )?;
         }
-        let specs = table.specs.get(a..b).unwrap_or(&[]);
-        let levels = table.levels.get(a..b).unwrap_or(&[]);
+        if absent == 0 { self.lengths(i, out) } else { Ok(()) }
+    }
+
+    /// 節 `i` の指定の値 `specs`（`levels` はその層）を解いて `out` に足す（`parent` は親の箱の印）。
+    fn properties(
+        &mut self,
+        i: u32,
+        n: &Node,
+        specs: &[Specified],
+        levels: &[u32],
+        parent: u8,
+        out: &mut Acc<'b>,
+    ) -> Result<(), Error> {
         self.resolve_rows(specs, levels)?;
         let mut marks = Marks::new(i, n, self.source.input, parent);
         for s in self.rows.as_slice() {
@@ -941,6 +990,42 @@ impl<'a, 'b> Expander<'a, 'b> {
             e.bits = u32::from(marks.bits);
         }
         Ok(())
+    }
+
+    /// 節 `i` の、`var()` のある長さの属性を展開して `out` に足す。
+    fn lengths(&mut self, i: u32, out: &mut Acc<'b>) -> Result<(), Error> {
+        let attrs = self.source.attrs;
+        for a in attrs.of(i) {
+            self.budget.spend(cost::OP_STEP)?;
+            let mut unsure = 0u32;
+            let (value, src, wide) = match self.length(a.decl, &mut unsure)? {
+                AttrLength::Value(v) => (v.span, v.src, WIDE_NONE),
+                AttrLength::Broken => (Span { start: 0, end: 0 }, SRC_INPUT, WIDE_UNSET),
+                AttrLength::Unread => continue,
+            };
+            if unsure != 0 {
+                out.unsure = first_node(out.unsure, i);
+            }
+            let pad = [0, if unsure != 0 { DECL_UNSURE } else { 0 }, EXPANDED];
+            out.specs.push(Specified { node: i, value, prop: a.id as u16, src, origin: ORIGIN_ATTR, wide, pad })?;
+        }
+        Ok(())
+    }
+
+    /// 長さの属性の宣言 `no` の、今の値での値。値の分からない条件に依れば `unsure` に印を足す。
+    fn length(&mut self, no: u32, unsure: &mut u32) -> Result<AttrLength, Error> {
+        let mut f = self.frame(no, NONE, false);
+        self.walk(&mut f)?;
+        *unsure |= u32::from(f.unsure);
+        let val = if f.broken == 0 { self.glue(f.parts as usize)? } else { None };
+        self.parts.truncate(f.parts as usize);
+        let Some(v) = val else { return Ok(AttrLength::Broken) };
+        let c = self.check_value(v, Some(ATTR_FIRST), ORIGIN_ATTR)?;
+        Ok(match (c.result, c.wide) {
+            (CHECK_OK, WIDE_NONE) => AttrLength::Value(v),
+            (CHECK_UNREAD, _) => AttrLength::Unread,
+            _ => AttrLength::Broken,
+        })
     }
 
     // ---- カスタムプロパティ ----
@@ -1349,7 +1434,11 @@ impl<'a, 'b> Expander<'a, 'b> {
                 Ctx { attr: false, unitless: p.is_some_and(|p| p.unitless_in(origin)), viewport: self.source.viewport };
             let ok = match p {
                 Some(p) => valid(p.kind, s, v.span, cx, budget)?,
-                None => false,
+                // 長さの属性
+                None => {
+                    let mut vals = Values::new(s, v.span, budget);
+                    vals.length(true)?.is_some() && vals.at_end()?
+                }
             };
             if ok {
                 let (short, viewport) = (self.board.shorthands(), self.source.viewport);

@@ -13,6 +13,7 @@ use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Specified, Styles, WIDE_INHERIT, WIDE_NONE};
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
+use crate::style::subst::ATTR_FIRST;
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, KIND_TEXT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
@@ -509,6 +510,19 @@ fn looked_up(local: &[u8]) -> &'static [&'static [u8]] {
     }
 }
 
+/// 文脈 `root` の節 `node` の、展開した長さの属性の行の数と、値のバイト数（使うときに壊れた値の `0` も 1 バイトに数える）。
+fn length_rows(styles: &Styles, root: u32, node: u32, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
+    let (mut n, mut bytes) = (0u64, 0u64);
+    if styles.lengths {
+        for s in styles.of_in(root, node).iter().rev().take_while(|s| s.prop >= ATTR_FIRST) {
+            budget.spend(cost::OP_STEP)?;
+            n = n.saturating_add(1);
+            bytes = bytes.saturating_add(s.value.len() as u64).saturating_add(1);
+        }
+    }
+    Ok((n, bytes))
+}
+
 /// 値に `url` があるか（大文字小文字を問わない。読むバイトを塊ずつ払う）。
 fn has_url(buf: &[u8], span: crate::xml::lex::Span, budget: &Budget<'_>) -> Result<bool, Error> {
     let v = span.of(buf);
@@ -564,7 +578,7 @@ fn global_pass<'b>(
     let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let filter_id = lookup(b"filter", false);
     let mut g = Globals { nodes: n as u64, ..Globals::default() };
-    filter_counts(doc, input, &mut g, budget)?;
+    filter_counts(doc, input, styles, &mut g, budget)?;
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
     let mut max_d = PathCount::default();
@@ -616,6 +630,9 @@ fn global_pass<'b>(
                 budget.spend(cost::OP_STEP)?;
                 g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(a.value.len() as u64);
             }
+            let (rows, bytes) = length_rows(styles, NONE, i as u32, budget)?;
+            g.grad_attrs = g.grad_attrs.saturating_add(rows);
+            g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(bytes);
         }
         for s in contexts(styles, &sweep, i as u32) {
             budget.spend(cost::OP_STEP)?;
@@ -845,9 +862,13 @@ pub(crate) fn node_weights<'b>(
         let mut move_bytes = 0u64;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
+        // 展開した長さの属性の行と、その値のバイト数（いちばん多い文脈のもの）
+        let mut rows = (0u64, 0u64);
         let mut own_d: Option<PathCount> = None;
         for root in core::iter::once(NONE).chain(sweep.active().iter().copied()) {
             let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<PathCount>);
+            let r = length_rows(styles, root, i as u32, budget)?;
+            rows = (rows.0.max(r.0), rows.1.max(r.1));
             for s in styles.of_in(root, i as u32) {
                 budget.spend(cost::OP_STEP)?;
                 c_specs = c_specs.saturating_add(1);
@@ -923,7 +944,9 @@ pub(crate) fn node_weights<'b>(
         let content_root = svg && matches!(local, b"clipPath" | b"mask" | b"marker");
         let extra =
             u64::from(matches!(local, b"polyline" | b"polygon")).saturating_add(if content_root { 8 } else { 0 });
-        let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
+        let probes =
+            (attrs.len() as u64).saturating_add(rows.0).saturating_mul((looked.len() as u64).saturating_add(extra));
+        let attr_bytes = attr_bytes.saturating_add(rows.1);
         // 開いた要素の積み上げに積む分（`Open` の push）と、閉じるときの 2 つの `OP_STEP`（下ろすループと `close_open`）。
         // 群になりうる要素は群の表に積む分も（ADR-117）
         // 閉じるときに外接矩形を親へ写す分と、clip-path・mask の参照先を辺から引く分（ADR-123）
@@ -1097,7 +1120,13 @@ pub(crate) fn text_parts<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>)
 /// filter の要素と、その子・孫の節（文字の節も：型紙を集める段がなめる）の数と、それらの属性の数と値のバイト数を数える
 /// （M4 の単位 C。`node_weights` の積み上げの枠を小さくするため分ける）。
 #[inline(never)]
-fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_>) -> Result<(), Error> {
+fn filter_counts(
+    doc: &XmlDoc,
+    input: &[u8],
+    styles: &Styles,
+    g: &mut Globals,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     let nodes = doc.nodes.as_slice();
     let is_filter = |i: u32| {
         nodes
@@ -1134,6 +1163,9 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
                 budget.spend(cost::OP_STEP)?;
                 g.fe_attr_bytes = g.fe_attr_bytes.saturating_add(a.value.len() as u64);
             }
+            let (rows, bytes) = length_rows(styles, NONE, i as u32, budget)?;
+            g.fe_attrs = g.fe_attrs.saturating_add(rows);
+            g.fe_attr_bytes = g.fe_attr_bytes.saturating_add(bytes);
         }
     }
     Ok(())

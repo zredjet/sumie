@@ -6,7 +6,7 @@
 
 use crate::budget::Budget;
 use crate::doc::Document;
-use crate::doc::walk::WalkItem;
+use crate::doc::walk::{NodePlace, WalkItem};
 use crate::error::Error;
 use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
 use crate::mem::{MVec, Plain};
@@ -40,7 +40,7 @@ pub(crate) fn marker_root(
     };
     let Some(n) = doc.node(item.node) else { return Ok((rec, None)) };
     // markerWidth・markerHeight（既定 3。0 以下は描かない。解けない % は既定）
-    let side = |name: &[u8], axis: Axis| crate::doc::walk::marker_side(d, n, name, (c, base), axis, budget);
+    let side = |name: &[u8], axis: Axis| crate::doc::walk::marker_side(d, item.node, name, (c, base), axis, budget);
     let (mw, mh) = (side(b"markerWidth", Axis::X)?, side(b"markerHeight", Axis::Y)?);
     // markerUnits（既定 strokeWidth。前後の空白は許さない：Chrome と同じ。C5 の 2 回目のレビュー）
     if let Some(v) = doc.attr(input, n, NS_NONE, b"markerUnits", budget)?
@@ -90,7 +90,7 @@ pub(crate) fn marker_root(
     };
     // refX・refY（viewBox の座標。SVG 2 の言葉 left・center・right などは Chrome が読まないので壊れた値と同じ 0。C5 の照らし）
     let refv = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        Ok(match crate::doc::walk::attr_len(doc, input, n, name, c, base, axis, budget)? {
+        Ok(match crate::doc::walk::attr_len(d, NodePlace::doc(item.node), name, c, base, axis, budget)? {
             Some(Some(v)) => v,
             _ => 0.0,
         })

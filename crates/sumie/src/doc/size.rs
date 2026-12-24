@@ -11,6 +11,7 @@
 use crate::budget::Budget;
 use crate::error::{Error, Invalid, InvalidReason};
 use crate::values::{Length, Unit, Values, view_box};
+use crate::xml::lex::Span;
 use crate::xml::{self, KIND_ELEMENT, NS_NONE, NS_SVG, XmlDoc};
 
 /// ユーザー単位の大きさ。
@@ -59,6 +60,9 @@ impl SizeRule {
     }
 }
 
+/// 根の幅と高さの、`var()` を展開した値（`var()` でないか書き方の壊れた属性は None：属性の値を読む）。
+pub(crate) type VarSides = [Option<f64>; 2];
+
 /// 幅か高さの属性：絶対の大きさ、割合、なしか壊れた値。
 enum Dim {
     Abs(f64),
@@ -66,8 +70,37 @@ enum Dim {
     No,
 }
 
-/// 文書の大きさを決める。`font_size` は em・ex などを解く文字の大きさ（px）。
-pub(crate) fn size_rule(doc: &XmlDoc, input: &[u8], font_size: f64, budget: &Budget<'_>) -> Result<SizeRule, Error> {
+/// `var()` を展開した幅か高さ `v`（根の文字の大きさは `font_size`）。Chrome は、親の大きさに依る値（%・vw など）と負の値を 0 とする
+/// （Chrome 159 で測った）。
+pub(crate) fn var_side(v: &[u8], font_size: f64, budget: &Budget<'_>) -> Result<f64, Error> {
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
+    let px = vals.length(true)?.and_then(|l| match side(&l, font_size) {
+        Dim::Abs(x) if x > 0.0 => Some(x),
+        _ => None,
+    });
+    Ok(px.unwrap_or(0.0))
+}
+
+/// 幅か高さの長さ（px）。em・ex などは `font_size` で解く。
+fn side(l: &Length, font_size: f64) -> Dim {
+    let px = match l.unit {
+        Unit::Percent => return Dim::Pct(l.value),
+        Unit::Em | Unit::Rem | Unit::Ic => Some(l.value * font_size),
+        Unit::Ex | Unit::Ch => Some(l.value * font_size * 0.5),
+        Unit::Cap => Some(l.value * font_size * 0.7),
+        _ => l.absolute_px(),
+    };
+    px.filter(|x| x.is_finite()).map_or(Dim::No, Dim::Abs)
+}
+
+/// 文書の大きさを決める。`font_size` は em・ex などを解く文字の大きさ（px）、`vars` は `var()` を展開した幅と高さ。
+pub(crate) fn size_rule(
+    doc: &XmlDoc,
+    input: &[u8],
+    font_size: f64,
+    vars: VarSides,
+    budget: &Budget<'_>,
+) -> Result<SizeRule, Error> {
     let budget = budget_ref(budget);
     let Some(root) = doc.nodes.as_slice().first().filter(|n| n.kind == KIND_ELEMENT) else {
         return Ok(SizeRule::Content(CONTENT_SIZED_VIEWPORT, false));
@@ -75,7 +108,10 @@ pub(crate) fn size_rule(doc: &XmlDoc, input: &[u8], font_size: f64, budget: &Bud
     if root.ns != NS_SVG || root.local.of(input) != b"svg" {
         return Ok(SizeRule::Content(CONTENT_SIZED_VIEWPORT, false));
     }
-    let len = |name: &[u8]| -> Result<Dim, Error> {
+    let len = |name: &[u8], var: Option<f64>| -> Result<Dim, Error> {
+        if let Some(x) = var {
+            return Ok(Dim::Abs(x));
+        }
         let Some(a) = doc.find_attr(input, root, NS_NONE, name, budget)? else { return Ok(Dim::No) };
         let (buf, span) = attr_buf(doc, input, a);
         let mut v = Values::new(buf, span, budget);
@@ -83,18 +119,11 @@ pub(crate) fn size_rule(doc: &XmlDoc, input: &[u8], font_size: f64, budget: &Bud
         if !v.at_end()? {
             return Ok(Dim::No);
         }
-        let Some(l) = l else { return Ok(Dim::No) };
-        let px = match l.unit {
-            Unit::Percent => return Ok(Dim::Pct(l.value)),
-            Unit::Em | Unit::Rem | Unit::Ic => Some(l.value * font_size),
-            Unit::Ex | Unit::Ch => Some(l.value * font_size * 0.5),
-            Unit::Cap => Some(l.value * font_size * 0.7),
-            _ => l.absolute_px(),
-        };
-        Ok(px.filter(|x| x.is_finite()).map_or(Dim::No, Dim::Abs))
+        Ok(l.map_or(Dim::No, |l| side(&l, font_size)))
     };
-    let w = len(b"width")?;
-    let h = len(b"height")?;
+    let [var_w, var_h] = vars;
+    let w = len(b"width", var_w)?;
+    let h = len(b"height", var_h)?;
     let mut zero_vb = false;
     let vb = match doc.find_attr(input, root, NS_NONE, b"viewBox", budget)? {
         Some(a) => {
@@ -158,7 +187,7 @@ pub(crate) fn to_pixels(size: Size, scale: f64) -> Result<PixelSize, Error> {
 }
 
 /// 属性の値の置き場と範囲。
-fn attr_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], a: &xml::Attr) -> (&'a [u8], crate::xml::lex::Span) {
+fn attr_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], a: &xml::Attr) -> (&'a [u8], Span) {
     if a.flags & xml::FLAG_IN_STORE != 0 { (doc.store.as_slice(), a.value) } else { (input, a.value) }
 }
 

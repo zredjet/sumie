@@ -23,7 +23,7 @@ use crate::style::props::{
     Kind, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, lookup, lookup_css, prop,
 };
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
-use crate::style::subst::{Declared, Vars};
+use crate::style::subst::{ATTR_FIRST, Declared, Vars, attr_name};
 use crate::style::text;
 use crate::style::text_values::TextAttrTable;
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
@@ -88,6 +88,8 @@ pub(crate) struct Styles {
     pub(crate) attrs: TextAttrTable,
     /// `var()` を展開した文字（[`SRC_SUBST`]。`var()` のない文書は空）
     pub(crate) expanded: Frozen<u8>,
+    /// `var()` を展開した長さの属性の行（番号が [`ATTR_FIRST`] から）を持つか
+    pub(crate) lengths: bool,
 }
 
 impl Styles {
@@ -107,6 +109,30 @@ impl Styles {
             return self.of(node);
         }
         self.shadow.of(root, node).unwrap_or_else(|| self.of(node))
+    }
+
+    /// 文脈 `root` の節 `node` の、長さの属性 `name` の行（`var()` のある属性だけが持つ。使うときに壊れた値の行は `wide` が
+    /// [`WIDE_UNSET`] で、0 とみる）。
+    pub(crate) fn length_row(
+        &self,
+        root: u32,
+        node: u32,
+        name: &[u8],
+        budget: &Budget<'_>,
+    ) -> Result<Option<&Specified>, Error> {
+        if !self.lengths {
+            return Ok(None);
+        }
+        for s in self.of_in(root, node).iter().rev() {
+            budget.spend(cost::OP_STEP)?;
+            if s.prop < ATTR_FIRST {
+                break;
+            }
+            if attr_name(s.prop) == name {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 
     /// 節の指定の値。
@@ -138,7 +164,7 @@ impl NestedSize {
 }
 
 /// 文書の順で先の節（NONE は「なし」）。
-fn first_node(a: u32, b: u32) -> u32 {
+pub(crate) fn first_node(a: u32, b: u32) -> u32 {
     if a == NONE || (b != NONE && b < a) { b } else { a }
 }
 
@@ -606,6 +632,7 @@ pub(crate) fn finish_styles(
         text,
         attrs,
         expanded,
+        lengths: false,
     })
 }
 

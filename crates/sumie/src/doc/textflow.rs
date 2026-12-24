@@ -449,7 +449,12 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             e.dx = self.lengths(dx, Axis::X, unit)?;
             e.dy = self.lengths(dy, Axis::Y, unit)?;
             e.rotate = self.rotations(attrs.rotate, max)?;
-            if let Some(v) = attr_at(&d.xml, d.input, attrs.length)
+            let length = if d.styles.lengths {
+                d.length_attr(self.item.shadow, e.node, b"textLength", self.budget)?
+            } else {
+                attr_at(&d.xml, d.input, attrs.length)
+            };
+            if let Some(v) = length
                 && let Some(l) = self.one_length(v, Span::new(0, v.len()), Axis::X, unit)?
                 && l > 0.0
             {

@@ -8,6 +8,8 @@
     clippy::unwrap_used
 )]
 
+mod lengths;
+
 use crate::cancel::Never;
 use crate::doc::{Document, Watch, parse_watch};
 use crate::error::{Error, Resource};

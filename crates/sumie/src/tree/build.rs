@@ -20,8 +20,8 @@ use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MASK};
 use crate::doc::walk::{
-    MODE_CLIP, MODE_GRADIENT, MODE_IMAGE, MODE_IMAGE_PASS, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, Used,
-    WalkItem, used_paint, walk_build,
+    MODE_CLIP, MODE_GRADIENT, MODE_IMAGE, MODE_IMAGE_PASS, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, NodePlace,
+    Used, WalkItem, used_paint, walk_build,
 };
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, LimitError, Stage, Unsupported};
@@ -2375,7 +2375,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
                 Some((w, h)) => frac * if axis == Axis::X { w } else { h },
                 None => 0.0,
             };
-            *slot = match crate::doc::walk::attr_len(doc, input, n, name, c, &base, axis, budget)? {
+            *slot = match crate::doc::walk::attr_len(d, NodePlace::doc(item.node), name, c, &base, axis, budget)? {
                 Some(Some(v)) => v,
                 _ => fallback,
             };
@@ -2668,7 +2668,7 @@ fn too_big() -> Error {
 #[inline(never)]
 fn line_shape(
     d: &Document<'_>,
-    n: &crate::xml::Node,
+    at: NodePlace,
     c: &Computed,
     base: &Base,
     out: &mut Out<'_>,
@@ -2677,7 +2677,7 @@ fn line_shape(
     // 読めた長さが % か（feImage の参照先の型紙の印。[`visit`] の注）
     let mut pct = false;
     let mut get = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        let (v, p) = attr_length(d, n, name, c, base, axis, budget)?;
+        let (v, p) = attr_length(d, at, name, c, base, axis, budget)?;
         pct = pct || p;
         Ok(v.unwrap_or(0.0))
     };
@@ -2891,7 +2891,7 @@ fn visit(
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, rx, ry)?;
         }
-        b"line" => line32 = line_shape(d, n, c, &base, out, budget)?,
+        b"line" => line32 = line_shape(d, NodePlace { root: item.shadow, node: item.node }, c, &base, out, budget)?,
         _ => return Ok(()),
     }
     let (verbs, coords) = match shared {
@@ -4337,14 +4337,14 @@ fn with_opacity(c: Color, opacity: f64) -> [f64; 4] {
 /// 属性の長さ（単位のない数も受ける。書いていない・壊れた値・解けない長さは None）と、読めた長さの単位が % か。
 fn attr_length(
     d: &Document<'_>,
-    n: &crate::xml::Node,
+    at: NodePlace,
     name: &[u8],
     c: &Computed,
     base: &Base,
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<(Option<f64>, bool), Error> {
-    let Some(v) = d.xml.attr(d.input, n, NS_NONE, name, budget)? else { return Ok((None, false)) };
+    let Some(v) = d.length_attr(at.root, at.node, name, budget)? else { return Ok((None, false)) };
     let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
     let Some(l) = vals.length(true)? else { return Ok((None, false)) };
     if !vals.at_end()? {
