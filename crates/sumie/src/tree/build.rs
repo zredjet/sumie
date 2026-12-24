@@ -2975,8 +2975,8 @@ fn visit(
     {
         o.vall |= VALL_MARKER;
     }
-    // 描かれる marker は、図形の箱を広げる（[`pass_box`]）：命令が、終わりの marker は 1 つ、始めは 2 つ、中間は 3 つからあるとき
-    // （隠れた図形のものと、中身のない marker は見分けない。既知の差）
+    // marker は、図形の箱を広げる（[`pass_box`]）：命令が、終わりの marker は 1 つ、始めは 2 つ、中間は 3 つからあるとき（命令の数だけで
+    // 見る。隠れた図形のもの・中身のないもの・線の太さ 0 で大きさ 0 になるものは見分けない。既知の差）
     if mark_targets.iter().zip([2, 3, 1]).any(|(&t, least)| t != crate::xml::NONE && verbs[1] >= least)
         && let Some(o) = out.open.as_mut_slice().last_mut()
     {

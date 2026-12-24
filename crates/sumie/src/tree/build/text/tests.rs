@@ -881,6 +881,7 @@ fn texts_without_area_reach_the_boxes_outside() {
         // 入れ物の箱は、描く要素・変形のある入れ物・箱が原点の点でない入れ物が直の子にあるときだけできる（Chrome 159 の絵から）
         ("<g><text><tspan/></text></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g transform='translate(9)'><text><tspan/></text></g>", [9.0, 0.0, 100.0, 80.0]),
+        ("<g transform='translate(0 9)'><text><tspan/></text></g>", [0.0, 9.0, 100.0, 80.0]),
         ("<g><g><text><tspan/></text></g></g>", alone),
         ("<g><g><g><text><tspan/></text></g></g></g>", alone),
         ("<g transform='scale(2)'><g><text><tspan/></text></g></g>", alone),
