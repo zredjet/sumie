@@ -35,10 +35,7 @@ use crate::mem::{Frozen, Interner, MVec, Plain, lower_bound, stable_sort};
 use crate::raster::{Edge, ONE, PixelBox, floor_div};
 use crate::text::GlyphItem;
 use crate::tree::text::{OutlineRec, PieceItem};
-use crate::tree::{
-    HAS_FILL, HAS_STROKE, HAS_VP, OP_CLIP_PAINT, OP_PAINT, Op, PAINT_FIRST, PAINT_SECOND, PATH_LENGTH_ZERO, PathNode,
-    Tree,
-};
+use crate::tree::{HAS_FILL, HAS_STROKE, HAS_VP, OP_CLIP_PAINT, OP_PAINT, Op, PATH_LENGTH_ZERO, PathNode, Tree};
 
 /// 字の型 1 つ：原点に置いた字形（塗りか線）の辺。
 #[repr(C)]
@@ -855,19 +852,15 @@ fn walk_text<'b>(
     Ok(())
 }
 
-/// 節の、描く塗りと線の順（`paint-order` と、間に marker を描く塗りの前後の部分）。描かない側（色がないか、太さのない線）は除く。
-fn sides(n: &PathNode, op: &Op, shown: [bool; 2]) -> ([u8; 2], usize) {
+/// 節の、描く塗りと線の順（`paint-order`）。描かない側（色がないか、太さのない線）は除く。文字に marker は付かないので、塗りと線の間で
+/// 分けて描く命令（[`crate::tree::PAINT_FIRST`] など）は来ない。
+fn sides(n: &PathNode, shown: [bool; 2]) -> ([u8; 2], usize) {
     let order = if n.flags & crate::tree::STROKE_FIRST != 0 { [HAS_STROKE, HAS_FILL] } else { [HAS_FILL, HAS_STROKE] };
-    let keep = match op.mode {
-        PAINT_FIRST => 0..1,
-        PAINT_SECOND => 1..2,
-        _ => 0..2usize,
-    };
     let (mut out, mut k) = ([0u8; 2], 0usize);
-    for (i, what) in order.into_iter().enumerate() {
+    for what in order {
         let [fill, stroke] = shown;
         let on = if what == HAS_FILL { fill } else { stroke && n.stroke_width > 0.0 };
-        if on && keep.contains(&i) && n.flags & what != 0 {
+        if on && n.flags & what != 0 {
             if let Some(o) = out.get_mut(k) {
                 *o = what;
             }
@@ -1224,7 +1217,7 @@ impl Tree {
             tot.plan_work = tot.plan_work.saturating_add(super::ink_work(n));
         }
         let look = TextLook { tree: self, n, node: op.a, t, frame: st.frame, area: st.area, q };
-        let (order, count) = sides(n, op, [true; 2]);
+        let (order, count) = sides(n, [true; 2]);
         let (text, tiles) = et.split();
         let EstText { bench, edges, bufs: [poly, scratch, dashbuf, devbuf, head], dash_scaled, glyphs, .. } = text;
         let mut cut = Cut { edges, poly, scratch, dashbuf, devbuf, head, dash_scaled };
@@ -1263,7 +1256,7 @@ impl Tree {
             super::add_ink(cx.layers, self.text_ink(n, &t, &st.frame.base_map, b)?);
         }
         let colors = [0usize, 1].map(|side| super::context_color(n, side, st.ctx));
-        let (order, count) = sides(n, op, colors.map(|c| c.is_some_and(|c| c[3] > 0.0)));
+        let (order, count) = sides(n, colors.map(|c| c.is_some_and(|c| c[3] > 0.0)));
         let look = TextLook { tree: self, n, node: op.a, t, frame: st.frame, area: st.area, q };
         let mut cut = Cut {
             edges: &mut *cx.edges,
