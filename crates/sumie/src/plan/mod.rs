@@ -1875,8 +1875,7 @@ fn bound_node(
         // pathLength のある破線は、計画（[`stroke_edges`]）と同じ測りの比で倍が変わる（ADR-262）。計画も同じ道を同じ倍率で
         // 測るので、ここで払った手間が計画の払う手間になる
         let before = budget.work();
-        let coarse =
-            if !dashes.is_empty() && n.path_length > 0.0 { scale_ratio(path, t.column_scale(), budget)? } else { 1.0 };
+        let coarse = if !dashes.is_empty() && n.path_length > 0.0 { length_ratio(path, &t, budget)? } else { 1.0 };
         out.plan_work = out.plan_work.saturating_add(budget.work().saturating_sub(before));
         // 描く座標系の 1 周の長さの下限と、歩きの長さの刻みを描く座標系の長さにする倍の上限（要素の座標系で区切る線は
         // 変形の最大の倍 ÷ 最小の倍）（pathLength のない破線。弦ごとのタイルの数え（ADR-191）に使う）
@@ -4671,6 +4670,12 @@ impl LoopSink for EdgeSink<'_, '_> {
     }
 }
 
+/// `pathLength` の倍に掛ける、倍率 1 の測りと描く倍率（変形の列の長さの大きい方）の測りの比（ADR-262）。計画と見積もりの両方が
+/// 呼ぶ（払う手間も同じ）。
+fn length_ratio(path: PathRef<'_>, t: &Transform, budget: &Budget<'_>) -> Result<f64, Error> {
+    scale_ratio(path, t.column_scale(), budget)
+}
+
 /// 線の辺（破線・外形）。
 #[allow(clippy::too_many_arguments, reason = "計画の置き場を分けて渡す")]
 fn stroke_edges(
@@ -4744,7 +4749,7 @@ fn stroke_edges(
             }
         }
         // 倍は、倍率 1 の粗い測りの長さで決まる（破線は描く倍率の測りの長さに沿って置く。Chrome と同じ。ADR-262）
-        factor = total * scale_ratio(path, t.column_scale(), budget)? / n.path_length;
+        factor = total * length_ratio(path, t, budget)? / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;
     let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, need, grid } = parts;
