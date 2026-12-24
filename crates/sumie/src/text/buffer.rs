@@ -74,7 +74,6 @@ pub(crate) fn invisible(c: char) -> bool {
 /// 字形の位置（書体の単位）。並びが決まってから、字形と同じ数を作る（GPOS・`kerx`・`kern` は数を変えない。O・K が書き、L が読む）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(dead_code, reason = "O・K が書き、L が読む")]
 pub(crate) struct GlyphPos {
     pub(crate) x_advance: i32,
     pub(crate) y_advance: i32,
@@ -97,7 +96,6 @@ pub(crate) struct GlyphBuffer<'b> {
     capped: bool,
 }
 
-#[allow(dead_code, reason = "H が作り、O・K が置き換える")]
 impl<'b> GlyphBuffer<'b> {
     /// 空の並び。`limit` は字形の数の頭打ち（[`super::steps::glyph_limit`]）。
     pub(crate) fn new(budget: &'b Budget<'b>, limit: usize) -> GlyphBuffer<'b> {

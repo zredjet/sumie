@@ -54,7 +54,10 @@ pub(crate) struct MarkWidths {
     pub(crate) by_char: bool,
 }
 
-/// 結合の記号の送りを 0 にする（[`Placing::drop_mark_advances`] に書いた決まり。AAT の位置の決め方でも使う）。0 にした字形の番号を `dropped` に渡す。
+/// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
+/// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの始めのものも 0 に
+/// する（HarfBuzz を動かした結果と同じ）。ふつうは [`Placing::kern`] のあとに、文字の種類によっては [`Placing::place`] の前に呼ぶ。AAT の位置の
+/// 決め方でも使う。0 にした字形の番号を `dropped` に渡す。
 pub(crate) fn drop_marks(
     budget: &Budget<'_>,
     glyphs: &[Glyph],
@@ -183,10 +186,7 @@ impl<'g, 'b> Placing<'g, 'b> {
         Ok(())
     }
 
-    /// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
-    /// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの
-    /// 始めのものも 0 にする（HarfBuzz を動かした結果と同じ）。ふつうは [`Placing::kern`] のあとに、文字の種類によっては
-    /// [`Placing::place`] の前に呼ぶ（[`MarkWidths`]）。組む本体は、0 にした字形の `trak` も落とすので、[`drop_marks`] を直に呼ぶ。
+    /// [`drop_marks`] だけを呼ぶ（組み手だけの照らしの口が使う。組む本体は、0 にした字形の `trak` も落とすので、直に呼ぶ）。
     pub(crate) fn drop_mark_advances(
         &mut self,
         budget: &Budget<'_>,
