@@ -45,9 +45,9 @@ main が古い版に追記したときも）、どう合わせても通らない
 | `name` | 例の名前（ファイルの中で重ならない） |
 | `fonts` | 書体のファイルの BLAKE3 を、集まりに入れる順に `,` でつないだもの |
 | `fallback` | いつもの代わりの並び（家の名前を `,` でつないだもの。なければ空。言語ごとの並びは空） |
-| `spans` | `text` の中身。値の組 1 つを `鍵=値` の `;` つなぎにし、組と組は `/` でつなぐ。鍵は `font`（家の名前を `,` で）・`size`・`weight`・`stretch`・`italic`・`lang`・`caps`・`trim`・`features`・`axes`（どちらも `名前 値` を `,` で）・`proportional`・`letter-spacing`・`no-synthesis`（合成を止めるものの番号を空白で）・`placed`・`apart`（字の番号を空白で）・`variants`・`kerning`・`rendering`・`adjust`（寸法と値）・`text`（字の 16 進を空白で）。書いていない鍵は初めの値。番号の意味は `sumie::fuzzing` の `ItemSpan`・`ItemValues` |
+| `spans` | `text` の中身。値の組 1 つを `鍵=値` の `;` つなぎにし、組と組は `/` でつなぐ。鍵は `font`（家の名前を `,` で）・`size`・`weight`・`stretch`・`italic`・`lang`・`caps`・`trim`・`features`・`axes`（どちらも `名前 値` を `,` で）・`proportional`・`letter-spacing`・`no-synthesis`（合成を止めるものの番号を空白で）・`placed`・`apart`（字の番号を空白で）・`variants`・`kerning`・`rendering`・`adjust`（寸法と値）・`text`（字の 16 進を空白で）。書いていない鍵は初めの値。`whole`（文字の種類と `ltr`・`rtl`）があれば、文を 1 つの区切りとして、その向きで組む照らしの口（`fuzzing::shape_run`）で組み、ほかの鍵は `features`・`before`・`after`（前と後ろの字。`text` と同じ書き方）・`text` だけを読む（右から左は、まだ `text` の中では組まない）。番号の意味は `sumie::fuzzing` の `ItemSpan`・`ItemValues` |
 | `runs`・`glyphs` | 続けて描く並びの数と、字形の数 |
-| `shape` | 並びと字形の BLAKE3。どれもリトルエンディアンで、並びの数（u32）、並びごとに始まり・終わりの字・書体・座標・値の組・印・1 em（u32）・倍率・`trak` の量（f64 のビット）、字形の数（u32）、字形ごとに並び・番号・旗・まとまり・もとの字・`trak` を足す回数・送り x・y・ずれ x・y（i64） |
+| `shape` | 並びと字形の BLAKE3。どれもリトルエンディアンで、並びの数（u32）、並びごとに始まり・終わりの字・書体・座標・値の組・印・1 em（u32）・倍率・`trak` の量（f64 のビット）、字形の数（u32）、字形ごとに並び・番号・旗・まとまり・もとの字・`trak` を足す回数・送り x・y・ずれ x・y（i64）。`whole` の行は、並びの数が 1 で並びの欄がなく、字形の欄は番号・まとまり・送り・ずれのほかが 0 |
 
 版 0 の間は、組みを変えたら `cargo test -p sumie --test golden_shape -- --ignored regenerate_shapes` で作り直し、直しとは別のコミットに、変わった
 行の一覧を付けて入れる（`render-v0.jsonl` と同じ。determinism.md §8.3）。例の一覧は `tests/golden_shape.rs` の `cases` で、ファイルと同じ名前・同じ順

@@ -76,7 +76,7 @@ macOS のシステムの書体の約 2 割は AAT の表（`morx`・`kerx`・App
 組んだ結果の期待値は `crates/sumie/tests/aat_fonts.rs` に置く（はじめの 4 つは、hb-shape と harfrust の両方と同じ）。`kerx` の形 2 は、harfrust と
 HarfBuzz で読みが違うので入れていない（組み立て器の書体で試す）。
 
-## `made/`：約物を詰める書体（全部自作）
+## `made/`：約物を詰める書体と、右から左・つながる文字の書体（全部自作）
 
 `resvg/`・`aat/` には、約物の詰め（`halt`・`chws`）を持つ書体がない。そこで、`sumie-testkit` の組み立て器で、表も字形（角の丸い四角）も自分で書いた
 書体を作って置く。ほかの書体から取ったものは何もなく、ライセンスはこのリポジトリと同じ（MIT OR Apache-2.0）。
@@ -90,6 +90,16 @@ HarfBuzz で読みが違うので入れていない（組み立て器の書体�
 |---|---|---|---|
 | `SumieTestHalt-Regular.ttf` | 1,220 | `GPOS` の `halt` だけ | `78f275d84efd22296ff3ca7bf15aca71232224e3ade2035f695bc0c57d16f12e` |
 | `SumieTestChws-Regular.ttf` | 1,236 | `GPOS` の `halt` と `chws` | `b694144dd57da780b48d75878eb6ea0a637d694216fcae7049b91c2e26eabbd8` |
+
+右から左とつながる文字（M6 の単位 J）の書体も、同じ作り方で置く（`joined_fonts`）。`resvg/` には、ヘブライ文字の組を持つ書体と、アラビア文字のほかの
+つながる文字の書体がない。字形は大きさの違う四角で、つなぎの形ごとに別の番号を持つ。ゴールデンの `joined/` の行の答えは、`hb-shape` 15.2.0 と同じ
+（2026-12-24 に照らした）。
+
+| ファイル | バイト | 組版の表 | 使い道 | SHA-256 |
+|---|---|---|---|---|
+| `SumieTestHebrew-Regular.ttf` | 1,748 | `hebr` の `GPOS`（`kern`・`mark`・`mkmk`）と `GSUB` の `rtlm` | 記号を `GPOS` が置くヘブライ文字の書体 | `5826027140d319a8d5fbbf8c1a5f2b1a632027c4b27e623c76587dc9ea97b852` |
+| `SumieTestHebrewBare-Regular.ttf` | 1,328 | なし | 合成済みの字に合わせ、残りの記号を箱から置くヘブライ文字の書体 | `66d370d8b072d5b2e6bad05107ef7c27a0fc427eb69ca8c0b8d93c5dee570760` |
+| `SumieTestJoined-Regular.ttf` | 5,864 | `syrc`・`nko `・`mong` の `GSUB`（`isol`・`init`・`medi`・`fina`・`fin2`・`fin3`・`med2`）と `GPOS`（`curs`・`mark`） | つながる文字の書体 | `e9549217fa7d5bbfbfcfa662be8cabd1e2bfd3a2f003892f7283bba69c097603` |
 
 ## 機能 × 書体（`resvg/` の 18 書体）
 

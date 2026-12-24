@@ -15,12 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sumie::fuzzing::{FontQuery, FontSlope, ItemSpan, ItemValues, shape_spans};
+use sumie::fuzzing::{FontQuery, FontSlope, ItemSpan, ItemValues, ShapeInput, ShapeMethod, shape_run, shape_spans};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
-use sumie_testkit::font_gen::Be;
 use sumie_testkit::font_gen::glyph::{Pt, simple};
 use sumie_testkit::font_gen::item::char_font;
-use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Spec, Sub, Value};
+use sumie_testkit::font_gen::ot::{Anchor, Classes, GdefSpec, LayoutSpec, Lookup, Script, Spec, Sub, Value};
+use sumie_testkit::font_gen::{Be, FontBuilder};
 use sumie_testkit::jsonl::Line;
 
 /// 行の鍵（この順）と、値が文字列か。
@@ -70,8 +70,8 @@ const PUNCTS: [(char, [i16; 4]); 8] = [
     ('漢', [40, -80, 960, 860]),
 ];
 
-/// 約物を詰める書体（`tests/fonts/made/`）：名前と、組み立て器で作った中身。1 つ目は `halt` だけ、2 つ目は `chws` も持つ。
-fn made_fonts() -> [(&'static str, Vec<u8>); 2] {
+/// 約物を詰める書体：名前と、組み立て器で作った中身。1 つ目は `halt` だけ、2 つ目は `chws` も持つ。
+fn punct_fonts() -> [(&'static str, Vec<u8>); 2] {
     // 角の丸い（曲線の操作点が箱の角にある）字形
     let shape = |[l, b, r, t]: [i16; 4]| {
         let (x, y) = (l + (r - l) / 2, b + (t - b) / 2);
@@ -115,6 +115,124 @@ fn made_fonts() -> [(&'static str, Vec<u8>); 2] {
     ]
 }
 
+/// ヘブライ文字の書体の字（1 〜）：文字・記号・括弧・合成済みの字。
+const HEBREW: &str = "אבשל\u{5b0}\u{5b7}\u{5bc}\u{5c1}()1\u{fb2a}\u{fb2e}\u{fb49}";
+/// つながる文字の書体の字（1 〜）：シリア文字・ンコ文字・モンゴル文字・記号。
+const JOINED: &str = "ܒܐܕܘ\u{7ca}\u{7cb}\u{1820}\u{1828}\u{730}\u{7eb}";
+
+/// 四角の字形の書体（字 `chars` が字形 1 から。形の違う写しを `copies` 組、うしろに足す）。送りと箱は、字形ごとに変える。
+fn box_font(family: &str, chars: &str, marks: &[u16], copies: u32) -> FontBuilder {
+    let n = u16::try_from(chars.chars().count()).unwrap();
+    let extra = (0..u32::from(n) * copies).map(|k| char::from_u32(0xf0000 + k).unwrap());
+    let all: String = chars.chars().chain(extra).collect();
+    let last = all.chars().count() as u16;
+    let mark = |g: u16| marks.contains(&((g - 1) % n + 1));
+    let shape = |g: u16| {
+        let g = g as i16;
+        let [l, b, r, t] = if mark(g as u16) {
+            [30, 500, 130 + g, 590 + g]
+        } else {
+            [40 + g, -10 * (g % 4), 420 + 3 * g, 480 + 5 * g]
+        };
+        simple(&[&[(l, b, true), (l, t, true), (r, t, true), (r, b, true)]])
+    };
+    let drawn = |g: u16| (1..=last).contains(&g);
+    let glyphs: Vec<Vec<u8>> = (0..last + 4).map(|g| if drawn(g) { shape(g) } else { vec![] }).collect();
+    let left = |g: u16| {
+        if !drawn(g) {
+            0
+        } else if mark(g) {
+            30
+        } else {
+            40 + g as i16
+        }
+    };
+    let hmtx = (0..last + 4).fold(Be::new(), |b, g| b.u16(500 + 7 * g).i16(left(g)));
+    char_font(family, "Regular", 400, &all).with_glyf(&glyphs, false).table(b"hmtx", hmtx.0)
+}
+
+/// 右から左とつながる文字の書体：ヘブライ文字（`GPOS` のあるものと、ないもの）と、つなぎの形・続け書きの結び・記号を持つもの。
+fn joined_fonts() -> [(&'static str, Vec<u8>); 3] {
+    let tagged = |tags: &[&[u8; 4]], features: &[([u8; 4], Vec<u16>)], lookups| {
+        let mut spec = LayoutSpec::simple(features, lookups);
+        let default = spec.scripts[0].default.clone();
+        spec.scripts = tags.iter().map(|t| Script { tag: **t, default: default.clone(), langs: vec![] }).collect();
+        spec
+    };
+    let gdef = |n: u16, marks: &[u16]| {
+        let class = |g| if marks.contains(&((g - 1) % n + 1)) { 3 } else { 1 };
+        Some(GdefSpec {
+            classes: Some(Classes::of(&(1..=n).map(|g| (g, class(g))).collect::<Vec<_>>())),
+            ..GdefSpec::default()
+        })
+    };
+    let hebrew = [5, 6, 7, 8];
+    let anchors = |g: u16| vec![Some(Anchor::new(200 + 9 * g as i16, 510)), Some(Anchor::new(180, -40 - g as i16))];
+    let stuck = vec![
+        (5, 1, Anchor::new(70, 560)),
+        (6, 1, Anchor::new(75, 555)),
+        (7, 1, Anchor::new(60, 520)),
+        (8, 0, Anchor::new(90, 500)),
+    ];
+    let on_marks = vec![(8, 0, Anchor::new(90, 500))];
+    let kern =
+        |a, list: &[(u16, i16)]| (a, list.iter().map(|&(b, v)| (b, Value::advance(v), Value::default())).collect());
+    let gpos = tagged(
+        &[b"DFLT", b"hebr"],
+        &[(*b"kern", vec![0]), (*b"mark", vec![1]), (*b"mkmk", vec![2])],
+        vec![
+            Lookup {
+                flag: 8,
+                ..Lookup::new(2, vec![Sub::Pairs([4, 0], vec![kern(1, &[(2, -60), (4, 35)]), kern(4, &[(1, -25)])])])
+            },
+            Lookup::new(4, vec![Sub::Marks(2, stuck, (1..=4).map(|g| (g, anchors(g))).collect())]),
+            Lookup::new(6, vec![Sub::Marks(1, on_marks, vec![(7, vec![Some(Anchor::new(65, 610))])])]),
+        ],
+    );
+    let mirrored = Lookup::new(1, vec![Sub::Single(vec![(11, 9)])]);
+    let gsub = tagged(&[b"hebr"], &[(*b"rtlm", vec![0])], vec![mirrored]);
+    let placed = Spec { gdef: gdef(14, &hebrew), gsub: Some(gsub), gpos: Some(gpos), ..Spec::default() };
+    let bare = Spec { gdef: gdef(14, &hebrew), ..Spec::default() };
+    // 形 `k` の字形は 10 (k + 1) ＋ 字の番号
+    let forms: [[u8; 4]; 7] = [*b"fin2", *b"fin3", *b"fina", *b"init", *b"isol", *b"med2", *b"medi"];
+    let lookups = (0..7u16)
+        .map(|k| Lookup::new(1, vec![Sub::Single((1..=8).map(|g| (g, 10 * (k + 1) + g)).collect())]))
+        .collect();
+    let features: Vec<_> = (0u16..).zip(forms).map(|(k, t)| (t, vec![k])).collect();
+    let tags: [&[u8; 4]; 3] = [b"mong", b"nko ", b"syrc"];
+    // 続け書きの結びは、語の終わりの字から上へ積む
+    let ends = (1..=78u16)
+        .filter(|g| (1..=8).contains(&(g % 10)))
+        .map(|g| (g, Some(Anchor::new(20, 60)), Some(Anchor::new(450, 15))))
+        .collect();
+    let cursive = Lookup { flag: 9, ..Lookup::new(3, vec![Sub::Cursive(ends)]) };
+    let bases = (1..=78u16)
+        .filter(|g| (1..=8).contains(&(g % 10)))
+        .map(|g| (g, vec![Some(Anchor::new(150 + g as i16, 640))]))
+        .collect();
+    let marks =
+        Lookup::new(4, vec![Sub::Marks(1, vec![(9, 0, Anchor::new(80, 520)), (10, 0, Anchor::new(85, 515))], bases)]);
+    let joined = Spec {
+        gdef: gdef(10, &[9, 10]),
+        gsub: Some(tagged(&tags, &features, lookups)),
+        gpos: Some(tagged(&tags, &[(*b"curs", vec![0]), (*b"mark", vec![1])], vec![cursive, marks])),
+        ..Spec::default()
+    };
+    [
+        ("SumieTestHebrew-Regular.ttf", placed.tables(box_font("Sumie Test Hebrew", HEBREW, &hebrew, 0)).build()),
+        (
+            "SumieTestHebrewBare-Regular.ttf",
+            bare.tables(box_font("Sumie Test Hebrew Bare", HEBREW, &hebrew, 0)).build(),
+        ),
+        ("SumieTestJoined-Regular.ttf", joined.tables(box_font("Sumie Test Joined", JOINED, &[9, 10], 7)).build()),
+    ]
+}
+
+/// 組み立てた書体（`tests/fonts/made/`）の全部。
+fn made_fonts() -> Vec<(&'static str, Vec<u8>)> {
+    punct_fonts().into_iter().chain(joined_fonts()).collect()
+}
+
 /// 置いてある書体は、組み立て器で作ったものとバイトまで同じ。
 #[test]
 fn made_fonts_match_the_builder() {
@@ -151,6 +269,11 @@ struct Span {
     placed: Vec<u32>,
     apart: Vec<u32>,
     values: ItemValues,
+    /// 文を 1 つの区切りとして、文字の種類と向きを決めて組む（右から左は、まだ `text` の中では組まないので、照らしの口で組む）。あれば、
+    /// ほかの鍵は `features`・`before`・`after`・`text` だけを読み、書体は初めの 1 つ
+    whole: Option<([u8; 4], bool)>,
+    /// `whole` の区切りの、前と後ろの字（つなぎの形が見る）
+    around: [Vec<char>; 2],
     text: Vec<char>,
 }
 
@@ -169,6 +292,10 @@ fn span(text: &str) -> Span {
     for (k, v) in text.split(';').map(|p| p.split_once('=').unwrap()) {
         let n = || v.parse::<f64>().unwrap();
         let places = || v.split(' ').map(|k| k.parse().unwrap()).collect::<Vec<u32>>();
+        let chars = || {
+            let c = |c: &str| char::from_u32(u32::from_str_radix(c, 16).unwrap()).unwrap();
+            v.split(' ').filter(|c| !c.is_empty()).map(c).collect::<Vec<char>>()
+        };
         match k {
             "font" => s.families = v.split(',').map(|n| (n.to_owned(), false)).collect(),
             "weight" => s.weight = n(),
@@ -195,10 +322,14 @@ fn span(text: &str) -> Span {
             "adjust" => {
                 s.values.adjust = v.split_once(' ').map(|(m, a)| (m.parse().unwrap(), a.parse().unwrap())).unwrap()
             }
-            "text" => {
-                let c = |c: &str| char::from_u32(u32::from_str_radix(c, 16).unwrap()).unwrap();
-                s.text = v.split(' ').filter(|c| !c.is_empty()).map(c).collect();
+            "whole" => {
+                let (script, direction) = v.split_once(' ').unwrap();
+                assert!(["ltr", "rtl"].contains(&direction), "{v}");
+                s.whole = Some((*script.as_bytes().as_array().unwrap(), direction == "rtl"));
             }
+            "before" => s.around[0] = chars(),
+            "after" => s.around[1] = chars(),
+            "text" => s.text = chars(),
             _ => panic!("知らない鍵 {k}"),
         }
     }
@@ -248,12 +379,37 @@ fn shaped(
             values: s.values,
         })
         .collect();
-    let list: Vec<&'static str> =
-        fallback.split(',').filter(|n| !n.is_empty()).map(|n| &*n.to_owned().leak()).collect();
-    let style = StyleDefaults { fallback: &list, ..StyleDefaults::USVG };
     // 並びは u32 の始め・終わり・書体・座標・値の組・印・1 em と、f64 の倍率・`trak`。字形は、欄を i64 で並べる。どれもリトルエンディアン
     let (mut runs, mut glyphs) = (Vec::new(), Vec::new());
     let (mut run_count, mut glyph_count) = (0u32, 0u32);
+    // 区切りを決めて組む行は、並びの欄が 0 で、字形の欄は番号・まとまり・送り・ずれだけ
+    if let [Span { whole: Some((script, rtl)), text, around, features, .. }] = &parsed[..] {
+        let [text, before, after] = [text, &around[0], &around[1]].map(|c| c.iter().collect::<String>());
+        let input = ShapeInput {
+            text: &text,
+            lang: "",
+            features,
+            variations: &[],
+            point_size: None,
+            method: ShapeMethod::Auto,
+            rtl: Some(*rtl),
+            script: Some(*script),
+            before: &before,
+            after: &after,
+        };
+        let done = shape_run(&set, 0, &input, &mut |g| {
+            glyph_count += 1;
+            let numbers = [0, g.glyph.into(), 0, g.cluster, 0, 0].map(i64::from);
+            let places = [g.advance[0], g.advance[1], g.offset[0], g.offset[1]].map(i64::from);
+            glyphs.extend(numbers.iter().chain(&places).flat_map(|v| v.to_le_bytes()));
+        });
+        assert_eq!(done, Ok(true), "{name}");
+        return line([name, fonts, fallback, spans], (1, &[]), (glyph_count, &glyphs));
+    }
+    assert!(parsed.iter().all(|s| s.whole.is_none()), "{name}：`whole` は 1 つの組だけ");
+    let list: Vec<&'static str> =
+        fallback.split(',').filter(|n| !n.is_empty()).map(|n| &*n.to_owned().leak()).collect();
+    let style = StyleDefaults { fallback: &list, ..StyleDefaults::USVG };
     shape_spans(
         &set,
         &style,
@@ -273,15 +429,20 @@ fn shaped(
         },
     )
     .unwrap();
+    line([name, fonts, fallback, spans], (run_count, &runs), (glyph_count, &glyphs))
+}
+
+/// 入力と、答え（並びと字形の、数と欄のバイト）の行。
+fn line([name, fonts, fallback, spans]: [&str; 4], runs: (u32, &[u8]), glyphs: (u32, &[u8])) -> Line {
     let mut hash = blake3::Hasher::new();
-    hash.update(&run_count.to_le_bytes()).update(&runs).update(&glyph_count.to_le_bytes()).update(&glyphs);
+    hash.update(&runs.0.to_le_bytes()).update(runs.1).update(&glyphs.0.to_le_bytes()).update(glyphs.1);
     Line::new()
         .str("name", name)
         .str("fonts", fonts)
         .str("fallback", fallback)
         .str("spans", spans)
-        .int("runs", run_count)
-        .int("glyphs", glyph_count)
+        .int("runs", runs.0)
+        .int("glyphs", glyphs.0)
         .str("shape", hash.finalize().to_hex().to_string())
 }
 
@@ -535,7 +696,36 @@ fn cases() -> Vec<Case> {
     cases_of_borders(&mut add);
     cases_of_japanese(&mut add);
     cases_of_many_fonts(&mut add);
+    cases_of_joined(&mut out);
     out
+}
+
+/// 右から左とつながる文字：区切り 1 つを、文字の種類と向きを決めて組む。
+fn cases_of_joined(out: &mut Vec<Case>) {
+    let mut add = |name: &str, file: &'static str, whole: &str, more: &str, t: &str| {
+        out.push((format!("joined/{name}"), vec![file], "", format!("whole={whole}{more};text={}", text(t))));
+    };
+    for (name, more, t) in [
+        ("arabic", "", "السلام عليكم"),
+        ("arabic-marks", "", "مُحَمَّدٌ رَسُولُ ٱللَّهِ"),
+        ("arabic-digits", "", "١٢٣ (بيت) 45"),
+        ("arabic-inside", ";before=628 64e;after=64e 644", "ب"),
+        ("arabic-marks-order", "", "ب\u{64e}\u{651}\u{655}ل\u{651}\u{670}\u{6dc}"),
+        ("arabic-joiners", "", "ب\u{200d}ل\u{200c}ب\u{200d}"),
+        ("arabic-plain", ";features=init 0,medi 0,kern 0,liga 0", "السلام"),
+        ("arabic-signs", "", "\u{600}١٢ \u{6dd}٣"),
+    ] {
+        add(name, "resvg/Amiri-Regular.ttf", "Arab rtl", more, t);
+    }
+    add("arabic-numbers", "resvg/Amiri-Regular.ttf", "Arab ltr", "", "١٢٣");
+    let hebrew = "ש\u{5b0}\u{5c1}אב (ל1) א\u{5b7}ל\u{5bc}\u{5c1}";
+    add("hebrew", "made/SumieTestHebrew-Regular.ttf", "Hebr rtl", "", hebrew);
+    add("hebrew-unplaced", "made/SumieTestHebrew-Regular.ttf", "Hebr rtl", ";features=mark 0", hebrew);
+    add("hebrew-bare", "made/SumieTestHebrewBare-Regular.ttf", "Hebr rtl", "", hebrew);
+    let joined = "made/SumieTestJoined-Regular.ttf";
+    add("syriac", joined, "Syrc rtl", "", "ܒܐܒ ܒܐ ܘܐ\u{730} ܕܐ ܒ\u{730}ܒܒ");
+    add("nko", joined, "Nkoo rtl", "", "\u{7ca}\u{7eb}\u{7cb}\u{7ca} \u{7cb}");
+    add("mongolian", joined, "Mong ltr", "", "\u{1820}\u{1828}\u{180b}\u{1820} \u{1828}");
 }
 
 /// 例を足す口：名前・書体のファイル・代わりの並び・値の組と文。
