@@ -41,16 +41,16 @@ pub(crate) struct PlanShape {
     /// 辺の端の箱（固定小数。x0・y0・x1・y1）
     span: [i32; 4],
     /// どの位置に置いて、どの範囲で切っても、セルの数・辺が行にかかる数・副走査線の交わりの数の上限
-    cells: u64,
-    edge_rows: u64,
-    crossings: u64,
+    pub(super) cells: u64,
+    pub(super) edge_rows: u64,
+    pub(super) crossings: u64,
 }
 
 impl Plain for PlanShape {}
 
 impl PlanShape {
     /// 辺 `edges`（番号 `start` から後ろ）の型（辺 1 本ごとに払う）。
-    fn of(edges: &[Edge], start: usize, b: &Budget<'_>) -> Result<PlanShape, Error> {
+    pub(super) fn of(edges: &[Edge], start: usize, b: &Budget<'_>) -> Result<PlanShape, Error> {
         let number = |n: usize| u32::try_from(n).map_err(|_| b.too_large());
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         let (mut cells, mut edge_rows, mut crossings) = (0u64, 0u64, 0u64);
@@ -107,8 +107,8 @@ impl PlanShape {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlanGlyph {
     pub(crate) shape: u32,
-    x: i32,
-    y: i32,
+    pub(super) x: i32,
+    pub(super) y: i32,
 }
 
 impl Plain for PlanGlyph {}
