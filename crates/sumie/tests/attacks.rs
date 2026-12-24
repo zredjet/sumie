@@ -197,6 +197,75 @@ fn var_bombs_are_bounded() {
     assert!(s.ok() && s.build_ok() && s.warnings.is_empty(), "{s:?}");
 }
 
+/// `attr()` の爆弾（M7 の単位 A）：属性の値の中の参照も、カスタムプロパティと同じ決まりで抑える。
+#[test]
+fn attr_bombs_are_bounded() {
+    let doc = |body: &str| run(format!(r##"<svg {X} width="20" height="20">{body}</svg>"##));
+    // 属性の倍々
+    for n in [16, 40, 100] {
+        let mut data = String::from(r##"d0="x""##);
+        for i in 1..=n {
+            data.push_str(&format!(r##" d{i}="attr(d{p} type(*)) attr(d{p} type(*))""##, p = i - 1));
+        }
+        let s = doc(&format!(r##"<rect width="9" height="9" {data} style="fill:attr(d{n} type(*))"/>"##));
+        assert!(s.ok() && s.build_ok(), "{n}：{s:?}");
+        assert_eq!(s.warnings, vec![WarningKind::InvalidValue; if n > 20 { 2 } else { 1 }], "{n}");
+    }
+    // 1 万の属性の鎖と輪（どこからでも、128 KiB のスタックで）
+    for (last, bad) in [("red", 0), ("attr(d0 type(*))", 1)] {
+        let mut data = String::new();
+        for i in 0..10_000 {
+            data.push_str(&format!(r##" d{i}="attr(d{} type(*))""##, i + 1));
+        }
+        let s = doc(&format!(r##"<rect{data} d10000="{last}" width="9" height="9" fill="attr(d0 type(*))"/>"##));
+        assert!(s.ok() && s.build_ok(), "{s:?}");
+        assert_eq!(s.warnings.len(), bad, "{s:?}");
+    }
+    // 属性の多い要素で、たくさんの属性を引く（組み合わせの数だけ見ない）
+    let (mut data, mut css) = (String::new(), String::new());
+    for i in 0..30_000 {
+        data.push_str(&format!(" d{i}=\"{i}\""));
+        css.push_str(&format!("--c{i}:attr(d{i} px);"));
+    }
+    let s = doc(&format!("<style>rect{{{css}}}</style><rect{data}/>"));
+    assert!(s.ok() && s.warnings.is_empty(), "{s:?}");
+    // 長い属性・長い代わりの値を、たくさんの写しと要素で使う（写しや要素ごとに読み直さない）
+    let long = "x ".repeat(100_000);
+    let uses: String = (0..3_000).map(|i| format!(r##"<use href="#p" style="--c:#{i:06x}"/>"##)).collect();
+    for css in [
+        "font-family:attr(d)",
+        "fill:attr(d type(&lt;color>),var(--c))",
+        "fill:attr(d px,var(--c))",
+        "fill:attr(e type(*),lime)",
+    ] {
+        let part = format!(
+            r##"<defs><g id="p"><rect d="/*{long}*/ 5 {long}" e="url(#g) {long}" stroke="var(--c)" style="{css}"/></g></defs>"##
+        );
+        let s = doc(&format!("{part}{uses}"));
+        assert!(s.ok(), "{css}：{s:?}");
+    }
+    let s = doc(&format!(
+        "<style>rect{{fill:attr(zz type(*),url(#g) {long})}}</style>{}",
+        r##"<rect width="9" height="9"/>"##.repeat(3_000)
+    ));
+    assert!(s.ok(), "{s:?}");
+    // 形の数 × 値の項の数だけ読まない
+    for (form, item) in [("a#", "a"), ("&lt;color>#", "red"), ("&lt;length>+", "1px")] {
+        let (forms, sep) = (vec![form; 20_000].join("|"), if form.ends_with('#') { "," } else { " " });
+        let s = doc(&format!(
+            r##"<rect d="{}{sep}(" width="9" height="9" style="fill:attr(d type({forms}),lime)"/>"##,
+            vec![item; 20_000].join(sep)
+        ));
+        assert!(s.ok() && s.warnings.is_empty(), "{form}：{s:?}");
+    }
+    // `use` の写しごとに引く
+    let part =
+        r##"<symbol id="s" d="30"><rect d="7" width="attr(d px)" height="var(--h)" style="--h:attr(d px)"/></symbol>"##;
+    let uses = r##"<use href="#s" width="attr(d px)" height="9" style="--c:1"/>"##.repeat(3_000);
+    let s = doc(&format!("{part}{uses}"));
+    assert!(s.ok() && s.build_ok() && s.warnings.is_empty(), "{s:?}");
+}
+
 #[test]
 fn var_in_use_bombs_are_bounded() {
     let doc = |body: &str| run(format!(r##"<svg {X} width="20" height="20">{body}</svg>"##));

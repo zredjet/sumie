@@ -567,7 +567,7 @@ fn is_math_call(s: &[u8], t: &Token) -> bool {
 
 /// 何にでも展開される関数か（`--` で始まる名前は `@function`）。
 fn is_free_call(s: &[u8], t: &Token) -> bool {
-    named(s, t, &[b"if", b"attr", b"env"]) || dashed(s, t.inner, t.escaped)
+    named(s, t, &[b"if"]) || dashed(s, t.inner, t.escaped)
 }
 
 /// 関数 `t` の見分け。読まない関数なら `lex` を引数の終わりまで進め、`end` をその位置にする。`math` は数学の関数のあとか（数学の関数は
@@ -684,6 +684,20 @@ fn late_word(kind: Option<Kind>, s: &[u8], t: &Token) -> Option<&'static [u8]> {
 
 /// 角度の単位。
 const ANGLE_UNITS: &[&[u8]] = &[b"deg", b"grad", b"rad", b"turn"];
+/// 長さの単位：いつでも読むもの、表示の領域で決まるもの、読まないもの。
+const READ_UNITS: &[&[u8]] =
+    &[b"px", b"mm", b"cm", b"in", b"pt", b"pc", b"q", b"em", b"ex", b"ch", b"ic", b"cap", b"lh", b"rlh", b"rem"];
+const VIEWPORT_UNITS: &[&[u8]] = &[b"vw", b"vh", b"vi", b"vb", b"vmin", b"vmax"];
+const LATE_UNITS: &[&[u8]] = &[
+    b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
+    b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap", b"rch",
+    b"rex", b"ric",
+];
+
+/// 字句の名前（次元の単位か、単位だけの名前）が、CSS の長さの単位か（sumie が読まないものも）。
+pub(crate) fn length_unit(s: &[u8], t: &Token) -> bool {
+    [READ_UNITS, VIEWPORT_UNITS, LATE_UNITS].iter().any(|list| named(s, t, list))
+}
 
 /// 読まない単位か、有限でない数の次元に置き換える値。`math` なら要素の文脈に依る単位も（色の成分・`font-variation-settings` などは、
 /// 文脈に依る計算を読まない）。
@@ -694,21 +708,13 @@ fn late_unit(
     math: bool,
     budget: &Budget<'_>,
 ) -> Result<Option<&'static [u8]>, Error> {
-    // 読む単位（後ろの 6 つは表示の領域で決まる）
-    const READ: &[&[u8]] =
-        &[b"px", b"mm", b"cm", b"in", b"pt", b"pc", b"q", b"em", b"ex", b"ch", b"ic", b"cap", b"lh", b"rlh", b"rem"];
-    const VIEWPORT: &[&[u8]] = &[b"vw", b"vh", b"vi", b"vb", b"vmin", b"vmax"];
-    const LATE: &[&[u8]] = &[
-        b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
-        b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap",
-        b"rch", b"rex", b"ric",
-    ];
     if named(s, t, ANGLE_UNITS) {
         let read = Values::new(s, t.span, budget_ref(budget)).angle(false)?.is_some();
         return Ok((!read).then_some(ANGLE));
     }
-    let mut late =
-        named(s, t, LATE) || (named(s, t, VIEWPORT) && !(viewport && t.finite)) || (!t.finite && named(s, t, READ));
+    let mut late = named(s, t, LATE_UNITS)
+        || (named(s, t, VIEWPORT_UNITS) && !(viewport && t.finite))
+        || (!t.finite && named(s, t, READ_UNITS));
     if math && !late {
         let l = Values::new(s, t.span, budget_ref(budget)).length(false)?;
         late = l.is_some_and(|l| l.absolute_px().is_none());

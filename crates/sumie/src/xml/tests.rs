@@ -942,23 +942,27 @@ fn implied_svg_namespace() {
 /// を解いて照らす。
 #[test]
 fn marks_calls_in_attributes() {
-    use crate::css::decl::CALL_VAR;
+    use crate::css::decl::CALL_SUBST;
     use crate::xml::lex::CALL_MATH;
     let all = |dtd: &str, attr: &str| parse(&format!("{dtd}<svg {SVG} {attr}>var(--a) calc(1)</svg>")).unwrap().calls;
     let calls = |dtd: &str, attr: &str| all(dtd, attr) & !CALL_MATH;
     assert_eq!(calls("", "a='red' b='rgb(1,2,3)' c='va r(' d='var --a'"), 0);
-    assert_eq!(calls("", "fill='var(--a)'"), CALL_VAR);
-    assert_eq!(calls("", "fill='1 VaR(--a)' x='1'"), CALL_VAR);
+    assert_eq!(calls("", "fill='var(--a)'"), CALL_SUBST);
+    assert_eq!(calls("", "fill='1 VaR(--a)' x='1'"), CALL_SUBST);
+    for v in ["attr(data-x)", "1 ATTR(x px)", "env(x)", "calc(1px + Env(x))", "a&#116;tr(x)"] {
+        assert_eq!(calls("", &format!("fill='{v}'")), CALL_SUBST, "{v}");
+    }
+    assert_eq!(calls("", "fill='attr env (x)' x='tr(1)' y='nv(1)' z='(attr'"), 0);
     // 参照をつないで初めて現れる形・実体の中
-    assert_eq!(calls("", "fill='v&#97;r(--a)'"), CALL_VAR);
-    assert_eq!(calls("", "fill='&#x76;ar&#40;--a)'"), CALL_VAR);
+    assert_eq!(calls("", "fill='v&#97;r(--a)'"), CALL_SUBST);
+    assert_eq!(calls("", "fill='&#x76;ar&#40;--a)'"), CALL_SUBST);
     let dtd = "<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ENTITY w 'va'>]>";
-    assert_eq!(calls(dtd, "fill='&v;'"), CALL_VAR);
-    assert_eq!(calls(dtd, "fill='&w;r(--a)'"), CALL_VAR);
+    assert_eq!(calls(dtd, "fill='&v;'"), CALL_SUBST);
+    assert_eq!(calls(dtd, "fill='&w;r(--a)'"), CALL_SUBST);
     assert_eq!(calls(dtd, "fill='&w;'"), 0);
     // 既定の値（借りる値と、置き場に書く値）
-    assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'var(--a)'>]>", ""), CALL_VAR);
-    assert_eq!(calls("<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ATTLIST svg fill CDATA '&v;'>]>", ""), CALL_VAR);
+    assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'var(--a)'>]>", ""), CALL_SUBST);
+    assert_eq!(calls("<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ATTLIST svg fill CDATA '&v;'>]>", ""), CALL_SUBST);
     assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'red'>]>", ""), 0);
     // escape で書いた名前
     for name in [
@@ -972,14 +976,20 @@ fn marks_calls_in_attributes() {
         "1 \\76\\61\\72 ",
         "a\\(\\var",
         "\\000076\\000061\\000072",
+        "\\61ttr",
+        "e\\6e v",
+        "a\\74 tr",
     ] {
         for end in ["", "&#10;"] {
-            assert_eq!(calls("", &format!("fill='{name}(--a){end}'")), CALL_VAR, "{name}");
+            assert_eq!(calls("", &format!("fill='{name}(--a){end}'")), CALL_SUBST, "{name}");
         }
     }
     // ほかの名前・`(` の前でない名前・escape のある、ただの字
     for v in [
         "covar(x,y)",
+        "getattr(x)",
+        "xenv(x)",
+        "attrs(x)",
         "-var(1)",
         "_var(1)",
         "5var(1)",
@@ -1040,10 +1050,10 @@ fn marks_calls_in_attributes() {
     assert_eq!(all("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'calc(1)'>]>", ""), CALL_MATH);
     // 長い名前・離れた所の escape
     assert_eq!(calls("", &format!("fill='{}var(1)'", "a".repeat(40))), 0);
-    assert_eq!(calls("", &format!("fill='{}\\76 ar(1)'", "a ".repeat(40))), CALL_VAR);
+    assert_eq!(calls("", &format!("fill='{}\\76 ar(1)'", "a ".repeat(40))), CALL_SUBST);
     assert_eq!(calls("", &format!("fill='\\{}var(1)'", "a".repeat(40))), 0);
     // 塊の境（64 KiB）をまたぐ
     for n in 65530..65540 {
-        assert_eq!(calls("", &format!("fill='{}var(--a)&#10;'", " ".repeat(n))), CALL_VAR, "{n}");
+        assert_eq!(calls("", &format!("fill='{}var(--a)&#10;'", " ".repeat(n))), CALL_SUBST, "{n}");
     }
 }

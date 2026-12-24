@@ -18,7 +18,7 @@ pub(crate) mod weights;
 use crate::budget::{Budget, Estimate};
 use crate::cancel::Cancel;
 use crate::cost;
-use crate::css::decl::CALL_VAR;
+use crate::css::decl::CALL_SUBST;
 use crate::css::matcher::Context;
 use crate::css::sheet::{Sheet, SheetBuilder};
 use crate::error::{Error, Stage};
@@ -305,7 +305,7 @@ fn styled(
         if root_font == env.font_size { Ok(media) } else { size_rule(doc, svg, root_font, [None; 2], budget) }
     };
     // `var()` のある文書は、照らして展開した表を影の木まで 1 度に作る（use の中身は、use の場所の値に依る）
-    if (sheet.calls | doc.calls) & CALL_VAR != 0 {
+    if (sheet.calls | doc.calls) & CALL_SUBST != 0 {
         let ids = Ids::build(doc, svg, budget)?;
         // 根の幅か高さが `var()` なら、大きさを先に決める
         let root = root_size(doc, svg, sheet, env, limits, budget)?;
@@ -398,7 +398,7 @@ fn root_size(
     for name in SIDES {
         if let Some(a) = doc.find_attr(svg, root, xml::NS_NONE, name, budget)? {
             let buf = if a.flags & xml::FLAG_IN_STORE != 0 { doc.store.as_slice() } else { svg };
-            any = any || subst::has_var(buf, a.value, budget)?;
+            any = any || subst::has_subst(buf, a.value, budget)?;
         }
     }
     if !any {

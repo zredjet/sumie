@@ -10,7 +10,7 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::decl::{CALL_VAR, Decl, Item, parse_declarations};
+use crate::css::decl::{CALL_SUBST, Decl, Item, parse_declarations};
 use crate::css::lex::{Lexer, decode};
 use crate::css::matcher::{MatchSink, Matcher};
 use crate::css::select::NONE;
@@ -1947,7 +1947,7 @@ fn declare(
     let (prop, found) = if let Some(name) = vars.custom_name(text, d.name, d.name_escaped != 0)? {
         (PROP_CUSTOM, vars.custom(text, src, d.value, name, pos)?)
     } else {
-        if d.calls & CALL_VAR == 0 {
+        if d.calls & CALL_SUBST == 0 {
             return check_decl(text, d, origin, viewport, budget);
         }
         let Some(id) = decl_prop(text, d, budget)? else {

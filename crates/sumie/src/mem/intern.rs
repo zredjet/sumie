@@ -129,6 +129,12 @@ where
         usize::try_from(at).ok().and_then(|k| self.forks.get(k))
     }
 
+    /// 番号 `no` の鍵。
+    pub(crate) fn key(&self, no: u32) -> &[T] {
+        let span = usize::try_from(no).ok().and_then(|k| self.spans.get(k));
+        span.map_or(&[][..], |s| s.of(self.data.as_slice()))
+    }
+
     /// `key` の番号と、初めて見たか。
     pub(crate) fn number(&mut self, key: &[T]) -> Result<(u32, bool), Error> {
         let budget = self.data.budget();

@@ -102,7 +102,7 @@ pub(crate) struct XmlDoc {
     pub(crate) nodes: Frozen<Node>,
     pub(crate) attrs: Frozen<Attr>,
     pub(crate) store: Frozen<u8>,
-    /// 属性の値が呼んだ CSS の関数の印（[`lex::CALL_VAR`]）
+    /// 属性の値が呼んだ CSS の関数の印（[`lex::CALL_SUBST`]）
     pub(crate) calls: u8,
 }
 

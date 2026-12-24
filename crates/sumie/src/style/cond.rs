@@ -14,7 +14,7 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::decl::{CALL_VAR, Item, parse_declarations};
+use crate::css::decl::{CALL_SUBST, Item, parse_declarations};
 use crate::css::lex::{Kind, Lexer, Nest, Token, ident_is};
 use crate::css::select::{NsTable, Tables, parse_selector_list};
 use crate::error::Error;
@@ -1009,7 +1009,7 @@ fn declaration_leaf(s: &[u8], inner: Span, budget: &Budget<'_>) -> Result<Tri, E
     // 断る。ADR-107 の既知の差）
     let Some(p) = decl_prop(s, &d, budget)?.and_then(prop) else { return Ok(Tri::False) };
     // `var()` のある宣言は、書き方が正しければ受ける（値は使うときに決まる。Chrome と同じ。M7）
-    if d.calls & CALL_VAR != 0 {
+    if d.calls & CALL_SUBST != 0 {
         return Ok(if crate::style::subst::well_formed(s, d.value, budget)? { Tri::True } else { Tri::False });
     }
     if wide(s, d.value, budget)?.is_some() {

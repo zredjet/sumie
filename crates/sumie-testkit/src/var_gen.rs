@@ -1,4 +1,5 @@
-//! `var()` のある SVG と、値を直に書いた同じ絵の SVG の組を作る生成器（ファズの `subst` と、種を固定した試験。M7 の単位 V）。
+//! `var()`・`attr()`・`env()` のある SVG と、値を直に書いた同じ絵の SVG の組を作る生成器（ファズの `subst` と、種を固定した試験。M7 の
+//! 単位 V・A）。
 //!
 //! バイト列を選択の並びに読み替えて、カスタムプロパティ（輪・代わりの値・全体の言葉・`!important`）・規則・`use` の入れ子・
 //! グラデーションの `href` の鎖・長さの属性のある小さな文書を作る。値を直に書いた方は、ここで短く書いた素朴な展開（再帰と、写した
@@ -6,12 +7,14 @@
 //!
 //! どんなバイト列でも文書になる（尽きたら 0）。同じバイト列からは同じ組。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 struct Src<'a> {
     d: &'a [u8],
     i: usize,
+    /// `attr()`・`env()` も作るか
+    attrs: bool,
 }
 
 impl Src<'_> {
@@ -34,12 +37,37 @@ const NAMES: [&str; 6] = ["--a", "--b", "--c", "--d", "--e", "--A"];
 const COLORS: [&str; 4] = ["red", "lime", "blue", "#fff"];
 const LENGTHS: [&str; 5] = ["4", "6px", "30%", "0", "11px"];
 const WIDE: [&str; 3] = ["initial", "inherit", "unset"];
+/// `attr()` で引く属性。値の表では、カスタムプロパティの後ろの番号（[`DATA`] から）。
+const DATAS: [&str; 3] = ["data-a", "data-b", "data-c"];
+const DATA: usize = NAMES.len();
+/// `attr()` の型（XML の中の書き方）。
+const TYPES: [&str; 8] = [
+    "",
+    " px",
+    " %",
+    " number",
+    " type(*)",
+    " type(&lt;color>)",
+    " type(&lt;length>)",
+    " type(&lt;length-percentage> | &lt;number>)",
+];
+/// `env()` の名前と値。
+const ENVS: [(&str, Option<&str>); 3] =
+    [("safe-area-inset-top", Some("0px")), ("safe-area-inset-top 0", None), ("x", None)];
+/// 読める長さ（`attr()`・`env()` で単位の付いたものも）。
+const READ: [&str; 11] = ["4", "6px", "30%", "0", "11px", "4px", "0px", "9px", "4%", "0%", "9%"];
+/// `attr()` から来た `url()` と、属性の字の文字列（どのプロパティでも壊れた値）。
+const TAINTED: &str = "<url>";
+const STRING: &str = "<string>";
 
 /// 値の字句。
 #[derive(Clone, Debug)]
 enum Tok {
     Text(&'static str),
     Var(usize, Option<Vec<Tok>>),
+    /// 属性・型（[`TYPES`]）・代わりの値
+    Attr(usize, usize, Option<Vec<Tok>>),
+    Env(usize, Option<Vec<Tok>>),
 }
 
 type Value = Vec<Tok>;
@@ -86,6 +114,8 @@ struct El {
     class: Option<usize>,
     style: Vec<Decl>,
     attrs: Vec<Decl>,
+    /// [`DATAS`] の属性
+    data: [Option<Value>; 3],
     at: (usize, usize),
     /// 部分木の終わり（番号）
     end: usize,
@@ -96,7 +126,8 @@ struct El {
 impl El {
     /// 何も書いていない群。
     fn group() -> El {
-        El { kind: Kind::G, class: None, style: Vec::new(), attrs: Vec::new(), at: (0, 0), end: 0, weight: 0 }
+        let (style, attrs, data) = (Vec::new(), Vec::new(), [None, None, None]);
+        El { kind: Kind::G, class: None, style, attrs, data, at: (0, 0), end: 0, weight: 0 }
     }
 }
 
@@ -104,6 +135,10 @@ impl El {
 #[derive(Clone, Default)]
 struct Env {
     vals: BTreeMap<usize, Flat>,
+    /// 属性どうしの輪で壊れた属性（その代わりの値の中の `var()` も壊れる）
+    looped: BTreeSet<usize>,
+    /// この要素の [`DATAS`] の、初めの字句（属性がなければ None）
+    first: [Option<&'static str>; 3],
     fill: String,
     /// この要素の計算した x・width（空は初期の値）。子の `inherit` が見る
     size: [String; 2],
@@ -117,7 +152,16 @@ struct Doc {
 
 /// `var()` のある文書と、値を直に書いた文書。
 pub fn pair(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let doc = generate(&mut Src { d: data, i: 0 });
+    written(data, false)
+}
+
+/// `var()`・`attr()`・`env()` のある文書と、値を直に書いた文書。
+pub fn pair_with_attrs(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    written(data, true)
+}
+
+fn written(data: &[u8], attrs: bool) -> (Vec<u8>, Vec<u8>) {
+    let doc = generate(&mut Src { d: data, i: 0, attrs });
     (doc.written().into_bytes(), doc.plain().into_bytes())
 }
 
@@ -134,7 +178,7 @@ fn generate(s: &mut Src<'_>) -> Doc {
         doc.rules.push((class, decls));
     }
     let style = decls(s, &[], 4);
-    doc.els.push(El { style, ..El::group() });
+    doc.els.push(El { style, data: datas(s), ..El::group() });
     let n = 3 + s.below(24);
     let mut open = vec![0usize];
     let mut ids: Vec<usize> = Vec::new();
@@ -157,7 +201,7 @@ fn generate(s: &mut Src<'_>) -> Doc {
                 let k = doc.gradients.len();
                 let href = if k > 0 && s.one_in(2) { Some(s.below(k)) } else { None };
                 let class = if s.one_in(2) { Some(s.below(3)) } else { None };
-                let stop = El { class, style: decls(s, &[Prop::Stop], 3), ..El::group() };
+                let stop = El { class, style: decls(s, &[Prop::Stop], 3), data: datas(s), ..El::group() };
                 Kind::Gradient(k, x2, href, Box::new(stop))
             }
             _ => Kind::Rect,
@@ -181,7 +225,8 @@ fn generate(s: &mut Src<'_>) -> Doc {
         let style = decls(s, props, 3);
         let attrs = if inner || matches!(kind, Kind::Gradient(..)) { Vec::new() } else { attrs(s, props) };
         let at = (s.below(12) * 8, s.below(12) * 8);
-        doc.els.push(El { kind, class, style, attrs, at, end: i + 1, weight });
+        let data = datas(s);
+        doc.els.push(El { kind, class, style, attrs, data, at, end: i + 1, weight });
         if inner && open.len() < 7 {
             open.push(i);
         } else {
@@ -245,6 +290,17 @@ fn attrs(s: &mut Src<'_>, props: &[Prop]) -> Vec<Decl> {
     out
 }
 
+/// 要素の [`DATAS`]。
+fn datas(s: &mut Src<'_>) -> [Option<Value>; 3] {
+    let mut out = [None, None, None];
+    if s.attrs {
+        for x in &mut out {
+            *x = s.one_in(2).then(|| value(s, None, 1));
+        }
+    }
+    out
+}
+
 /// 値（`color` は色の値か長さの値か。None はどちらも）。
 fn value(s: &mut Src<'_>, color: Option<bool>, depth: usize) -> Value {
     let plain = |s: &mut Src<'_>| -> &'static str {
@@ -258,9 +314,18 @@ fn value(s: &mut Src<'_>, color: Option<bool>, depth: usize) -> Value {
         }
     };
     let var = |s: &mut Src<'_>| -> Tok {
-        let name = s.below(NAMES.len());
+        let call = if s.attrs { s.below(8) } else { 0 };
+        let (name, ty) = match call {
+            0..=3 => (s.below(NAMES.len()), 0),
+            4 => (s.below(ENVS.len()), 0),
+            _ => (s.below(DATAS.len()), s.below(TYPES.len())),
+        };
         let fallback = if s.one_in(2) && depth > 0 { Some(value(s, color, depth - 1)) } else { None };
-        Tok::Var(name, fallback)
+        match call {
+            0..=3 => Tok::Var(name, fallback),
+            4 => Tok::Env(name, fallback),
+            _ => Tok::Attr(name, ty, fallback),
+        }
     };
     match s.below(12) {
         0..=2 => vec![Tok::Text(plain(s))],
@@ -290,17 +355,29 @@ fn text_of(v: &Value, out: &mut String) {
         if k > 0 && matches!(v[k - 1], Tok::Text(_)) {
             out.push(' ');
         }
-        match t {
-            Tok::Text(x) => out.push_str(x),
-            Tok::Var(n, None) => {
-                let _ = write!(out, "var({})", NAMES[*n]);
+        let fallback = match t {
+            Tok::Text(x) => {
+                out.push_str(x);
+                continue;
             }
-            Tok::Var(n, Some(f)) => {
-                let _ = write!(out, "var({},", NAMES[*n]);
-                text_of(f, out);
-                out.push(')');
+            Tok::Var(n, f) => {
+                let _ = write!(out, "var({}", NAMES[*n]);
+                f
             }
+            Tok::Attr(n, ty, f) => {
+                let _ = write!(out, "attr({}{}", DATAS[*n], TYPES[*ty]);
+                f
+            }
+            Tok::Env(n, f) => {
+                let _ = write!(out, "env({}", ENVS[*n].0);
+                f
+            }
+        };
+        if let Some(f) = fallback {
+            out.push(',');
+            text_of(f, out);
         }
+        out.push(')');
     }
 }
 
@@ -319,6 +396,21 @@ fn css_of(decls: &[Decl]) -> String {
         out.push_str(if d.important { " !important;" } else { ";" });
     }
     out
+}
+
+impl El {
+    /// [`DATAS`] の属性の書き方。
+    fn datas(&self) -> String {
+        let mut out = String::new();
+        for (name, v) in DATAS.iter().zip(&self.data) {
+            if let Some(v) = v {
+                let _ = write!(out, " {name}=\"");
+                text_of(v, &mut out);
+                out.push('"');
+            }
+        }
+        out
+    }
 }
 
 const HEAD: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">";
@@ -344,7 +436,7 @@ impl Doc {
                 ends.pop();
             }
             let class = e.class.map_or(String::new(), |k| format!(" class=\"k{k}\""));
-            let common = format!("id=\"e{i}\"{class} style=\"{}\"", css_of(&e.style));
+            let common = format!("id=\"e{i}\"{class}{} style=\"{}\"", e.datas(), css_of(&e.style));
             let mut attrs = String::new();
             for d in &e.attrs {
                 let name = match d.prop {
@@ -382,9 +474,11 @@ impl Doc {
                     let class = stop.class.map_or(String::new(), |k| format!(" class=\"k{k}\""));
                     write!(
                         out,
-                        "<linearGradient id=\"g{k}\"{href}{at} style=\"{}\"><stop{class} style=\"{}\"/><stop \
+                        "<linearGradient id=\"g{k}\"{href}{at}{} style=\"{}\"><stop{class}{} style=\"{}\"/><stop \
                          offset=\"1\" stop-color=\"teal\"/></linearGradient>",
+                        e.datas(),
                         css_of(&e.style),
+                        stop.datas(),
                         css_of(&stop.style)
                     )
                 }
@@ -518,17 +612,22 @@ impl Doc {
                 local.insert(n, &d.value);
             }
         }
-        let mut x = Solve { local, outer, out: outer.clone(), order: BTreeMap::new(), stack: Vec::new() };
-        for n in 0..NAMES.len() {
-            if x.local.contains_key(&n) && !x.order.contains_key(&n) {
-                x.name(n);
-            }
-        }
-        let mut env = x.out;
+        let mut start = outer.clone();
+        start.vals.retain(|&n, _| n < DATA);
+        start.looped.clear();
+        start.first =
+            [0, 1, 2].map(|k| e.data[k].as_ref().map(|v| if let [Tok::Text(x), ..] = v[..] { x } else { "" }));
+        let datas: Vec<(usize, &Value)> =
+            e.data.iter().enumerate().filter_map(|(k, v)| v.as_ref().map(|v| (DATA + k, v))).collect();
+        local.extend(datas.iter().copied());
+        let mut env = Solve::all(local, outer, start);
+        // 属性は、カスタムプロパティの決まったあとの値で解き直す
+        env.vals.retain(|&n, _| n < DATA);
+        env = Solve::all(datas.into_iter().collect(), outer, env);
         if let Out::Value(v) = self.winner(e, Prop::Fill, &env) {
             env.fill = match v[..] {
                 ["initial"] => "#000".into(),
-                _ => color_of(&v).unwrap_or_default(),
+                _ => paint_of(&v).unwrap_or_default(),
             };
         }
         env.size = [Prop::X, Prop::Width].map(|p| match self.winner(e, p, &env) {
@@ -544,18 +643,19 @@ impl Doc {
     /// プロパティ `p` の値（`fill` の `initial` は Value のまま返す）。
     fn winner(&self, e: &El, p: Prop, env: &Env) -> Out {
         let fits = |v: &Flat, origin: Origin, var: bool| match p {
-            Prop::Fill | Prop::Stop => color_of(v).is_some_and(|c| p == Prop::Fill || !c.starts_with("url")),
+            Prop::Fill => paint_of(v).is_some(),
+            Prop::Stop => color_of(v).is_some_and(|c| !c.starts_with("url")),
             // 単位のない数：x はどこでも、width は style 属性か、プレゼンテーション属性に直に書いたときだけ
-            Prop::X => matches!(v[..], [x] if LENGTHS.contains(&x)),
+            Prop::X => matches!(v[..], [x] if READ.contains(&x)),
             Prop::Width => match v[..] {
                 ["4"] => origin == Origin::Style || (origin == Origin::Attr && !var),
-                [x] => LENGTHS.contains(&x),
+                [x] => READ.contains(&x),
                 _ => false,
             },
             Prop::Custom(_) => true,
         };
         for (origin, d) in self.cascade(e).into_iter().rev().filter(|x| x.1.prop == p) {
-            let var = d.value.iter().any(|t| matches!(t, Tok::Var(..)));
+            let var = d.value.iter().any(|t| !matches!(t, Tok::Text(_)));
             let flat = expand(&d.value, env);
             if !var {
                 let v = flat.unwrap_or_default();
@@ -597,7 +697,18 @@ struct Solve<'a> {
     stack: Vec<usize>,
 }
 
-impl Solve<'_> {
+impl<'a> Solve<'a> {
+    /// `local` の名前をすべて解いた値（`start` は受け継いだ値）。
+    fn all(local: BTreeMap<usize, &'a Value>, outer: &'a Env, start: Env) -> Env {
+        let mut x = Solve { local, outer, out: start, order: BTreeMap::new(), stack: Vec::new() };
+        for n in 0..DATA + DATAS.len() {
+            if x.local.contains_key(&n) && !x.order.contains_key(&n) {
+                x.name(n);
+            }
+        }
+        x.out
+    }
+
     /// 名前 `n` を解き、着いた中でいちばん早い順を返す。
     fn name(&mut self, n: usize) -> usize {
         let me = self.order.len();
@@ -606,13 +717,15 @@ impl Solve<'_> {
         let mut low = me;
         let mut looped = false;
         let value = self.local[&n];
-        let flat = self.substitute(value, n, &mut low, &mut looped);
+        self.out.looped.remove(&n);
+        let flat = self.substitute(value, n, &mut low, &mut looped, &Around::default());
         match flat {
             None => {
                 self.out.vals.remove(&n);
             }
             Some(v) => match v[..] {
-                ["initial"] => {
+                // 属性の値では、全体の言葉は壊れた値
+                [w] if w == "initial" || (n >= DATA && WIDE.contains(&w)) => {
                     self.out.vals.remove(&n);
                 }
                 ["inherit" | "unset"] => match self.outer.vals.get(&n) {
@@ -632,67 +745,177 @@ impl Solve<'_> {
             let at = self.stack.iter().position(|&x| x == n).unwrap_or(0);
             let group = self.stack.split_off(at);
             if group.len() > 1 || looped {
+                let datas = group.iter().all(|&g| g >= DATA);
                 for g in group {
                     self.out.vals.remove(&g);
+                    if datas {
+                        self.out.looped.insert(g);
+                    }
                 }
             }
         }
         low
     }
 
-    fn substitute(&mut self, v: &Value, me: usize, low: &mut usize, looped: &mut bool) -> Option<Flat> {
+    fn substitute(
+        &mut self,
+        v: &Value,
+        me: usize,
+        low: &mut usize,
+        looped: &mut bool,
+        around: &Around,
+    ) -> Option<Flat> {
         let mut out = Vec::new();
         let mut ok = true;
         for t in v {
-            match t {
-                Tok::Text(x) => out.push(*x),
-                Tok::Var(n, fallback) => {
-                    if self.local.contains_key(n) {
-                        if !self.order.contains_key(n) {
-                            *low = (*low).min(self.name(*n));
-                        }
-                        if self.stack.contains(n) {
-                            // 輪（代わりの値は見ない）
-                            *low = (*low).min(self.order[n]);
-                            *looped |= *n == me;
-                            ok = false;
-                            continue;
-                        }
-                    }
-                    match (self.out.vals.get(n).cloned(), fallback) {
-                        (Some(x), _) => out.extend(x),
-                        (None, Some(f)) => match self.substitute(f, me, low, looped) {
-                            Some(x) => out.extend(x),
-                            None => ok = false,
-                        },
-                        (None, None) => ok = false,
-                    }
+            if around.breaks(t) {
+                ok = false;
+                continue;
+            }
+            if let Some(n) = t.name()
+                && self.local.contains_key(&n)
+            {
+                if !self.order.contains_key(&n) {
+                    *low = (*low).min(self.name(n));
                 }
+                if self.stack.contains(&n) {
+                    // 輪（代わりの値は見ない）
+                    *low = (*low).min(self.order[&n]);
+                    *looped |= n == me;
+                    ok = false;
+                    continue;
+                }
+            }
+            // 自分の値の中で自分を引けば、型を問わず輪
+            if matches!(t, Tok::Attr(n, ..) if DATA + n == me) {
+                *looped = true;
+                ok = false;
+                continue;
+            }
+            match t.found(&self.out) {
+                Ok(x) => out.extend(x),
+                Err(Some(f)) => match self.substitute(f, me, low, looped, &around.inside(t, &self.out)) {
+                    Some(x) => out.extend(t.kept(x)),
+                    None => ok = false,
+                },
+                Err(None) => ok = false,
             }
         }
         ok.then_some(out)
     }
 }
 
+impl Tok {
+    /// 先に解く名前の番号（属性は、値を展開する型だけ）。
+    fn name(&self) -> Option<usize> {
+        match self {
+            Tok::Var(n, _) => Some(*n),
+            Tok::Attr(n, 4.., _) => Some(DATA + n),
+            _ => None,
+        }
+    }
+
+    /// 決まった値か、代わりの値。
+    fn found(&self, env: &Env) -> Result<Flat, Option<&Value>> {
+        let (value, fallback) = match self {
+            Tok::Text(x) => (Some(vec![*x]), &None),
+            Tok::Var(n, f) => (env.vals.get(n).cloned(), f),
+            Tok::Env(n, f) => (ENVS[*n].1.map(|x| vec![x]), f),
+            Tok::Attr(n, ty, f) => {
+                let first = env.first[*n];
+                let whole = || env.vals.get(&(DATA + n)).cloned();
+                let unit = |list: [&'static str; 3]| match first {
+                    Some("4") => Some(vec![list[0]]),
+                    Some("0") => Some(vec![list[1]]),
+                    Some("9") => Some(vec![list[2]]),
+                    _ => None,
+                };
+                let value = match ty {
+                    0 if first.is_some() || f.is_none() => Some(vec![STRING]),
+                    0 => None,
+                    1 => unit(["4px", "0px", "9px"]),
+                    2 => unit(["4%", "0%", "9%"]),
+                    3 => unit(["4", "0", "9"]),
+                    4 => whole(),
+                    5 => whole().filter(|v| color_of(v).is_some_and(|c| !c.starts_with("url"))),
+                    6 => whole().filter(|v| matches!(v[..], [x] if x == "0" || x.ends_with("px"))),
+                    _ => whole().filter(|v| matches!(v[..], [x] if READ.contains(&x))),
+                };
+                // 単位のない 0 の長さ
+                let zero = *ty >= 6 && matches!(value.as_deref(), Some(["0"]));
+                (if zero { Some(vec!["0px"]) } else { value.map(|v| self.kept(v)) }, f)
+            }
+        };
+        value.ok_or(fallback.as_ref())
+    }
+
+    /// この関数から来た値（`attr()` の `url()` は使えない）。
+    fn kept(&self, v: Flat) -> Flat {
+        let attr = matches!(self, Tok::Attr(..));
+        v.into_iter().map(|x| if attr && x.starts_with("url") { TAINTED } else { x }).collect()
+    }
+}
+
+/// 読んでいる代わりの値の外側。
+#[derive(Clone, Default)]
+struct Around {
+    /// 引いた属性（中でもう 1 度引けば輪）
+    names: Vec<usize>,
+    /// 輪で壊れた属性の代わりの値の中（中の `var()` は壊れる）
+    looped: bool,
+}
+
+impl Around {
+    fn breaks(&self, t: &Tok) -> bool {
+        match t {
+            Tok::Attr(n, ..) => self.names.contains(n),
+            Tok::Var(..) => self.looped,
+            _ => false,
+        }
+    }
+
+    /// `t` の代わりの値の中。
+    fn inside(&self, t: &Tok, env: &Env) -> Around {
+        let mut x = self.clone();
+        if let Tok::Attr(n, ty, _) = t {
+            x.names.push(*n);
+            x.looped |= *ty >= 4 && env.looped.contains(&(DATA + n));
+        }
+        x
+    }
+}
+
 /// ふつうの宣言の展開（値が決まったあと）。
 fn expand(v: &Value, env: &Env) -> Option<Flat> {
+    expand_within(v, env, &Around::default())
+}
+
+fn expand_within(v: &Value, env: &Env, around: &Around) -> Option<Flat> {
     let mut out = Vec::new();
     for t in v {
-        match t {
-            Tok::Text(x) => out.push(*x),
-            Tok::Var(n, fallback) => match (env.vals.get(n), fallback) {
-                (Some(x), _) => out.extend(x),
-                (None, Some(f)) => out.extend(expand(f, env)?),
-                (None, None) => return None,
-            },
+        if around.breaks(t) {
+            return None;
+        }
+        match t.found(env) {
+            Ok(x) => out.extend(x),
+            Err(Some(f)) => out.extend(t.kept(expand_within(f, env, &around.inside(t, env))?)),
+            Err(None) => return None,
         }
     }
     Some(out)
 }
 
+/// `fill` の値：`attr()` から来た `url()` が頭にあれば読み飛ばし、残りは色だけ。
+fn paint_of(v: &Flat) -> Option<String> {
+    match v[..] {
+        [TAINTED, ref rest @ ..] => color_of(&rest.to_vec()).filter(|c| !c.starts_with("url")),
+        _ => color_of(v),
+    }
+}
+
 /// 塗りの値（色か `url()`）。
 fn color_of(v: &Flat) -> Option<String> {
-    let part = |x: &str| matches!(x, "9" | "4" | "0" | "30%");
+    let part = |x: &str| matches!(x, "9" | "4" | "0") || (x.ends_with('%') && READ.contains(&x));
     match v[..] {
         [x] if COLORS.contains(&x) || x.starts_with("url") => Some(x.into()),
         // 参照が引けないときの色
@@ -712,9 +935,9 @@ fn color_of(v: &Flat) -> Option<String> {
 
 /// 長さの属性の値：`var()` のない読めない値は既定の `absent`、使うときに壊れた値は 0。
 fn length_attr(v: &Value, env: &Env, absent: &str) -> String {
-    let var = v.iter().any(|t| matches!(t, Tok::Var(..)));
+    let var = v.iter().any(|t| !matches!(t, Tok::Text(_)));
     match expand(v, env).as_deref() {
-        Some([x]) if LENGTHS.contains(x) => (*x).into(),
+        Some([x]) if READ.contains(x) => (*x).into(),
         _ if var => "0".into(),
         _ => absent.into(),
     }

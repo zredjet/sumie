@@ -129,6 +129,11 @@ impl Num {
         (self.dims == unit_dims(ANGLE)).then(|| if self.full.is_nan() { 0.0 } else { self.full })
     }
 
+    /// 時間か。
+    pub(crate) fn is_time(&self) -> bool {
+        self.dims == unit_dims(TIME)
+    }
+
     /// 解像度（dppx）。
     pub(crate) fn as_dppx(&self) -> Option<f64> {
         (self.dims == unit_dims(RESOLUTION)).then(|| calm(self.full, f64::from(f32::MAX)))

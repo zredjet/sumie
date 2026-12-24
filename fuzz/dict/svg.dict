@@ -290,6 +290,16 @@
 "var(--a,"
 "--a:"
 "revert-layer"
+# attr()・env()（M7 の単位 A）
+"attr("
+"attr(x"
+" type(<length>)"
+" type(*),"
+" type(<color>#|none)"
+" raw-string,"
+"env("
+"env(safe-area-inset-top"
+"viewport-segment-width 0 0"
 # 数学の関数（M7 の単位 K）
 "calc("
 "min("

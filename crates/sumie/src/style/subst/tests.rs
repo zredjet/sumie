@@ -8,6 +8,7 @@
     clippy::unwrap_used
 )]
 
+mod attr;
 mod lengths;
 mod scenes;
 
@@ -402,11 +403,11 @@ fn late_values_follow_the_property() {
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         (
-            "attr(x)",
+            "if(else:x)",
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         (
-            "env(x)",
+            "--f(x)",
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         (
@@ -414,11 +415,11 @@ fn late_values_follow_the_property() {
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         (
-            "foo env(x)",
+            "foo if(else:x)",
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         (
-            "color-mix(in srgb,env(x),red)",
+            "color-mix(in srgb,if(else:x),red)",
             "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
         ),
         ("-10dvw", "x translate"),
@@ -520,13 +521,14 @@ fn values_are_scoped_to_the_element() {
     assert_eq!(of(body, "c", "fill"), "blue");
 }
 
-/// 印は、CSS の字句が `var` の関数を見つける値では必ず付く（字句を通さずに名前だけを見ているので、乱数の値で照らす）。
+/// 印は、CSS の字句が展開する関数を見つける値では必ず付く（字句を通さずに名前だけを見ているので、乱数の値で照らす）。
 #[test]
 fn attribute_marks_cover_the_css_lexer() {
-    use crate::xml::lex::{CALL_VAR, Span, value_calls};
+    use crate::xml::lex::{CALL_SUBST, Span, value_calls};
     const PARTS: &[&str] = &[
         "\\", "\n", "\r", " ", "v", "a", "r", "V", "76", "61", "72", "0000", "(", ")", "\"", "'", "/*", "*/", "-", "5",
-        "%", ".", "é", "url(", ";", "var(", "\\76 ", "\\61", "\\72\n",
+        "%", ".", "é", "url(", ";", "var(", "\\76 ", "\\61", "\\72\n", "attr(", "\\at", "\\74r(", "env(", "e", "nv",
+        "\\6e",
     ];
     let budget = budget();
     let mut state = 1u64;
@@ -537,9 +539,9 @@ fn attribute_marks_cover_the_css_lexer() {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             s.push_str(PARTS[(state >> 33) as usize % PARTS.len()]);
         }
-        if super::has_var(s.as_bytes(), Span::new(0, s.len()), &budget).unwrap() {
+        if super::has_subst(s.as_bytes(), Span::new(0, s.len()), &budget).unwrap() {
             found += 1;
-            assert_eq!(value_calls(s.as_bytes(), &budget).unwrap(), CALL_VAR, "{s:?}");
+            assert_eq!(value_calls(s.as_bytes(), &budget).unwrap(), CALL_SUBST, "{s:?}");
         }
     }
     assert!(found > 1000, "{found}");

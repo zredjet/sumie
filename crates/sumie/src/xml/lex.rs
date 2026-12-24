@@ -112,14 +112,17 @@ pub(crate) struct Lexer<'a, 'b> {
     phase: Phase,
     /// 開いている要素の数（根の要素の終わりを知るため）
     depth: u64,
-    /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_VAR`]・[`CALL_MATH`]）
+    /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_SUBST`]・[`CALL_MATH`]）
     calls: u8,
 }
 
-/// 値の中に `var(` がある印（`Decl::calls`・`XmlDoc::calls`・`Sheet::calls`）。
-pub(crate) const CALL_VAR: u8 = 1;
+/// 値に展開される関数の名前（`style::subst` が読む）。
+pub(crate) const SUBST_NAMES: [&[u8]; 3] = [b"var", b"attr", b"env"];
 
-/// 値の中に CSS の数学の関数（`calc(` など）がありうる印。[`CALL_VAR`] と同じ所に置く（木を作る段の見積もりだけが使うので、多めで
+/// 値の中に、値に展開される関数（[`SUBST_NAMES`]）の `(` がある印（`Decl::calls`・`XmlDoc::calls`・`Sheet::calls`）。
+pub(crate) const CALL_SUBST: u8 = 1;
+
+/// 値の中に CSS の数学の関数（`calc(` など）がありうる印。[`CALL_SUBST`] と同じ所に置く（木を作る段の見積もりだけが使うので、多めで
 /// よい）。
 pub(crate) const CALL_MATH: u8 = 2;
 
@@ -184,8 +187,8 @@ impl CallMarks {
             let from = if self.escaped { self.from } else { self.from.max(near) };
             let (name, n) = called_name(s.get(from..at).unwrap_or(&[]));
             let name = name.get(..n).unwrap_or(&[]);
-            if name.eq_ignore_ascii_case(b"var") {
-                self.calls |= CALL_VAR;
+            if SUBST_NAMES.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+                self.calls |= CALL_SUBST;
             } else if self.calls & CALL_MATH == 0 && names_math(name) {
                 self.calls |= CALL_MATH;
             }
