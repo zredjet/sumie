@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" fill="none" stroke="#000" stroke-width="3">
+  <!-- 相対の命令で始めの点に戻る形：足し算の丸めで残る 1e-15 ほどの閉じの線分は、角の継ぎ目にも破線の端にも使わない（Chrome と同じ） -->
+  <g transform="scale(4)">
+    <path d="M12.1 4.3l7.7 14.4h-15.4l7.7-14.4z"/>
+    <path d="M32.1 4.3l7.7 7.7l-7.7 7.7l-7.7-7.7l7.7-7.7z"/>
+    <path d="M52.1 4.3l7.7 14.4h-15.4l7.7-14.4z" stroke-dasharray="9 2"/>
+    <path d="M65.29 3.86L56.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L68.71 3.86a2 2 0 0 0-3.42 0z" transform="translate(5 0)" stroke="#a04020" stroke-linecap="square" stroke-dasharray="1000"/>
+  </g>
+  <!-- 弧 2 つで相対に戻る円と、半円まで丸めた矩形に、全体より長い破線 -->
+  <g stroke="#2060a0" stroke-width="8" stroke-dasharray="1000">
+    <path d="M40 104.56a17.7 17.7 0 1 0 0 35.4a17.7 17.7 0 1 0 0 -35.4z"/>
+    <rect x="77.91" y="104" width="19.9" height="38" rx="9.95" stroke-linecap="square"/>
+  </g>
+  <!-- 閉じの線分が 1/16384 画素より短いものと長いもの -->
+  <g stroke="#208040" stroke-width="6">
+    <path d="M136 108L150 150H122L136.00006 108z"/>
+    <path d="M176 108L190 150H162L176.0001 108z"/>
+    <path d="M2160 1080L2300 1500H2020L2160.0006 1080z" stroke-width="60" transform="scale(.1)"/>
+  </g>
+  <!-- 閉じたあとの、始めの点での長さ 0 の線だけの部分パスは、長方形のまま（始めの角をつなぐ）。よそにあれば、つながない -->
+  <g stroke-width="12" stroke-dasharray="1000">
+    <path d="M250 110H290V145H250zh0z"/>
+    <path d="M310 110H345V145H310zM5 5h0z"/>
+  </g>
+</svg>
