@@ -185,9 +185,10 @@ pub const SYSTEM: &[Voice] = &[
     Voice { families: "'Songti SC'", words: &[CHINESE, CHINESE, LATIN] },
 ];
 
-/// 組みに効く宣言と、その値。`opsz` は軸の範囲の中の値だけ（画面の 100 px を超える `system-ui` の字に、範囲の外の値を書くと、Chrome はその指定を捨てて
-/// 文字の大きさに合わせる）。`unicase` は入れない（`smcp` だけを持つ書体の大文字が違う。ADR-249 の既知の差）。`oblique` の角度は書かない：家に斜体の
-/// 書体があるとき、Chrome は、ウェブの書体では角度に近い方（立体のこともある）を、システムの書体では斜体を選ぶ（sumie は後の方）。
+/// 組みに効く宣言と、その値。`opsz` は 1 つの値だけ：`system-ui` では、書いた値が画面の px と（軸の範囲に収めたあとで）ちょうど同じなら、Chrome が
+/// 指定を捨てて、倍率を掛ける前の文字の大きさに合わせる。`unicase` は入れない（`smcp` だけを持つ書体の大文字が違う。ADR-249 の既知の差）。
+/// `oblique` の角度は書かない：家に斜体の書体があるとき、Chrome は、ウェブの書体では角度に近い方（立体のこともある）を、システムの書体では
+/// 斜体を選ぶ（sumie は後の方）。
 const VALUES: &[(&str, &[&str])] = &[
     ("font-kerning", &["none", "normal", "auto"]),
     (
@@ -248,7 +249,10 @@ pub fn language(r: &mut ChaCha) -> &'static str {
     r.pick(LANGUAGES).unwrap()
 }
 
-/// `count` 個までの言葉をつないだ文（ときどき空白・U+200C・U+200B をはさむ）。
+/// まとまりが必ず切れる、見えない字。
+const HIDDEN: [char; 5] = ['\u{200b}', '\u{ad}', '\u{2060}', '\u{feff}', '\u{200e}'];
+
+/// `count` 個までの言葉をつないだ文（ときどき空白・U+200C・見えない字をはさむ）。
 pub fn line(r: &mut ChaCha, voice: &Voice, count: u64) -> String {
     let mut out = String::new();
     for _ in 0..r.range(1, count) {
@@ -256,7 +260,7 @@ pub fn line(r: &mut ChaCha, voice: &Voice, count: u64) -> String {
             0..6 => out.push(' '),
             // 空白の字形を持たない書体では、Chrome は見えない字の字形を消し、前の字とひとまとまりにする（既知の差）
             6 if !voice.families.contains("Sumie Test") => out.push('\u{200c}'),
-            7 if !voice.families.contains("Sumie Test") => out.push('\u{200b}'),
+            7 if !voice.families.contains("Sumie Test") => out.push(*r.pick(&HIDDEN).unwrap()),
             _ => {}
         }
         let words = r.pick(voice.words).unwrap();
