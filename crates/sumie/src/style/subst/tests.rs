@@ -1,0 +1,429 @@
+//! `var()` の展開の試験。期待する値は Chrome 159 で測ったもの（M7 の計画 §1.3・§4）。
+#![allow(
+    clippy::disallowed_macros,
+    clippy::disallowed_methods,
+    clippy::disallowed_types,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::unwrap_used
+)]
+
+use crate::cancel::Never;
+use crate::doc::{Document, Watch, parse_watch};
+use crate::error::{Error, Resource};
+use crate::limits::Limits;
+use crate::style::ParseOptions;
+use crate::style::cascade::{Specified, WIDE_PENDING};
+use crate::style::props::prop;
+use crate::xml::{KIND_ELEMENT, NONE, NS_NONE};
+
+fn budget() -> crate::budget::Budget<'static> {
+    crate::budget::Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &Never)
+}
+
+/// 本体 `body` を `<svg>` で包んで読む（勘定も照らす）。
+fn with<R>(body: &str, f: impl FnOnce(&Document<'_>) -> R) -> R {
+    let src =
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">{body}</svg>");
+    let mut w = Watch::default();
+    let d = parse_watch(src.as_bytes(), &ParseOptions::DEFAULT, &Never, &mut w).unwrap();
+    assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{}", w.max_spend);
+    assert!(!w.over_released);
+    f(&d)
+}
+
+fn node(d: &Document<'_>, id: &str) -> u32 {
+    let b = budget();
+    (0..d.xml.nodes.len() as u32)
+        .find(|&i| {
+            let n = d.xml.node(i).unwrap();
+            n.kind == KIND_ELEMENT && d.xml.attr(d.input, n, NS_NONE, b"id", &b).unwrap() == Some(id.as_bytes())
+        })
+        .unwrap()
+}
+
+/// 指定の値（全体の言葉は `<…>`、つなぎ目の注釈は除く。なければ `-`）。
+fn text(d: &Document<'_>, specs: &[Specified], name: &str) -> String {
+    assert!(specs.iter().all(|s| s.wide < WIDE_PENDING));
+    assert!(specs.windows(2).all(|w| w[0].prop < w[1].prop));
+    let Some(s) = specs.iter().find(|s| prop(s.prop).unwrap().name == name.as_bytes()) else { return "-".into() };
+    match s.wide {
+        0 => String::from_utf8_lossy(s.value.of(d.bufs().of(s.src))).replace("/**/", ""),
+        1 => "<inherit>".into(),
+        2 => "<initial>".into(),
+        3 => "<unset>".into(),
+        w => format!("<{w}>"),
+    }
+}
+
+/// 文書の場所の、要素 `id` の指定の値。
+fn of(body: &str, id: &str, name: &str) -> String {
+    with(body, |d| text(d, d.styles.of(node(d, id)), name))
+}
+
+/// `use` の中身の影の木（1 つ目の影の根）の、要素 `id` の指定の値。
+fn shadow(body: &str, id: &str, name: &str) -> String {
+    with(body, |d| {
+        assert!(!d.styles.shadow.is_empty());
+        text(d, d.styles.of_in(0, node(d, id)), name)
+    })
+}
+
+/// `style` 属性に `css` を書いた要素の `fill`。
+fn fill(css: &str) -> String {
+    of(&format!("<g style=\"--p:navy\"><path id=\"a\" style=\"{css}\"/></g>"), "a", "fill")
+}
+
+#[test]
+fn simple_and_fallback() {
+    assert_eq!(fill("--c:red;fill:var(--c)"), "red");
+    assert_eq!(fill("fill:var(--c);--c:red"), "red");
+    assert_eq!(fill("fill:var(--p)"), "navy");
+    assert_eq!(fill("fill:var(--n,lime)"), "lime");
+    assert_eq!(fill("fill:var( --n , lime )"), "lime");
+    assert_eq!(fill("fill:VAR(--p)"), "navy");
+    assert_eq!(fill("fill:v\\61r(--p)"), "navy");
+    assert_eq!(fill("--\\63:red;fill:var(-\\-c)"), "red");
+    // 名前は大文字と小文字を分ける
+    assert_eq!(fill("--c:red;fill:var(--C)"), "<unset>");
+    // 使わない代わりの値は、中が壊れた参照でもよい
+    assert_eq!(fill("fill:var(--p,var(--nope))"), "navy");
+    assert_eq!(fill("fill:var(--n,var(--m,var(--p)))"), "navy");
+    assert_eq!(fill("fill:var(--n,var(--m))"), "<unset>");
+    // 値の空のカスタムプロパティは「値がある」
+    assert_eq!(fill("--e:;fill:var(--e,red) lime"), " lime");
+    assert_eq!(fill("--e:;fill:var(--e,red)"), "<unset>");
+    // 代わりの値はコンマを含む
+    assert_eq!(fill("fill:rgb(var(--n,1,2,3))"), "rgb(1,2,3)");
+    // 閉じていない関数は値の終わりで閉じる
+    assert_eq!(fill("fill:var(--n,lime"), "lime");
+    assert_eq!(fill("fill:var(--p"), "navy");
+}
+
+#[test]
+fn joining_does_not_merge_tokens() {
+    let w = |css: &str| of(&format!("<rect id=\"a\" style=\"{css}\"/>"), "a", "width");
+    assert_eq!(w("--a:1;width:var(--a)0px"), "<unset>");
+    assert_eq!(w("--a:1;width:var(--a)px"), "<unset>");
+    assert_eq!(w("--a:10px;width:var(--a)"), "10px");
+    // 同じ断片の並びは 1 度だけ書く
+    let body = "<style>path{fill:rgb(var(--a),var(--b),3)}</style><g style=\"--a:1;--b:2\"><path/><path/></g>";
+    with(body, |d| assert_eq!(d.styles.expanded.as_slice(), b"rgb(/**/1/**/,/**/2/**/,3)"));
+}
+
+/// 書き方の壊れた宣言は読んだ時点で落ち、前の宣言が生きる。
+#[test]
+fn malformed_is_dropped_at_parse_time() {
+    for bad in [
+        "var()",
+        "var(a)",
+        "var(--)",
+        "var(--a b)",
+        "var(--p) ]",
+        "var(--p) !",
+        "var(--n,!)",
+        "var(--n,;)",
+        "var(--n,])",
+        "var(--n,var(b))",
+        "var({--c},x)",
+        "{lime} var(--p)",
+        "var(--p) {}",
+        "var(--n,url(a b))",
+        "url(var(--p))",
+        "var(--p) !importan",
+        "var(--p,a!b)",
+    ] {
+        assert_eq!(fill(&format!("fill:lime;fill:{bad}")), "lime", "{bad}");
+    }
+    // 塊 1 つだけの値と、代わりの値の中の塊は受けて、使うときに壊れる
+    for late in ["{var(--p)}", "var(--n,{lime})", "var(--n,{lime} x)", "var(--n)", "var(--n,foo)", "src(var(--p))x"] {
+        let got = fill(&format!("fill:lime;fill:{late}"));
+        if late.starts_with("src") {
+            // sumie が読まない関数は、前の宣言に戻る
+            assert_eq!(got, "lime", "{late}");
+        } else {
+            assert_eq!(got, "<unset>", "{late}");
+        }
+    }
+    // カスタムプロパティ
+    for bad in ["x!y", "x]", "url(a b)", "var(b)", "var()"] {
+        assert_eq!(fill(&format!("--c:red;--c:{bad};fill:var(--c)")), "red", "{bad}");
+    }
+    assert_eq!(fill("--c:(x!y);fill:var(--c,lime)"), "<unset>");
+}
+
+#[test]
+fn cycles_are_invalid_as_a_group() {
+    // 自分・2 つ・8 の字
+    assert_eq!(fill("--a:var(--a);fill:var(--a,lime)"), "lime");
+    assert_eq!(fill("--a:var(--a,red);fill:var(--a,lime)"), "lime");
+    assert_eq!(fill("--a:var(--b,red);--b:var(--a,red);fill:var(--a,lime)"), "lime");
+    assert_eq!(fill("--a:var(--b,red);--b:var(--a,red);fill:var(--b,lime)"), "lime");
+    let eight = "--a:var(--b) var(--c);--b:var(--a);--c:var(--a,red);";
+    for n in ["a", "b", "c"] {
+        assert_eq!(fill(&format!("{eight}fill:var(--{n},lime)")), "lime", "{n}");
+    }
+    // 輪に入っていない名前は、輪の代わりの値を使う
+    assert_eq!(fill("--a:var(--a);--b:var(--a,red);fill:var(--b,lime)"), "red");
+    // 使わなかった代わりの値の中の参照は輪に数えない
+    assert_eq!(fill("--b:red;--a:var(--b,var(--a));fill:var(--a,lime)"), "red");
+    // 相手のない参照の後ろの輪も輪
+    assert_eq!(fill("--a:var(--nope) var(--b);--b:var(--a,lime);fill:var(--b,red)"), "red");
+    // 親の同じ名前には戻らない
+    assert_eq!(fill("--p:var(--p);fill:var(--p,lime)"), "lime");
+    assert_eq!(fill("--p:var(--nope);fill:var(--p,lime)"), "lime");
+}
+
+#[test]
+fn wide_keywords_after_substitution() {
+    let g = |css: &str, name: &str| {
+        of(&format!("<g style=\"--p:navy;fill:teal\"><path id=\"a\" style=\"{css}\"/></g>"), "a", name)
+    };
+    assert_eq!(g("fill:var(--n,inherit)", "fill"), "<inherit>");
+    assert_eq!(g("fill:var(--n,initial)", "fill"), "<initial>");
+    assert_eq!(g("fill:var(--n,unset)", "fill"), "<unset>");
+    assert_eq!(g("fill:var(--n,revert)", "fill"), "<unset>");
+    assert_eq!(g("--p:initial;fill:var(--p,lime)", "fill"), "lime");
+    assert_eq!(g("--p:inherit;fill:var(--p,lime)", "fill"), "navy");
+    assert_eq!(g("--p:unset;fill:var(--p,lime)", "fill"), "navy");
+    assert_eq!(g("--p:var(--x,inherit);fill:var(--p,lime)", "fill"), "navy");
+    assert_eq!(g("--p:var(--x,initial);fill:var(--p,lime)", "fill"), "lime");
+    // まとめ
+    assert_eq!(g("all:var(--x,inherit)", "fill"), "<inherit>");
+    assert_eq!(g("marker:var(--x,none)", "marker-mid"), "none");
+    assert_eq!(g("font:var(--x,20px a)", "font-size"), "20px");
+    assert_eq!(g("font:var(--x,20px a)", "font-weight"), "<initial>");
+    assert_eq!(g("font:italic 20px x;font:var(--x)", "font-style"), "<unset>");
+    // まとめの後ろの長い名前は、その宣言が勝つ
+    assert_eq!(g("font:var(--x,20px a);font-size:30px", "font-size"), "30px");
+}
+
+#[test]
+fn revert_layer_goes_down_the_layers() {
+    let f = |css: &str, attrs: &str| {
+        of(&format!("<style>{css}</style><g fill=\"teal\"><path id=\"a\" {attrs}/></g>"), "a", "fill")
+    };
+    let l = "@layer a{path{fill:lime}}@layer b{path{fill:var(--x,revert-layer)}}";
+    assert_eq!(f(l, ""), "lime");
+    assert_eq!(
+        f(
+            "@layer a{path{fill:lime}}@layer b{path{fill:var(--x,revert-layer) !important}}@layer c{path{fill:blue}}",
+            ""
+        ),
+        "lime"
+    );
+    // 同じ層の弱い宣言には戻らない
+    assert_eq!(f("@layer a{path{fill:red}}@layer b{path{fill:blue;fill:var(--x,revert-layer)}}", ""), "red");
+    // 戻った先も revert-layer
+    let two =
+        "@layer a{path{fill:red}}@layer b{path{fill:var(--x,revert-layer)}}@layer c{path{fill:var(--y,revert-layer)}}";
+    assert_eq!(f(two, ""), "red");
+    // 規則・style 属性から、プレゼンテーション属性へ
+    assert_eq!(f("path{fill:var(--x,revert-layer)}", "fill=\"red\""), "red");
+    assert_eq!(f("path{fill:lime}", "style=\"fill:var(--x,revert-layer)\""), "lime");
+    // 属性の revert-layer は書いていないのと同じ
+    assert_eq!(f("path{stroke:red}", "fill=\"var(--x,revert-layer)\""), "-");
+    // カスタムプロパティ：下の層の値。直に書いても
+    let c =
+        |v: &str| format!("@layer a{{path{{--c:lime}}}}@layer b{{path{{--c:red;--c:{v}}}}}path{{fill:var(--c,blue)}}");
+    assert_eq!(f(&c("var(--x,revert-layer)"), ""), "lime");
+    assert_eq!(f(&c("revert-layer"), ""), "lime");
+    assert_eq!(f("path{--c:revert-layer;fill:var(--c,blue)}", ""), "blue");
+}
+
+/// sumie が読まない値に展開された宣言は、直に書いたときと同じに、次に弱い宣言へ戻る。本当に壊れた値は戻らない。
+#[test]
+fn values_sumie_does_not_read_fall_back() {
+    for v in
+        ["color-mix(in srgb,var(--p),blue)", "var(--n,oklch(.5 .1 20))", "rgb(from var(--p) r g b)", "var(--n,Canvas)"]
+    {
+        assert_eq!(fill(&format!("fill:lime;fill:{v}")), "lime", "{v}");
+        assert_eq!(fill(&format!("fill:{v}")), "-", "{v}");
+    }
+    for v in ["var(--n,foo)", "rgb(var(--p))", "var(--p) var(--p)", "var(--n,rgb(1,2))"] {
+        assert_eq!(fill(&format!("fill:lime;fill:{v}")), "<unset>", "{v}");
+    }
+    // 戻った先が待っている宣言なら、それも展開する
+    assert_eq!(fill("fill:red;fill:var(--p);fill:var(--n,oklch(.5 .1 20))"), "navy");
+}
+
+#[test]
+fn presentation_attributes() {
+    let a = |attrs: &str, css: &str, name: &str| {
+        of(&format!("<style>{css}</style><g style=\"--c:navy;--n:30\"><rect id=\"a\" {attrs}/></g>"), "a", name)
+    };
+    assert_eq!(a("fill=\"var(--c)\"", "", "fill"), "navy");
+    assert_eq!(a("fill=\"var(--c)\"", "rect{fill:lime}", "fill"), "lime");
+    // 属性の !important は var() のある値でだけ読み、どの宣言にも勝つ
+    assert_eq!(
+        a("fill=\"var(--c) !important\" style=\"fill:red !important\"", "rect{fill:lime !important}", "fill"),
+        "navy"
+    );
+    assert_eq!(a("fill=\"red !important\"", "", "fill"), "-");
+    assert_eq!(a("fill=\"var(--c);\"", "", "fill"), "-");
+    // 単位のない長さ：規則と属性は展開すると壊れ、style 属性は受ける。どこでも受けるプロパティは受ける
+    assert_eq!(a("width=\"var(--n)\"", "", "width"), "<unset>");
+    assert_eq!(a("", "rect{width:var(--n)}", "width"), "<unset>");
+    assert_eq!(a("style=\"width:var(--n)\"", "", "width"), "30");
+    assert_eq!(a("x=\"var(--n)\"", "", "x"), "30");
+    assert_eq!(a("stroke-width=\"var(--n)\"", "", "stroke-width"), "30");
+    // SVG の書き方の属性では展開しない
+    assert_eq!(a("transform=\"var(--t,rotate(5))\"", "", "transform"), "-");
+    // 参照を解いて置き場に書いた値も
+    assert_eq!(a("fill=\"v&#97;r(--c)\"", "", "fill"), "navy");
+}
+
+/// 影の木（`:root` のある規則の並び）の中身も、参照先の書いてある場所の値から展開する（2 回目のレビューの重大 1）。
+#[test]
+fn shadow_tables_are_expanded() {
+    let root = "<style>:root{--c:red} path{fill:var(--c)}</style><defs><g id=\"d\"><path id=\"a\"/></g></defs>\
+                <use href=\"#d\"/>";
+    assert_eq!(of(root, "a", "fill"), "red");
+    assert_eq!(shadow(root, "a", "fill"), "red");
+    // 影の木の中だけで当たる規則の --c
+    let inner = "<style>:root{--c:red} g:first-child{--c:lime} path{fill:var(--c)}</style><defs><path/><g id=\"d\"><path \
+                 id=\"a\"/></g></defs><use href=\"#d\"/>";
+    assert_eq!(of(inner, "a", "fill"), "red");
+    assert_eq!(shadow(inner, "a", "fill"), "lime");
+    // 層の順だけの影の木（外側の参照先が中を兼ねる）
+    let layers = "<style>@layer x,y;@layer y{path{fill:var(--c)}}@layer x{path{fill:var(--n,blue)}}</style><g \
+                  style=\"--c:red\"><g id=\"d\"><path id=\"a\"/></g></g><use href=\"#d\"/>";
+    assert_eq!(of(layers, "a", "fill"), "red");
+    assert_eq!(shadow(layers, "a", "fill"), "blue");
+}
+
+/// 出た要素のカスタムプロパティは残らない。
+#[test]
+fn values_are_scoped_to_the_element() {
+    let body = "<g style=\"--c:red\"><g style=\"--c:lime\"><path id=\"a\"/></g><path id=\"b\" fill=\"var(--c)\"/></g><path \
+                id=\"c\" fill=\"var(--c,blue)\"/>";
+    assert_eq!(of(body, "b", "fill"), "red");
+    assert_eq!(of(body, "c", "fill"), "blue");
+}
+
+/// 値の分からない条件の規則のカスタムプロパティは、それを使った宣言だけが「分からない」。
+#[test]
+fn unsure_flows_through_custom_properties() {
+    let s = "<style>@supports (fill:foo(1)){path{--c:red}}</style>";
+    let unsure = |rest: &str| with(&format!("{s}{rest}"), |d| d.styles.unsure != NONE);
+    assert!(unsure("<path fill=\"var(--c,lime)\"/>"));
+    assert!(unsure("<path style=\"--d:var(--c);fill:var(--d,lime)\"/>"));
+    assert!(!unsure("<path fill=\"var(--n,lime)\"/>"));
+    assert!(!unsure("<path style=\"--c:lime\" fill=\"var(--c)\"/>"));
+}
+
+/// 縦書きの組で決めた大きさも展開する。
+#[test]
+fn logical_sizes() {
+    let r = |css: &str, name: &str| of(&format!("<rect id=\"a\" style=\"--w:10px;{css}\"/>"), "a", name);
+    assert_eq!(r("inline-size:var(--w)", "width"), "10px");
+    assert_eq!(r("inline-size:var(--w)", "inline-size"), "10px");
+    assert_eq!(r("width:5px;block-size:var(--w)", "block-size"), "10px");
+    assert_eq!(r("width:var(--w);inline-size:3px", "block-size"), "10px");
+    assert_eq!(r("width:var(--w);inline-size:3px", "width"), "3px");
+}
+
+fn parse_with(src: &str, limits: Limits) -> Result<u64, Error> {
+    let opts = ParseOptions { limits, ..ParseOptions::DEFAULT };
+    let mut w = Watch::default();
+    let r = parse_watch(src.as_bytes(), &opts, &Never, &mut w).map(|d| d.styles.expanded.len() as u64);
+    assert!(w.max_spend < crate::budget::CANCEL_INTERVAL);
+    assert!(!w.over_released);
+    r
+}
+
+/// 倍々の値（計画 §1.1 の 1・2・4）：2²¹ 文字を超えた段から上だけが壊れた値になる。
+#[test]
+fn doubling_stops_at_the_length_limit() {
+    let doubled = |n: usize, seed: &str, gap: &str| {
+        let mut css = format!("--a0:{seed};");
+        for k in 1..=n {
+            css += &format!("--a{k}:var(--a{}){gap}var(--a{});", k - 1, k - 1);
+        }
+        css
+    };
+    // 長さは 2^(n+1) − 1（空白を含む）。20 段は 2,097,151 字で通り、21 段は壊れる
+    let used = |n: usize, seed: &str| {
+        format!("<path id=\"a\" style=\"{}--z:var(--a{n},);fill:var(--z,lime)\"/>", doubled(n, seed, " "))
+    };
+    with(&used(20, "x"), |d| {
+        assert_eq!(text(d, d.styles.of(node(d, "a")), "fill"), "<unset>");
+        assert!(d.styles.expanded.len() < 5 << 20, "{}", d.styles.expanded.len());
+    });
+    let over = format!("<path id=\"a\" style=\"{}fill:var(--a21,lime)\"/>", doubled(100, "x", " "));
+    with(&over, |d| {
+        assert_eq!(text(d, d.styles.of(node(d, "a")), "fill"), "lime");
+        assert!(d.styles.expanded.len() < 5 << 20, "{}", d.styles.expanded.len());
+    });
+    // 空の値の倍々は 1 バイトも書かない
+    let empty = format!("<path id=\"a\" style=\"{}fill:var(--a100) lime\"/>", doubled(100, "", ""));
+    with(&empty, |d| {
+        assert_eq!(text(d, d.styles.of(node(d, "a")), "fill"), " lime");
+        assert_eq!(d.styles.expanded.len(), 0);
+    });
+}
+
+/// 長さは UTF-16 の単位で数える（つなぎ目の注釈は数えない）。
+#[test]
+fn length_is_counted_in_utf16_units() {
+    // 4 バイトの字は 2 単位、3 バイトの字は 1 単位
+    for (c, n, ok) in [
+        ("\u{1F600}", 1 << 20, true),
+        ("\u{1F600}", (1 << 20) + 1, false),
+        ("あ", 1 << 21, true),
+        ("あ", (1 << 21) + 1, false),
+    ] {
+        let body = format!("<path id=\"a\" style=\"--a:{};--b:var(--a);fill:var(--b,lime)\"/>", c.repeat(n));
+        assert_eq!(of(&body, "a", "fill"), if ok { "<unset>" } else { "lime" }, "{c} {n}");
+    }
+}
+
+/// 写した量の合計が `expanded_bytes` を超えたら断る（1 文字も余計に書かない）。
+#[test]
+fn total_expansion_is_limited() {
+    let svg = |n: usize| {
+        let p: String = (0..n).map(|k| format!("<path style=\"--i:{k}\"/>")).collect();
+        let long = "x".repeat(1000);
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><style>path{{fill:{long} var(--i)}}</style>{p}</svg>")
+    };
+    let need = parse_with(&svg(20), Limits::DEFAULT).unwrap();
+    assert!(need > 20_000);
+    let at = |expanded_bytes| Limits { expanded_bytes, ..Limits::DEFAULT };
+    assert_eq!(parse_with(&svg(20), at(need)), Ok(need));
+    match parse_with(&svg(20), at(need - 1)) {
+        Err(Error::Limit(l)) => {
+            assert_eq!((l.resource, l.needed, l.allowed), (Resource::Expanded, need, need - 1));
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+/// 深い鎖・入れ子の代わりの値・大きな輪は、小さい積み上げで解ける（再帰しない）。
+#[test]
+fn deep_chains_do_not_recurse() {
+    sumie_testkit::stack::on_small_stack(|| {
+        let n = 20_000usize;
+        let mut css = String::from("--a0:red;");
+        for k in 1..=n {
+            css += &format!("--a{k}:var(--a{});", k - 1);
+        }
+        assert_eq!(fill(&format!("{css}fill:var(--a{n})")), "red");
+        // 大きな輪
+        assert_eq!(fill(&format!("{css}--a0:var(--a{n});fill:var(--a7,lime)")), "lime");
+        // 代わりの値の入れ子
+        let nest = format!("{}lime{}", "var(--n,".repeat(n), ")".repeat(n));
+        assert_eq!(fill(&format!("fill:{nest}")), "lime");
+        assert_eq!(fill(&format!("fill:{}lime", "var(--n,".repeat(n))), "lime");
+    });
+}
+
+/// 使うときに壊れた値の警告は、宣言ごとに 1 度。
+#[test]
+fn invalid_use_warns_once_per_declaration() {
+    let body = "<style>path{fill:var(--n)}</style><path/><path/><path/>";
+    with(body, |d| {
+        let n =
+            d.styles.warnings.as_slice().iter().filter(|w| w.kind == crate::report::WarningKind::InvalidValue).count();
+        assert_eq!(n, 1);
+    });
+}

@@ -1141,6 +1141,7 @@ fn node_specs(
     } = w;
     let (doc, input, budget) = (cx.doc, cx.input, cx.budget);
     let nodes = doc.nodes.as_slice();
+    let bufs = crate::doc::value_bufs(doc, input, sheet, styles);
     let gradient_el =
         nodes.get(i).is_some_and(|x| x.ns == NS_SVG) && matches!(local, b"linearGradient" | b"radialGradient");
     let doc_specs = styles.of(i as u32);
@@ -1187,7 +1188,7 @@ fn node_specs(
         let mut mine = Lists { t: [NONE; 3] };
         for s in specs {
             budget.spend(cost::OP_STEP)?;
-            let buf = value_buf(doc, input, sheet, s.src);
+            let buf = bufs.of(s.src);
             // 節ごとに 1 度だけ引く値（属性と style 属性。規則の値は値ごとに覚えている）
             let once = shared && s.src != SRC_SHEET && s.wide == WIDE_NONE;
             let cached = if once { find_hit(cache, s, budget)? } else { None };
@@ -1440,15 +1441,6 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
         notes: exact_notes.freeze(),
         wants: wants.freeze(),
     })
-}
-
-/// 指定の値の置き場。
-fn value_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], sheet: &'a Sheet, src: u8) -> &'a [u8] {
-    match src {
-        SRC_SHEET => sheet.text.as_slice(),
-        SRC_STORE => doc.store.as_slice(),
-        _ => input,
-    }
 }
 
 /// 属性の値の置き場・範囲・置き場の種類。

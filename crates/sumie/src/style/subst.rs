@@ -1,0 +1,1451 @@
+//! カスタムプロパティ（`--x`）と `var()` の展開（CSS Variables 1・CSS Values 5 §9。M7 の前倒し）。
+//!
+//! どの宣言が勝つかは `var()` の中身に依らないので、カスケードは今のまま流し、`var()` のある宣言は「展開を待つ」印
+//! （[`WIDE_PENDING`]）で置く。このモジュールは、そのあとに文書の順で 1 度たどり、受け継いだカスタムプロパティの組の下で値を
+//! 展開して、ふつうの指定の値の表にする。
+//!
+//! - [`Vars`]：宣言ごとに 1 度だけ読む、`var()` の場所・名前の番号・代わりの値の範囲。書き方の壊れた宣言はここで落ちる
+//! - [`expand`]：要素ごとに、勝ったカスタムプロパティを解き（輪は強く結ばれた組ごとに壊れた値）、待っている宣言を展開して確かめる
+//! - 展開の結果がもとの文字の 1 続きの範囲なら、写さずにその範囲を指す。写すのは断片が 2 つ以上のときだけで、同じ断片の並びは 1 度
+//!   だけ書く
+//! - 上限：1 つの値は [`SUBST_CHARS`]（超えたら、その値だけ壊れた値。Chrome と同じ境）、写したバイトの合計は
+//!   `Limits::expanded_bytes`（超えたら断る）
+//! - 使うときに壊れた値は `unset`。sumie が読まない書き方に展開された値は、直に書いたときと同じに、次に弱い宣言へ戻る
+//!
+//! 再帰しない（鎖・輪・代わりの値の入れ子は積み上げでたどる）。
+
+use crate::budget::Budget;
+use crate::cost;
+use crate::css::lex::{Kind, Lexer, closer, decode, ident_is};
+use crate::css::select::utf8_pub;
+use crate::error::{Error, Resource};
+use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
+use crate::report::WarningKind;
+use crate::style::cascade::{
+    Acc, Board, Custom, DECL_UNSURE, EXPANDED, FontRec, Marks, NestedSize, ORIGIN_ATTR, ORIGIN_RULE, SRC_INPUT,
+    SRC_SHEET, SRC_STORE, SRC_SUBST, Specified, VERTICAL_SIZE, WIDE_INITIAL, WIDE_NONE, WIDE_PENDING,
+    WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, wide_code,
+};
+use crate::style::props::{PropertyId, prop};
+use crate::style::shadow::{ABSENT, ShadowRoot};
+use crate::style::valid::{Ctx, unread_strict, valid, wide};
+use crate::xml::lex::{ScanMeter, Span};
+use crate::xml::{NONE, Node, XmlDoc};
+
+/// 1 つの値（カスタムプロパティの値と、展開したあとの宣言の値）の長さの上限（UTF-16 の単位。つなぎ目の `/**/` は数えない）。
+/// 版に入る。Chrome と同じ境。
+const SUBST_CHARS: u64 = 1 << 21;
+
+/// 断片のつなぎ目に書く空の注釈（前後の字句が合わさらないように）。
+const JOINT: &[u8] = b"/**/";
+
+/// 宣言の読みの結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// `var()` がない（プレゼンテーション属性だけ）
+    Plain,
+    /// 書き方が壊れている（宣言ごと捨てる）
+    Bad,
+    /// 表に入れた宣言の番号と、値の終わりの `!important`（プレゼンテーション属性だけが読む）
+    Decl { no: u32, important: bool },
+}
+
+/// 表に入れた宣言。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct VarDecl {
+    /// 値（前後の空白と `!important` を除いた範囲）
+    value: Span,
+    /// 値の中の `var()`（[`Vars::refs`] の番号の範囲）
+    refs: Span,
+    /// 警告の位置
+    pos: u32,
+    /// カスタムプロパティなら名前の番号、ほかはプロパティの番号
+    id: u32,
+    src: u8,
+    /// 値の全体が全体の言葉（カスタムプロパティだけ。`WIDE_*`）
+    wide: u8,
+    /// `HAS_*`・[`WARNED`]
+    flags: u8,
+    pad: u8,
+}
+
+impl Plain for VarDecl {}
+
+/// [`VarDecl::flags`]：値の自分の字に、全体の言葉がある（展開した値が全体の言葉になりうるのは、この印のある宣言だけ：カスタム
+/// プロパティの値が全体の言葉になることはない）。
+const HAS_WIDE: u8 = 1;
+/// [`VarDecl::flags`]：値の自分の字に `revert-layer` がある。
+const HAS_REVERT_LAYER: u8 = 2;
+/// [`VarDecl::flags`]：値の終わりに `!important` がある。
+const HAS_IMPORTANT: u8 = 4;
+/// [`VarDecl::flags`]：もう警告を出した。
+const WARNED: u8 = 8;
+
+/// 値の中の `var()`。書いた順（外の `var()` が、その代わりの値の中のものより先）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VarRef {
+    /// 関数の全体の範囲
+    at: Span,
+    /// 代わりの値の範囲（前後の空白を除く）
+    fallback: Span,
+    /// 名前の番号
+    name: u32,
+    /// この関数の後ろの、最初の `var()` の番号（代わりの値の中を飛ばす）
+    skip: u32,
+    /// 代わりの値があるか（`var(--x,)` の空の代わりの値も「ある」）
+    has_fallback: u32,
+}
+
+impl Plain for VarRef {}
+
+/// 読んでいるかっこ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Open {
+    /// `var()` の番号（ほかのかっこなら NONE）
+    var: u32,
+    /// 閉じのかっこの種類（`css::lex::Kind`）
+    closer: u8,
+    /// `var()` の読みの段（`AT_*`）
+    at: u8,
+    pad: [u8; 2],
+}
+
+impl Plain for Open {}
+
+/// [`Open::at`]：名前の前、名前の後ろ、代わりの値の頭（まだ字句がない）、代わりの値の中。
+const AT_NAME: u8 = 0;
+const AT_END: u8 = 1;
+const AT_FALLBACK: u8 = 2;
+const AT_VALUE: u8 = 3;
+
+/// 何の値として読むか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Custom,
+    Property,
+    Attribute,
+}
+
+/// `var()` のある宣言とカスタムプロパティの表。同じ宣言（置き場・範囲・名前）は 1 度だけ読んで、同じ番号を使う（影の木を照らし
+/// 直すときも）。
+pub(crate) struct Vars<'b> {
+    budget: &'b Budget<'b>,
+    names: Interner<'b, u8>,
+    decls: MVec<'b, VarDecl>,
+    refs: MVec<'b, VarRef>,
+    /// 宣言の鍵 → 番号（[`NONE`] なら書き方が壊れている）
+    seen: Memo<'b, u32>,
+    /// 一時の置き場：escape を解いた名前と、開いているかっこ
+    name: MVec<'b, u8>,
+    open: MVec<'b, Open>,
+}
+
+/// カスタムプロパティの鍵の印（名前の番号に足す）。
+const CUSTOM_KEY: u32 = 1 << 31;
+
+impl<'b> Vars<'b> {
+    pub(crate) fn new(budget: &'b Budget<'b>) -> Vars<'b> {
+        Vars {
+            budget,
+            names: Interner::new(budget),
+            decls: MVec::new(budget),
+            refs: MVec::new(budget),
+            seen: Memo::new(budget),
+            name: MVec::new(budget),
+            open: MVec::new(budget),
+        }
+    }
+
+    /// カスタムプロパティの宣言 `no` の名前の番号。
+    pub(crate) fn name(&self, no: u32) -> u32 {
+        self.decls.get(no as usize).map_or(NONE, |d| d.id)
+    }
+
+    /// 展開したら `revert-layer` になりうる宣言か。
+    pub(crate) fn reverts(&self, no: u32) -> bool {
+        self.decls.get(no as usize).is_some_and(|d| d.flags & HAS_REVERT_LAYER != 0)
+    }
+
+    /// 名前がカスタムプロパティ（`--` で始まり、続きがある。escape は解く）なら、その番号。
+    pub(crate) fn custom_name(&mut self, s: &[u8], name: Span, escaped: bool) -> Result<Option<u32>, Error> {
+        self.budget.spend(cost::OP_STEP)?;
+        let custom = |n: &[u8]| n.starts_with(b"--") && n.len() > 2;
+        if !escaped {
+            let n = name.of(s);
+            return Ok(if custom(n) { Some(self.names.number(n)?.0) } else { None });
+        }
+        self.name.clear();
+        for c in decode(s, name) {
+            self.budget.spend(cost::decode(1))?;
+            let (utf8, n) = utf8_pub(c);
+            self.name.append_slice(utf8.get(..n).unwrap_or(&[]))?;
+        }
+        Ok(if custom(self.name.as_slice()) { Some(self.names.number(self.name.as_slice())?.0) } else { None })
+    }
+
+    /// カスタムプロパティ `name`（番号）の宣言。
+    pub(crate) fn custom(&mut self, s: &[u8], src: u8, value: Span, name: u32, pos: u32) -> Result<Found, Error> {
+        self.declare(s, src, value, What::Custom, name, pos)
+    }
+
+    /// `var()` のあるふつうの宣言。
+    pub(crate) fn property(
+        &mut self,
+        s: &[u8],
+        src: u8,
+        value: Span,
+        id: PropertyId,
+        pos: u32,
+    ) -> Result<Found, Error> {
+        self.declare(s, src, value, What::Property, u32::from(id), pos)
+    }
+
+    /// プレゼンテーション属性の値（`var()` がなければ [`Found::Plain`]）。
+    pub(crate) fn attribute(
+        &mut self,
+        s: &[u8],
+        src: u8,
+        value: Span,
+        id: PropertyId,
+        pos: u32,
+    ) -> Result<Found, Error> {
+        if !has_var(s, value, self.budget)? {
+            return Ok(Found::Plain);
+        }
+        self.declare(s, src, value, What::Attribute, u32::from(id), pos)
+    }
+
+    fn declare(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<Found, Error> {
+        let mark = if what == What::Custom { CUSTOM_KEY } else { 0 };
+        let known = self.seen.get(&[u32::from(src), value.start, value.end, id | mark])?;
+        let no = match known {
+            Some(no) => no,
+            None => {
+                let no = self.read(s, src, value, what, id, pos)?;
+                self.seen.put(no)?;
+                no
+            }
+        };
+        Ok(match self.decls.get(no as usize) {
+            Some(d) => Found::Decl { no, important: d.flags & HAS_IMPORTANT != 0 },
+            None => Found::Bad,
+        })
+    }
+
+    /// 宣言を読んで表に入れ、番号を返す（書き方が壊れていれば NONE）。
+    fn read(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<u32, Error> {
+        let from = self.refs.len();
+        let whole = if what == What::Custom { wide_code(wide(s, value, self.budget)?) } else { WIDE_NONE };
+        let Some((value, flags)) = self.scan(s, value, what)? else {
+            self.refs.truncate(from);
+            return Ok(NONE);
+        };
+        let no = u32::try_from(self.decls.len()).ok().filter(|&n| n < CUSTOM_KEY);
+        let no = no.ok_or_else(|| self.budget.too_large())?;
+        let refs = Span { start: from as u32, end: self.refs.len() as u32 };
+        self.decls.push(VarDecl { value, refs, pos, id, src, wide: whole, flags, pad: 0 })?;
+        Ok(no)
+    }
+
+    /// 値の字句を 1 度読んで `var()` を `refs` に足す。値の範囲（前後の空白と、属性の終わりの `!important` を除く）と印を返す。書き方が
+    /// 壊れていれば None：壊れた文字列と url、組の合わない閉じ、値と代わりの値の深さ 0 の `;`・`!`、`var()` の名前の誤り、カスタム
+    /// プロパティでない値の、ほかの字句と並んだ深さ 0 の `{…}`。終わりで閉じていないかっこは閉じているとみる。
+    fn scan(&mut self, s: &[u8], value: Span, what: What) -> Result<Option<(Span, u8)>, Error> {
+        let budget = self.budget;
+        let mut lex = Lexer::over(s, value, budget);
+        let mut flags = 0u8;
+        // 空白でない字句の、初めの始まりと最後の終わり
+        let mut first: Option<u32> = None;
+        let mut end = value.start;
+        // 深さ 0 の成分の数と、その中に `{…}` があるか
+        let mut parts = 0u32;
+        let mut braces = false;
+        // 属性の終わりの `!`（1）と `important`（2）
+        let mut bang = 0u8;
+        self.open.clear();
+        loop {
+            let t = lex.next()?;
+            match t.kind {
+                Kind::Eof => break,
+                Kind::Whitespace => continue,
+                Kind::BadString | Kind::BadUrl => return Ok(None),
+                _ => {}
+            }
+            if bang != 0 {
+                if bang == 1 && t.kind == Kind::Ident && ident_is(s, t.inner, t.escaped, b"important") {
+                    bang = 2;
+                    continue;
+                }
+                return Ok(None);
+            }
+            let top = self.open.last().copied();
+            if let Some(o) = top.filter(|o| o.var != NONE && o.at <= AT_END) {
+                let at = match (o.at, t.kind) {
+                    (AT_NAME, Kind::Ident) => {
+                        let Some(name) = self.custom_name(s, t.inner, t.escaped)? else { return Ok(None) };
+                        if let Some(r) = self.refs.get_mut(o.var as usize) {
+                            r.name = name;
+                        }
+                        AT_END
+                    }
+                    (AT_END, Kind::Comma) => {
+                        if let Some(r) = self.refs.get_mut(o.var as usize) {
+                            r.has_fallback = 1;
+                            r.fallback = Span { start: t.span.end, end: t.span.end };
+                        }
+                        AT_FALLBACK
+                    }
+                    (AT_END, Kind::RParen) => {
+                        self.close(t.span.end, end);
+                        end = t.span.end;
+                        continue;
+                    }
+                    _ => return Ok(None),
+                };
+                if let Some(o) = self.open.last_mut() {
+                    o.at = at;
+                }
+                end = t.span.end;
+                continue;
+            }
+            // 深さ 0（値か代わりの値の頭の段）
+            let level = top.is_none_or(|o| o.var != NONE);
+            if level && t.kind == Kind::Semicolon {
+                return Ok(None);
+            }
+            if level && t.is_delim(b'!') {
+                if top.is_some() || what != What::Attribute {
+                    return Ok(None);
+                }
+                bang = 1;
+                continue;
+            }
+            if first.is_none() {
+                first = Some(t.span.start);
+            }
+            if matches!(t.kind, Kind::RParen | Kind::RBracket | Kind::RBrace) {
+                if top.is_none_or(|o| o.closer != t.kind as u8) {
+                    return Ok(None);
+                }
+                self.close(t.span.end, end);
+                end = t.span.end;
+                continue;
+            }
+            if let Some(o) = top.filter(|o| o.at == AT_FALLBACK && o.var != NONE) {
+                if let Some(r) = self.refs.get_mut(o.var as usize) {
+                    r.fallback.start = t.span.start;
+                }
+                if let Some(o) = self.open.last_mut() {
+                    o.at = AT_VALUE;
+                }
+            }
+            if top.is_none() {
+                parts = parts.saturating_add(1);
+                braces |= t.kind == Kind::LBrace;
+            }
+            if t.kind == Kind::Ident {
+                if ident_is(s, t.inner, t.escaped, b"revert-layer") {
+                    flags |= HAS_WIDE | HAS_REVERT_LAYER;
+                } else if [b"inherit".as_slice(), b"initial", b"unset", b"revert"]
+                    .iter()
+                    .any(|w| ident_is(s, t.inner, t.escaped, w))
+                {
+                    flags |= HAS_WIDE;
+                }
+            }
+            if let Some(c) = closer(t.kind) {
+                let mut o = Open { var: NONE, closer: c as u8, at: AT_VALUE, pad: [0; 2] };
+                if t.kind == Kind::Function && ident_is(s, t.inner, t.escaped, b"var") {
+                    o.var = self.refs.len() as u32;
+                    o.at = AT_NAME;
+                    let none = Span { start: 0, end: 0 };
+                    let at = Span { start: t.span.start, end: value.end };
+                    self.refs.push(VarRef { at, fallback: none, name: NONE, skip: NONE, has_fallback: 0 })?;
+                }
+                self.open.push(o)?;
+            }
+            end = t.span.end;
+        }
+        // 閉じていないかっこは、値の終わりで閉じる
+        while let Some(o) = self.open.last().copied() {
+            budget.spend(cost::OP_STEP)?;
+            if o.var != NONE && o.at == AT_NAME {
+                return Ok(None);
+            }
+            self.close(value.end, end);
+        }
+        if bang == 1 || (braces && parts > 1 && what != What::Custom) {
+            return Ok(None);
+        }
+        if bang == 2 {
+            flags |= HAS_IMPORTANT;
+        }
+        let start = first.unwrap_or(value.start);
+        Ok(Some((Span { start, end: end.max(start) }, flags)))
+    }
+
+    /// いちばん内のかっこを `at` で閉じる（`end` は、その前の字句の終わり）。
+    fn close(&mut self, at: u32, end: u32) {
+        let next = self.refs.len() as u32;
+        if let Some(o) = self.open.pop()
+            && let Some(r) = self.refs.get_mut(o.var as usize)
+        {
+            r.at.end = at;
+            r.skip = next;
+            if o.at == AT_VALUE {
+                r.fallback.end = end;
+            }
+        }
+    }
+}
+
+/// `var()` のあるふつうの宣言の値の書き方が正しいか（表に入れない。`@supports` の条件が使う）。
+pub(crate) fn well_formed(s: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    Ok(Vars::new(budget).scan(s, value, What::Property)?.is_some())
+}
+
+/// 値 `range` に関数 `var` があるか（CSS の字句で見る）。
+pub(crate) fn has_var(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    let budget = budget_ref(budget);
+    let mut lex = Lexer::over(s, range, budget);
+    loop {
+        let t = lex.next()?;
+        match t.kind {
+            Kind::Eof => return Ok(false),
+            Kind::Function if ident_is(s, t.inner, t.escaped, b"var") => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
+}
+
+/// カスタムプロパティの、ある場所での値。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Val {
+    span: Span,
+    /// 範囲の中の、つなぎ目の注釈のバイト数
+    joints: u32,
+    src: u8,
+    /// 値があるか（書いていない・`initial`・壊れたなら 0）
+    set: u8,
+    /// 値の分からない条件の規則に依るか
+    unsure: u8,
+    pad: u8,
+}
+
+impl Plain for Val {}
+
+impl Val {
+    const NONE: Val = Val { span: Span { start: 0, end: 0 }, joints: 0, src: SRC_INPUT, set: 0, unsure: 0, pad: 0 };
+}
+
+/// 要素に入る前の値（出るときに戻す）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Undo {
+    name: u32,
+    val: Val,
+}
+
+impl Plain for Undo {}
+
+/// 中を見ている要素。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Elem {
+    node: u32,
+    /// 入る前の、戻す記録の長さ
+    undo: u32,
+    /// CSS の箱のプロパティの効く印（[`Marks::bits`]）
+    bits: u32,
+}
+
+impl Plain for Elem {}
+
+/// 要素で勝ったカスタムプロパティを解く途中（`order`・`low` は Tarjan の強く結ばれた組の番号）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Local {
+    name: u32,
+    /// 今の宣言と、戻る候補の終わり（要素のカスタムプロパティの並びの中の位置）
+    at: u32,
+    end: u32,
+    order: u32,
+    low: u32,
+    /// `IS_*`
+    state: u32,
+    val: Val,
+}
+
+impl Plain for Local {}
+
+/// [`Local::state`]：まだ、途中（輪の組が決まるまで）、済み。
+const IS_NEW: u32 = 0;
+const IS_OPEN: u32 = 1;
+const IS_DONE: u32 = 2;
+
+/// 展開している値の、読んでいる所。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Frame {
+    /// 解いているカスタムプロパティ（[`Local`] の番号。ふつうの宣言なら NONE）
+    local: u32,
+    /// 今の範囲（値の全体か代わりの値）の、次に写す位置と終わり
+    pos: u32,
+    end: u32,
+    /// 次の `var()` と、今の範囲の `var()` の終わり
+    next: u32,
+    last: u32,
+    /// この値の断片と、外の範囲の始まり
+    parts: u32,
+    outer: u32,
+    /// 自分の字の置き場
+    src: u8,
+    broken: u8,
+    /// 自分を指す `var()` があった
+    looped: u8,
+    unsure: u8,
+}
+
+impl Plain for Frame {}
+
+/// 代わりの値を読み終えたら戻る所。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Outer {
+    pos: u32,
+    end: u32,
+    next: u32,
+    last: u32,
+}
+
+impl Plain for Outer {}
+
+/// 展開した値の断片。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Part {
+    span: Span,
+    joints: u32,
+    src: u32,
+}
+
+impl Plain for Part {}
+
+/// 断片の並びをつないだ値の覚え。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Joined {
+    span: Span,
+    joints: u32,
+}
+
+impl Plain for Joined {}
+
+/// 展開した値の確かめの覚え。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Checked {
+    /// 宣言ごとに求めるもの（[`Expander::recs`] の番号。なければ NONE）
+    rec: u32,
+    wide: u8,
+    /// `CHECK_*`
+    result: u8,
+    pad: [u8; 2],
+}
+
+impl Plain for Checked {}
+
+/// [`Checked::result`]：正しい値、壊れた値、sumie が読まない値。
+const CHECK_OK: u8 = 0;
+const CHECK_BAD: u8 = 1;
+const CHECK_UNREAD: u8 = 2;
+
+/// 展開を待つ行。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Wait {
+    /// 宣言の番号
+    decl: u32,
+    /// 決める行（[`Expander::rows`] の番号）
+    row: u32,
+    /// 今の候補と、候補の終わり（要素の指定の値の並びの中の位置）
+    at: u32,
+    end: u32,
+    /// ここまでに値の分からない条件に依ったか
+    unsure: u32,
+}
+
+impl Plain for Wait {}
+
+/// 宣言を展開した結果。
+enum Outcome {
+    /// 決まった値（`prop` は宣言のプロパティ）
+    Spec(Specified, Option<FontRec>),
+    /// `revert-layer`：下の層の候補へ
+    RevertLayer,
+    /// sumie が読まない値：次に弱い候補へ
+    Unread,
+}
+
+/// カスタムプロパティの値の決まり方。
+enum Solved {
+    Val(Val),
+    /// 親の値
+    Inherit,
+    /// 下の層の宣言へ
+    RevertLayer,
+}
+
+/// [`Expander::walk`] が止まった所。
+enum Step {
+    /// 値の終わりまで来た
+    Done,
+    /// 先にこのカスタムプロパティ（[`Local`] の番号）を解く
+    Need(u32),
+}
+
+/// 展開を待つ表の、1 つの節の範囲。
+struct Table<'t> {
+    specs: &'t [Specified],
+    levels: &'t [u32],
+    index: &'t [u32],
+    customs: &'t [Custom],
+    custom_index: &'t [u32],
+}
+
+impl<'t> Table<'t> {
+    fn of(raw: &'t Acc<'_>) -> Table<'t> {
+        Table {
+            specs: raw.specs.as_slice(),
+            levels: raw.levels.as_slice(),
+            index: raw.index.as_slice(),
+            customs: raw.customs.as_slice(),
+            custom_index: raw.custom_index.as_slice(),
+        }
+    }
+
+    /// `at` 番目の節の、指定の値の範囲と、写しに現れない印。
+    fn range(&self, at: usize) -> (usize, usize, u32) {
+        let a = self.index.get(at).copied().unwrap_or(0);
+        let b = self.index.get(at.saturating_add(1)).copied().unwrap_or(0);
+        ((a & !ABSENT) as usize, (b & !ABSENT) as usize, a & ABSENT)
+    }
+
+    fn customs(&self, at: usize) -> &'t [Custom] {
+        let a = self.custom_index.get(at).copied().unwrap_or(0) as usize;
+        let b = self.custom_index.get(at.saturating_add(1)).copied().unwrap_or(0) as usize;
+        self.customs.get(a..b).unwrap_or(&[])
+    }
+}
+
+/// 展開の入力（文書と値の置き場）。
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+    pub(crate) doc: &'a XmlDoc,
+    pub(crate) input: &'a [u8],
+    pub(crate) sheet: &'a [u8],
+    /// 文字だけに効く値も持つか
+    pub(crate) text: bool,
+    /// 表示の領域の単位を読めるか
+    pub(crate) viewport: bool,
+    /// 写すバイトの合計の上限（`Limits::expanded_bytes`）
+    pub(crate) limit: u64,
+}
+
+/// 展開を待つ影の木の表。
+pub(crate) struct ShadowTable<'t, 'b> {
+    /// 影の根（節の昇順）
+    pub(crate) roots: &'t [ShadowRoot],
+    pub(crate) raw: &'t Acc<'b>,
+    /// 影の根の外の親の、CSS の箱の印（分からなければ全部の位）
+    pub(crate) outer: u8,
+}
+
+/// 展開した表。
+pub(crate) struct Expanded<'b> {
+    pub(crate) doc: Acc<'b>,
+    pub(crate) shadow: Acc<'b>,
+    /// 展開した文字の置き場（`SRC_SUBST`）
+    pub(crate) text: MVec<'b, u8>,
+}
+
+/// 展開を待つ表 `raw`（文書）と `shadow`（影の木）を解く。影の木の中身は、参照先の書いてある場所で受け継ぐ組から始める。
+pub(crate) fn expand<'b>(
+    source: Source<'_>,
+    vars: Vars<'b>,
+    raw: &mut Acc<'b>,
+    shadow: Option<ShadowTable<'_, 'b>>,
+    budget: &'b Budget<'b>,
+) -> Result<Expanded<'b>, Error> {
+    let mut x = Expander::new(source, vars, budget)?;
+    let mut doc = Acc::new(raw.unsure, raw.nested, budget);
+    doc.warns = core::mem::replace(&mut raw.warns, MVec::new(budget));
+    let mut content = Acc::new(NONE, NestedSize::EMPTY, budget);
+    let table = Table::of(raw);
+    let roots = shadow.as_ref().map_or(&[][..], |s| s.roots);
+    let mut next = 0usize;
+    for (i, n) in source.doc.nodes.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        x.leave(n.parent, 0)?;
+        while let Some(r) = roots.get(next).filter(|r| r.node as usize <= i) {
+            next = next.saturating_add(1);
+            if let Some(s) = &shadow {
+                x.root(r, s, &mut content)?;
+            }
+        }
+        x.element(i as u32, n, &table, i, 0, &mut doc)?;
+    }
+    doc.index.push(doc.specs.len() as u32)?;
+    doc.warns.append_slice(x.warns.as_slice())?;
+    Ok(Expanded { doc, shadow: content, text: x.text })
+}
+
+struct Expander<'a, 'b> {
+    source: Source<'a>,
+    vars: Vars<'b>,
+    budget: &'b Budget<'b>,
+    /// 名前の番号ごとの、今の場所の値
+    vals: MVec<'b, Val>,
+    /// 戻す記録
+    undo: MVec<'b, Undo>,
+    /// 中を見ている要素（外から内）
+    elems: MVec<'b, Elem>,
+    /// 名前の番号ごとの、今の要素の [`Local`] の番号 ＋ 1（なければ 0）
+    local_of: MVec<'b, u32>,
+    locals: MVec<'b, Local>,
+    /// 解いている途中の [`Local`]（輪の組が決まるまで。Tarjan の積み上げ）
+    pending: MVec<'b, u32>,
+    frames: MVec<'b, Frame>,
+    outer: MVec<'b, Outer>,
+    parts: MVec<'b, Part>,
+    /// 展開した文字の置き場と、その前に書いた断片の並びの覚え
+    text: MVec<'b, u8>,
+    joined: Memo<'b, Joined>,
+    key: MVec<'b, u32>,
+    /// 長い断片の UTF-16 の長さの覚え
+    units: Memo<'b, u32>,
+    checked: Memo<'b, Checked>,
+    recs: MVec<'b, FontRec>,
+    /// まとめを長い名前に分ける欄
+    board: Board<'b>,
+    /// 今の要素の行（`prop` が [`DEAD`] なら書かない）
+    rows: MVec<'b, Specified>,
+    waits: MVec<'b, Wait>,
+    later: MVec<'b, Wait>,
+    /// 使うときに壊れた値の警告（宣言ごとに 1 度）
+    warns: MVec<'b, Warn>,
+}
+
+/// 書かない行の印（[`Expander::rows`] の `prop`）。
+const DEAD: PropertyId = PropertyId::MAX;
+
+impl<'a, 'b> Expander<'a, 'b> {
+    fn new(source: Source<'a>, vars: Vars<'b>, budget: &'b Budget<'b>) -> Result<Expander<'a, 'b>, Error> {
+        let names = vars.names.len();
+        let mut vals = MVec::with_capacity(budget, names)?;
+        vals.resize_to(names, Val::NONE)?;
+        let mut local_of = MVec::with_capacity(budget, names)?;
+        local_of.resize_to(names, 0u32)?;
+        Ok(Expander {
+            source,
+            vars,
+            budget,
+            vals,
+            undo: MVec::new(budget),
+            elems: MVec::new(budget),
+            local_of,
+            locals: MVec::new(budget),
+            pending: MVec::new(budget),
+            frames: MVec::new(budget),
+            outer: MVec::new(budget),
+            parts: MVec::new(budget),
+            text: MVec::new(budget),
+            joined: Memo::new(budget),
+            key: MVec::new(budget),
+            units: Memo::new(budget),
+            checked: Memo::new(budget),
+            recs: MVec::new(budget),
+            board: Board::new(source.text, false, budget)?,
+            rows: MVec::new(budget),
+            waits: MVec::new(budget),
+            later: MVec::new(budget),
+            warns: MVec::new(budget),
+        })
+    }
+
+    /// `parent` の中に戻る（`base` より外の要素は出ない）。出た要素の足した値を戻す。
+    fn leave(&mut self, parent: u32, base: usize) -> Result<(), Error> {
+        while self.elems.len() > base {
+            let Some(&e) = self.elems.last() else { break };
+            if e.node == parent {
+                break;
+            }
+            self.budget.spend(cost::OP_STEP)?;
+            self.elems.pop();
+            while self.undo.len() > e.undo as usize {
+                self.budget.spend(cost::OP_STEP)?;
+                let Some(u) = self.undo.pop() else { break };
+                if let Some(v) = self.vals.get_mut(u.name as usize) {
+                    *v = u.val;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 影の根 `r` の部分木を、今の場所の値から始めて解く。
+    fn root(&mut self, r: &ShadowRoot, shadow: &ShadowTable<'_, 'b>, out: &mut Acc<'b>) -> Result<(), Error> {
+        let base = self.elems.len();
+        let table = Table::of(shadow.raw);
+        let doc = self.source.doc;
+        let nodes = doc.nodes.as_slice().get(r.node as usize..r.end as usize).unwrap_or(&[]);
+        for (k, n) in nodes.iter().enumerate() {
+            self.budget.spend(cost::OP_STEP)?;
+            self.leave(n.parent, base)?;
+            let outer = if self.elems.len() > base { 0 } else { shadow.outer };
+            let at = (r.index as usize).saturating_add(k);
+            self.element(r.node.saturating_add(k as u32), n, &table, at, outer, out)?;
+        }
+        out.index.push(out.specs.len() as u32)?;
+        self.leave(NONE, base)
+    }
+
+    /// 節 `i`（表の `at` 番目）に入って、指定の値を解く。`outer` は影の根の外の親の箱の印（文書と、影の根の中の親は見ている
+    /// 要素から引く）。
+    fn element(
+        &mut self,
+        i: u32,
+        n: &Node,
+        table: &Table<'_>,
+        at: usize,
+        outer: u8,
+        out: &mut Acc<'b>,
+    ) -> Result<(), Error> {
+        let (a, b, absent) = table.range(at);
+        out.index.push(out.specs.len() as u32 | absent)?;
+        let undo = self.undo.len() as u32;
+        let parent = match self.elems.last() {
+            Some(e) if e.node == n.parent && outer == 0 => e.bits as u8,
+            _ => outer,
+        };
+        self.customs(table.customs(at))?;
+        let mut bits = 0;
+        if b > a {
+            let specs = table.specs.get(a..b).unwrap_or(&[]);
+            let levels = table.levels.get(a..b).unwrap_or(&[]);
+            self.resolve_rows(specs, levels)?;
+            let mut marks = Marks::new(i, n, self.source.input, parent);
+            for s in self.rows.as_slice() {
+                self.budget.spend(cost::OP_STEP)?;
+                if s.prop != DEAD {
+                    let spec = Specified { node: i, ..*s };
+                    marks.add(self.board.shorthands(), &spec, &mut out.unsure, &mut out.nested);
+                    out.specs.push(spec)?;
+                }
+            }
+            if let Some(w) = marks.warning(n) {
+                out.warns.push(w)?;
+            }
+            bits = u32::from(marks.bits);
+        }
+        self.elems.push(Elem { node: i, undo, bits })
+    }
+
+    // ---- カスタムプロパティ ----
+
+    /// 要素で勝ったカスタムプロパティ `list`（名前の番号の順。同じ名前の後ろは戻る候補）を解いて、今の値にする。
+    fn customs(&mut self, list: &[Custom]) -> Result<(), Error> {
+        if list.is_empty() {
+            return Ok(());
+        }
+        self.locals.clear();
+        for (k, c) in list.iter().enumerate() {
+            self.budget.spend(cost::OP_STEP)?;
+            let end = (k as u32).saturating_add(1);
+            if let Some(l) = self.locals.last_mut().filter(|l| l.name == c.name) {
+                l.end = end;
+                continue;
+            }
+            self.locals.push(Local {
+                name: c.name,
+                at: k as u32,
+                end,
+                order: 0,
+                low: 0,
+                state: IS_NEW,
+                val: Val::NONE,
+            })?;
+            if let Some(x) = self.local_of.get_mut(c.name as usize) {
+                *x = self.locals.len() as u32;
+            }
+        }
+        let mut order = 0u32;
+        for k in 0..self.locals.len() {
+            self.budget.spend(cost::OP_STEP)?;
+            if self.locals.get(k).is_some_and(|l| l.state == IS_NEW) {
+                self.solve(k as u32, list, &mut order)?;
+            }
+        }
+        for k in 0..self.locals.len() {
+            self.budget.spend(cost::OP_STEP)?;
+            let Some(&l) = self.locals.get(k) else { continue };
+            if let Some(x) = self.local_of.get_mut(l.name as usize) {
+                *x = 0;
+            }
+            let Some(v) = self.vals.get_mut(l.name as usize) else { continue };
+            if *v != l.val {
+                self.undo.push(Undo { name: l.name, val: *v })?;
+                *v = l.val;
+            }
+        }
+        Ok(())
+    }
+
+    /// 宣言 `no` を頭から読む所。
+    fn frame(&self, no: u32, local: u32, unsure: bool) -> Frame {
+        let parts = self.parts.len() as u32;
+        let outer = self.outer.len() as u32;
+        let mut f = Frame {
+            local,
+            pos: 0,
+            end: 0,
+            next: 0,
+            last: 0,
+            parts,
+            outer,
+            src: SRC_INPUT,
+            broken: 0,
+            looped: 0,
+            unsure: u8::from(unsure),
+        };
+        if let Some(d) = self.vars.decls.get(no as usize).filter(|d| d.wide == WIDE_NONE) {
+            f = Frame { pos: d.value.start, end: d.value.end, next: d.refs.start, last: d.refs.end, src: d.src, ..f };
+        }
+        f
+    }
+
+    /// カスタムプロパティ `k`（[`Local`] の番号）と、それが指す名前を解く。輪（強く結ばれた組。自分を指すものも）は全部を壊れた値に
+    /// する。壊れた値でも残りの `var()` を見続ける（その先の輪も輪）。
+    fn solve(&mut self, k: u32, list: &[Custom], order: &mut u32) -> Result<(), Error> {
+        self.open(k, list, order)?;
+        while let Some(&f) = self.frames.last() {
+            let mut f = f;
+            let step = self.walk(&mut f)?;
+            if let Some(x) = self.frames.last_mut() {
+                *x = f;
+            }
+            if let Step::Need(j) = step {
+                self.open(j, list, order)?;
+                continue;
+            }
+            let Some(&l) = self.locals.get(f.local as usize) else { break };
+            let alone = l.low == l.order && self.pending.last() == Some(&f.local);
+            let mut val = Val { unsure: f.unsure, ..Val::NONE };
+            if alone && f.looped == 0 && f.broken == 0 {
+                match self.solved(&f, list.get(l.at as usize))? {
+                    Solved::Val(v) => val = Val { unsure: f.unsure, ..v },
+                    Solved::Inherit => val = self.inherited(l.name, f.unsure),
+                    Solved::RevertLayer => {
+                        let at = l.at.saturating_add(1);
+                        if at < l.end
+                            && let Some(c) = list.get(at as usize)
+                        {
+                            // 戻った先の宣言を、同じ名前の値として読み直す
+                            self.parts.truncate(f.parts as usize);
+                            let next = self.frame(c.decl, f.local, f.unsure != 0 || c.unsure != 0);
+                            if let Some(l) = self.locals.get_mut(f.local as usize) {
+                                l.at = at;
+                            }
+                            if let Some(x) = self.frames.last_mut() {
+                                *x = next;
+                            }
+                            continue;
+                        }
+                        val = self.inherited(l.name, f.unsure);
+                    }
+                }
+            }
+            self.parts.truncate(f.parts as usize);
+            self.frames.pop();
+            if let Some(outer) = self.frames.last()
+                && let Some(o) = self.locals.get_mut(outer.local as usize)
+            {
+                o.low = o.low.min(l.low);
+            }
+            if l.low != l.order {
+                // 組の頭に着いてから決まる（値の分からない条件の印だけを渡す）
+                if let Some(x) = self.locals.get_mut(f.local as usize) {
+                    x.val.unsure = f.unsure;
+                }
+                continue;
+            }
+            // 組の頭：組の全部が決まる（2 つ以上なら輪で、どれも壊れた値）
+            let mut unsure = val.unsure;
+            let mut at = self.pending.len();
+            while let Some(k) = at.checked_sub(1)
+                && let Some(&j) = self.pending.get(k)
+            {
+                self.budget.spend(cost::OP_STEP)?;
+                at = k;
+                unsure |= self.locals.get(j as usize).map_or(0, |x| x.val.unsure);
+                if j == f.local {
+                    break;
+                }
+            }
+            for k in at..self.pending.len() {
+                self.budget.spend(cost::OP_STEP)?;
+                let Some(&j) = self.pending.get(k) else { continue };
+                if let Some(x) = self.locals.get_mut(j as usize) {
+                    x.state = IS_DONE;
+                    x.val = Val { unsure, ..val };
+                }
+            }
+            self.pending.truncate(at);
+        }
+        Ok(())
+    }
+
+    /// 親から受け継ぐ値。
+    fn inherited(&self, name: u32, unsure: u8) -> Val {
+        let v = self.vals.get(name as usize).copied().unwrap_or(Val::NONE);
+        Val { unsure: v.unsure | unsure, ..v }
+    }
+
+    /// カスタムプロパティ `k` を解き始める。
+    fn open(&mut self, k: u32, list: &[Custom], order: &mut u32) -> Result<(), Error> {
+        self.budget.spend(cost::OP_STEP)?;
+        *order = order.saturating_add(1);
+        let Some(l) = self.locals.get_mut(k as usize) else { return Ok(()) };
+        l.state = IS_OPEN;
+        l.order = *order;
+        l.low = *order;
+        let (decl, unsure) = list.get(l.at as usize).map_or((NONE, false), |c| (c.decl, c.unsure != 0));
+        self.pending.push(k)?;
+        let f = self.frame(decl, k, unsure);
+        self.frames.push(f)
+    }
+
+    /// 読み終えたカスタムプロパティの値。
+    fn solved(&mut self, f: &Frame, custom: Option<&Custom>) -> Result<Solved, Error> {
+        let no = custom.map_or(NONE, |c| c.decl);
+        let Some(&d) = self.vars.decls.get(no as usize) else { return Ok(Solved::Val(Val::NONE)) };
+        let (val, w) = if d.wide != WIDE_NONE {
+            (Val::NONE, d.wide)
+        } else {
+            let Some(v) = self.join(f.parts as usize)? else {
+                self.warn(no)?;
+                return Ok(Solved::Val(Val::NONE));
+            };
+            let w = if d.flags & HAS_WIDE != 0 { self.check(v, None, ORIGIN_RULE)?.wide } else { WIDE_NONE };
+            (v, w)
+        };
+        Ok(match w {
+            WIDE_NONE => Solved::Val(val),
+            WIDE_INITIAL => Solved::Val(Val::NONE),
+            WIDE_REVERT_LAYER => Solved::RevertLayer,
+            _ => Solved::Inherit,
+        })
+    }
+
+    // ---- 値の展開 ----
+
+    /// 値を、読み終えるか、まだ解いていない名前に当たるまで読んで、断片を足す。
+    fn walk(&mut self, f: &mut Frame) -> Result<Step, Error> {
+        loop {
+            self.budget.spend(cost::OP_STEP)?;
+            if f.next >= f.last {
+                self.part(f, f.end)?;
+                if self.outer.len() <= f.outer as usize {
+                    return Ok(Step::Done);
+                }
+                let Some(o) = self.outer.pop() else { return Ok(Step::Done) };
+                *f = Frame { pos: o.pos, end: o.end, next: o.next, last: o.last, ..*f };
+                continue;
+            }
+            let Some(&r) = self.vars.refs.get(f.next as usize) else {
+                f.next = f.last;
+                continue;
+            };
+            self.part(f, r.at.start)?;
+            let local = self.local_of.get(r.name as usize).copied().unwrap_or(0).checked_sub(1);
+            let val = match local.and_then(|j| self.locals.get(j as usize).map(|l| (j, *l))) {
+                Some((j, l)) if l.state == IS_NEW => return Ok(Step::Need(j)),
+                Some((j, l)) if l.state == IS_OPEN => {
+                    // 輪：代わりの値は見ない
+                    f.looped |= u8::from(j == f.local);
+                    f.broken = 1;
+                    if let Some(own) = self.locals.get_mut(f.local as usize) {
+                        own.low = own.low.min(l.order);
+                    }
+                    f.pos = r.at.end;
+                    f.next = r.skip;
+                    continue;
+                }
+                Some((_, l)) => l.val,
+                None => self.vals.get(r.name as usize).copied().unwrap_or(Val::NONE),
+            };
+            f.unsure |= val.unsure;
+            if val.set == 0 && r.has_fallback != 0 {
+                self.outer.push(Outer { pos: r.at.end, end: f.end, next: r.skip, last: f.last })?;
+                *f = Frame {
+                    pos: r.fallback.start,
+                    end: r.fallback.end,
+                    next: f.next.saturating_add(1),
+                    last: r.skip,
+                    ..*f
+                };
+                continue;
+            }
+            if val.set == 0 {
+                f.broken = 1;
+            } else if val.span.start < val.span.end && f.broken == 0 {
+                self.parts.push(Part { span: val.span, joints: val.joints, src: u32::from(val.src) })?;
+            }
+            f.pos = r.at.end;
+            f.next = r.skip;
+            if f.broken != 0 && f.local == NONE {
+                // ふつうの宣言は、1 つ壊れれば残りを見ない
+                self.outer.truncate(f.outer as usize);
+                return Ok(Step::Done);
+            }
+        }
+    }
+
+    /// 自分の字の `to` までを断片にする。
+    fn part(&mut self, f: &mut Frame, to: u32) -> Result<(), Error> {
+        if f.pos < to && f.broken == 0 {
+            self.parts.push(Part { span: Span { start: f.pos, end: to }, joints: 0, src: u32::from(f.src) })?;
+        }
+        f.pos = f.pos.max(to);
+        Ok(())
+    }
+
+    /// 置き場 `src` のバイト。
+    fn bytes(&self, src: u8) -> &[u8] {
+        match src {
+            SRC_INPUT => self.source.input,
+            SRC_STORE => self.source.doc.store.as_slice(),
+            SRC_SHEET => self.source.sheet,
+            SRC_SUBST => self.text.as_slice(),
+            _ => &[],
+        }
+    }
+
+    /// `from` から後ろの断片をつないだ値（長すぎれば None）。1 つなら、その範囲を指す。
+    fn join(&mut self, from: usize) -> Result<Option<Val>, Error> {
+        let parts = self.parts.as_slice().get(from..).unwrap_or(&[]);
+        let val = |span: Span, joints: u32, src: u8| Val { span, joints, src, set: 1, ..Val::NONE };
+        let (one, n) = match parts {
+            [] => return Ok(Some(val(Span { start: 0, end: 0 }, 0, SRC_INPUT))),
+            [p, rest @ ..] => (*p, rest.len().saturating_add(1)),
+        };
+        let mut bytes = 0u64;
+        let mut joints = 0u64;
+        for p in parts {
+            self.budget.spend(cost::OP_STEP)?;
+            bytes = bytes.saturating_add(u64::from(p.span.end.saturating_sub(p.span.start)));
+            joints = joints.saturating_add(u64::from(p.joints));
+        }
+        if !self.fits(from, bytes.saturating_sub(joints))? {
+            return Ok(None);
+        }
+        if n == 1 {
+            return Ok(Some(val(one.span, one.joints, one.src as u8)));
+        }
+        self.key.clear();
+        for k in from..self.parts.len() {
+            let Some(&p) = self.parts.get(k) else { continue };
+            self.key.append_slice(&[p.src, p.span.start, p.span.end])?;
+        }
+        if let Some(j) = self.joined.get(self.key.as_slice())? {
+            return Ok(Some(val(j.span, j.joints, SRC_SUBST)));
+        }
+        // 書く量を先に出し、上限を確かめてから書く
+        let mut gaps = 0u64;
+        let mut before = None;
+        for k in from..self.parts.len() {
+            self.budget.spend(cost::OP_STEP)?;
+            let Some(&p) = self.parts.get(k) else { continue };
+            gaps = gaps.saturating_add(u64::from(self.gap(before, p)));
+            before = Some(p);
+        }
+        let joint = JOINT.len() as u64;
+        let start = self.text.len();
+        let needed = (start as u64).saturating_add(bytes).saturating_add(gaps.saturating_mul(joint));
+        let allowed = self.source.limit.min(u64::from(u32::MAX));
+        if needed > allowed {
+            return Err(Error::limit(Resource::Expanded, needed, allowed, self.budget.stage()));
+        }
+        let mut before = None;
+        for k in from..self.parts.len() {
+            let Some(&p) = self.parts.get(k) else { continue };
+            if self.gap(before, p) {
+                self.text.append_slice(JOINT)?;
+            }
+            let (a, b) = (p.span.start as usize, p.span.end as usize);
+            let slice = match p.src as u8 {
+                SRC_INPUT => self.source.input,
+                SRC_STORE => self.source.doc.store.as_slice(),
+                SRC_SHEET => self.source.sheet,
+                _ => {
+                    self.text.append_range(a, b)?;
+                    before = Some(p);
+                    continue;
+                }
+            };
+            self.text.append_slice(slice.get(a..b).unwrap_or(&[]))?;
+            before = Some(p);
+        }
+        let span = Span { start: start as u32, end: self.text.len() as u32 };
+        let joints = joints.saturating_add(gaps.saturating_mul(joint)) as u32;
+        self.joined.put(Joined { span, joints })?;
+        Ok(Some(val(span, joints, SRC_SUBST)))
+    }
+
+    /// 断片 `before` と `p` の間に注釈を挟むか（どちらかの端が空白なら、字句は合わさらない）。
+    fn gap(&self, before: Option<Part>, p: Part) -> bool {
+        let Some(b) = before else { return false };
+        let ws = |src: u32, at: u32| {
+            self.bytes(src as u8).get(at as usize).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
+        };
+        !ws(b.src, b.span.end.saturating_sub(1)) && !ws(p.src, p.span.start)
+    }
+
+    /// `from` から後ろの断片（注釈を除いて `bytes` バイト）が [`SUBST_CHARS`] に収まるか。1 つの単位は 1〜3 バイトなので、数えるのは
+    /// 間のときだけ（断片ごとに 1 度）。
+    fn fits(&mut self, from: usize, bytes: u64) -> Result<bool, Error> {
+        if bytes <= SUBST_CHARS {
+            return Ok(true);
+        }
+        if bytes > SUBST_CHARS.saturating_mul(3) {
+            return Ok(false);
+        }
+        let mut n = 0u64;
+        for k in from..self.parts.len() {
+            let Some(&p) = self.parts.get(k) else { continue };
+            let units = match self.units.get(&[p.src, p.span.start, p.span.end])? {
+                Some(u) => u,
+                None => {
+                    let u = utf16_units(self.bytes(p.src as u8), p.span, self.budget)?;
+                    self.units.put(u)?;
+                    u
+                }
+            };
+            n = n.saturating_add(u64::from(units.saturating_sub(p.joints)));
+        }
+        Ok(n <= SUBST_CHARS)
+    }
+
+    /// 展開した値 `v` を、プロパティ `id` の出どころ `origin` の値として確かめる（`id` がなければ全体の言葉かだけを見る）。同じ範囲と
+    /// プロパティは 1 度だけ。
+    fn check(&mut self, v: Val, id: Option<PropertyId>, origin: u8) -> Result<Checked, Error> {
+        let what = id.map_or(NONE, |id| u32::from(id) | u32::from(origin) << 16);
+        if let Some(c) = self.checked.get(&[u32::from(v.src), v.span.start, v.span.end, what])? {
+            return Ok(c);
+        }
+        let budget = self.budget;
+        let s = match v.src {
+            SRC_INPUT => self.source.input,
+            SRC_STORE => self.source.doc.store.as_slice(),
+            SRC_SHEET => self.source.sheet,
+            _ => self.text.as_slice(),
+        };
+        let mut c = Checked { rec: NONE, wide: wide_code(wide(s, v.span, budget)?), result: CHECK_OK, pad: [0; 2] };
+        if let (WIDE_NONE, Some(id)) = (c.wide, id) {
+            let p = prop(id);
+            let cx =
+                Ctx { attr: false, unitless: p.is_some_and(|p| p.unitless_in(origin)), viewport: self.source.viewport };
+            let ok = match p {
+                Some(p) => valid(p.kind, s, v.span, cx, budget)?,
+                None => false,
+            };
+            if ok {
+                let (short, viewport) = (self.board.shorthands(), self.source.viewport);
+                if let Some(r) = decl_rec(short, self.source.text, viewport, id, s, v.span, budget)? {
+                    c.rec = self.recs.len() as u32;
+                    self.recs.push(r)?;
+                }
+            } else {
+                c.result = if unread_strict(s, v.span, budget)? { CHECK_UNREAD } else { CHECK_BAD };
+            }
+        }
+        self.checked.put(c)?;
+        Ok(c)
+    }
+
+    /// 使うときに壊れた宣言 `no` の警告を 1 度だけ出す。
+    fn warn(&mut self, no: u32) -> Result<(), Error> {
+        let Some(d) = self.vars.decls.get_mut(no as usize).filter(|d| d.flags & WARNED == 0) else { return Ok(()) };
+        d.flags |= WARNED;
+        self.warns.push(Warn { pos: d.pos, kind: WarningKind::InvalidValue, pad: 0 })
+    }
+
+    // ---- ふつうの宣言 ----
+
+    /// 出どころ `origin` の宣言 `no` を、今の値で展開して確かめる。値の分からない条件に依れば `unsure` に印を足す。
+    fn outcome(&mut self, no: u32, origin: u8, unsure: &mut u32) -> Result<Outcome, Error> {
+        let id = self.vars.decls.get(no as usize).and_then(|d| PropertyId::try_from(d.id).ok()).unwrap_or(DEAD);
+        // 展開したあとは、属性の値も規則の値と同じに読む（単位のない長さを受けない。Chrome と同じ）
+        let origin = if origin == ORIGIN_ATTR { ORIGIN_RULE } else { origin };
+        let mut f = self.frame(no, NONE, false);
+        self.walk(&mut f)?;
+        *unsure |= u32::from(f.unsure);
+        let val = if f.broken == 0 { self.join(f.parts as usize)? } else { None };
+        self.parts.truncate(f.parts as usize);
+        let spec =
+            |value: Span, src: u8, wide: u8| Specified { node: 0, value, prop: id, src, origin, wide, pad: [0; 3] };
+        let none = Span { start: 0, end: 0 };
+        let Some(v) = val else {
+            self.warn(no)?;
+            return Ok(Outcome::Spec(spec(none, SRC_INPUT, WIDE_UNSET), None));
+        };
+        let c = self.check(v, Some(id), origin)?;
+        if c.result != CHECK_OK {
+            self.warn(no)?;
+        }
+        Ok(match (c.result, c.wide) {
+            (CHECK_UNREAD, _) => Outcome::Unread,
+            (CHECK_BAD, _) => Outcome::Spec(spec(none, SRC_INPUT, WIDE_UNSET), None),
+            (_, WIDE_REVERT_LAYER) => Outcome::RevertLayer,
+            (_, WIDE_NONE) => Outcome::Spec(spec(v.span, v.src, WIDE_NONE), self.recs.get(c.rec as usize).copied()),
+            (_, w) => Outcome::Spec(spec(none, SRC_INPUT, w), None),
+        })
+    }
+
+    /// 要素の展開を待つ値 `specs`（勝ちの後ろに、戻る候補。`levels` はその層）を解いて `rows` に書く。
+    ///
+    /// 同じ宣言（まとめを分けた長い名前）は 1 度だけ展開して分け直し、その宣言が勝った長い名前だけを取る。戻った先も展開を待つ宣言
+    /// なら、次の回に回す（戻るたびに候補が減るので終わる）。
+    fn resolve_rows(&mut self, specs: &[Specified], levels: &[u32]) -> Result<(), Error> {
+        self.rows.clear();
+        self.waits.clear();
+        let mut k = 0usize;
+        while let Some(&s) = specs.get(k) {
+            self.budget.spend(cost::OP_STEP)?;
+            let mut end = k.saturating_add(1);
+            while specs.get(end).is_some_and(|x| x.prop == s.prop) {
+                self.budget.spend(cost::OP_STEP)?;
+                end = end.saturating_add(1);
+            }
+            if s.wide == WIDE_PENDING {
+                self.waits.push(Wait {
+                    decl: s.value.start,
+                    row: self.rows.len() as u32,
+                    at: k as u32,
+                    end: end as u32,
+                    unsure: 0,
+                })?;
+            }
+            self.rows.push(s)?;
+            k = end;
+        }
+        while !self.waits.is_empty() {
+            stable_sort(self.budget, self.waits.as_mut_slice(), |a, b| a.decl < b.decl)?;
+            self.later.clear();
+            let mut k = 0usize;
+            while let Some(&w) = self.waits.get(k) {
+                let mut end = k.saturating_add(1);
+                while self.waits.get(end).is_some_and(|x| x.decl == w.decl) {
+                    self.budget.spend(cost::OP_STEP)?;
+                    end = end.saturating_add(1);
+                }
+                let origin = specs.get(w.at as usize).map_or(ORIGIN_RULE, |s| s.origin);
+                let mut unsure = 0;
+                let outcome = self.outcome(w.decl, origin, &mut unsure)?;
+                if let Outcome::Spec(spec, rec) = &outcome {
+                    self.board.split(*spec, *rec)?;
+                }
+                for j in k..end {
+                    self.budget.spend(cost::OP_STEP)?;
+                    let Some(&w) = self.waits.get(j) else { continue };
+                    let w = Wait { unsure: w.unsure | unsure, ..w };
+                    match &outcome {
+                        Outcome::Spec(spec, _) => self.settle(w, spec.prop, specs),
+                        Outcome::RevertLayer => self.fall(w, specs, levels, true)?,
+                        Outcome::Unread => self.fall(w, specs, levels, false)?,
+                    }
+                }
+                k = end;
+            }
+            core::mem::swap(&mut self.waits, &mut self.later);
+        }
+        Ok(())
+    }
+
+    /// 分け直した欄（宣言のプロパティは `prop`）から、待っていた行の値を取る。
+    fn settle(&mut self, w: Wait, prop: PropertyId, specs: &[Specified]) {
+        let Some(&s) = specs.get(w.at as usize) else { return };
+        let vertical = s.pad[2] & VERTICAL_SIZE;
+        // 縦書きの組で決めた大きさは、宣言が自分の名前で置いた値（`all` なら行の名前の値）
+        let placed = if vertical != 0 { self.board.placed(prop) } else { None };
+        let placed = placed.or_else(|| self.board.placed(s.prop));
+        let row = match placed {
+            Some(p) => {
+                let [a, _, c] = p.pad;
+                let unsure = if w.unsure != 0 { DECL_UNSURE } else { 0 };
+                Specified { prop: s.prop, pad: [a, s.pad[1] | unsure, c | EXPANDED | vertical], ..p }
+            }
+            None => Specified { prop: DEAD, ..s },
+        };
+        if let Some(r) = self.rows.get_mut(w.row as usize) {
+            *r = row;
+        }
+    }
+
+    /// 待っていた行を、次に弱い候補（`lower` なら、下の層の候補）に移す。
+    fn fall(&mut self, w: Wait, specs: &[Specified], levels: &[u32], lower: bool) -> Result<(), Error> {
+        let level = levels.get(w.at as usize).copied().unwrap_or(0);
+        let mut at = w.at.saturating_add(1);
+        while at < w.end && lower && levels.get(at as usize).is_some_and(|&l| l >= level) {
+            self.budget.spend(cost::OP_STEP)?;
+            at = at.saturating_add(1);
+        }
+        let next = specs.get(at as usize).copied().filter(|_| at < w.end);
+        if let Some(s) = next.filter(|s| s.wide == WIDE_PENDING) {
+            return self.later.push(Wait { decl: s.value.start, at, ..w });
+        }
+        if let Some(r) = self.rows.get_mut(w.row as usize) {
+            *r = match next {
+                Some(s) => {
+                    let [a, b, c] = s.pad;
+                    let unsure = if w.unsure != 0 { DECL_UNSURE } else { 0 };
+                    Specified { pad: [a, b | unsure, c], ..s }
+                }
+                None => Specified { prop: DEAD, ..*r },
+            };
+        }
+        Ok(())
+    }
+}
+
+/// 展開した文字の置き場を、ぴったりの容量に写す。
+pub(crate) fn exact(text: MVec<'_, u8>, budget: &Budget<'_>) -> Result<Frozen<u8>, Error> {
+    let budget = budget_ref(budget);
+    let mut out: MVec<'_, u8> = MVec::with_capacity(budget, text.len())?;
+    out.append_slice(text.as_slice())?;
+    Ok(out.freeze())
+}
+
+/// 範囲の UTF-16 の長さ（読む分を払う）。
+fn utf16_units(s: &[u8], span: Span, budget: &Budget<'_>) -> Result<u32, Error> {
+    let mut meter = ScanMeter::new(span.start as usize, span.end as usize);
+    let mut n = 0u32;
+    for (k, &b) in span.of(s).iter().enumerate() {
+        meter.pay(budget, (span.start as usize).saturating_add(k))?;
+        // 続きのバイトのほかで 1、4 バイトの字（サロゲートの対）は 2
+        n = n.saturating_add(u32::from(b & 0xC0 != 0x80)).saturating_add(u32::from(b >= 0xF0));
+    }
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests;

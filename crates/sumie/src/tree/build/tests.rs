@@ -1121,12 +1121,19 @@ fn unit3_round7() {
         "border: banana",
         "padding: 5dvh",
         "padding: calc(5px)",
-        "margin: var(--m)",
+        "margin: var(--m, 5px)",
         "border-radius: calc(4px)",
     ] {
         assert!(css_box(root(style)), "{style}");
     }
-    for style in ["border: -5px red", "border: none -5px red", "margin: banana", "padding: -1px", "border: 5 solid"] {
+    for style in [
+        "border: -5px red",
+        "border: none -5px red",
+        "margin: var(--m)",
+        "margin: banana",
+        "padding: -1px",
+        "border: 5 solid",
+    ] {
         assert!(root(style).is_ok(), "{style}");
     }
     // sumie の読まない色の関数の宣言の @supports は分からない（効けば断る。単位 3 の 8 回目のレビュー）
@@ -1364,6 +1371,11 @@ fn unit3_round9() {
     assert_eq!(bounds("<style>path { d: path(\"M0 0 H\\31 00 V100 H0 Z\") }</style><path d=\"M0 0 H5 V5 Z\"/>"), full);
     assert_eq!(red_if("(d: path('garbage'))"), green);
     assert_ne!(red_if("(d: path('M0 0 H5'))"), green);
+    // `var()` のある宣言は、書き方が正しければ真（M7。Chrome と同じ）
+    assert_ne!(red_if("(fill: var(--x))"), green);
+    assert_ne!(red_if("(fill: var(--x, oklch(0.5 0.1 120)))"), green);
+    assert_eq!(red_if("(fill: var(x))"), green);
+    assert_eq!(red_if("(banana: var(--x))"), green);
     // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない（filter の
     // 関数は M4 の単位 B から引数を確かめるので、壊れた引数は偽：下の並び）
     for cond in [
@@ -1375,7 +1387,6 @@ fn unit3_round9() {
         "(fill: color-mix(in srgb, red, blue))",
         "(fill: rgb(from red r g b))",
         "(stroke-width: calc(1px + 2px))",
-        "(fill: var(--x))",
         "(stroke-width: 1dvw)",
         "selector(:has(a))",
         "not selector(:has(a))",

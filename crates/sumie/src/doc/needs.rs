@@ -20,7 +20,8 @@ use crate::doc::refs::{
 };
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, stable_sort};
-use crate::style::cascade::{SRC_SHEET, SRC_STORE, Specified, Styles, WIDE_NONE};
+use crate::style::cascade::{Specified, Styles, WIDE_NONE};
+use crate::style::computed::Bufs;
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
 use crate::values::Values;
@@ -123,7 +124,7 @@ fn needs_into(
         return Ok(out);
     }
     let ids = [lookup(b"display", false), lookup(b"content-visibility", false)];
-    let bufs = [input, doc.store.as_slice(), sheet.text.as_slice()];
+    let bufs = crate::doc::value_bufs(doc, input, sheet, styles);
     // 影の木があれば、節ごとに「どの文脈でも隠れる」印を文書の順に求めておく（なければ空で、節ごとに文書の値を読む）
     let flags = shadow_flags(doc, styles, ids, bufs, budget)?;
     // 節（XML の節と、受け継がない参照の並びの節）
@@ -290,7 +291,7 @@ const FLAG_CONTENTS: u8 = 4;
 fn maybe_contents(
     specs: &[Specified],
     ids: [Option<u16>; 2],
-    bufs: [&[u8]; 3],
+    bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     let inherits = specs.iter().any(|s| Some(s.prop) == ids[0] && s.wide == crate::style::cascade::WIDE_INHERIT);
@@ -302,17 +303,12 @@ fn read_word(
     specs: &[Specified],
     id: Option<u16>,
     word: &[u8],
-    bufs: [&[u8]; 3],
+    bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     let spec = specs.iter().find(|s| Some(s.prop) == id).copied();
     let Some(s) = spec.filter(|s| s.wide == WIDE_NONE) else { return Ok(false) };
-    let buf = match s.src {
-        SRC_SHEET => bufs[2],
-        SRC_STORE => bufs[1],
-        _ => bufs[0],
-    };
-    Values::new(buf, s.value, budget).eat_ident(word)
+    Values::new(bufs.of(s.src), s.value, budget).eat_ident(word)
 }
 
 /// content-visibility: hidden が中身を隠すか（display: contents の g・use・入れ子の svg は箱を作らないので隠さない。walk と
@@ -321,7 +317,7 @@ fn cv_effective(
     specs: &[Specified],
     local: &[u8],
     ids: [Option<u16>; 2],
-    bufs: [&[u8]; 3],
+    bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     if !read_word(specs, ids[1], b"hidden", bufs, budget)? {
@@ -339,7 +335,7 @@ fn hidden_flags(
     specs: &[Specified],
     local: &[u8],
     ids: [Option<u16>; 2],
-    bufs: [&[u8]; 3],
+    bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<(bool, bool), Error> {
     Ok((read_word(specs, ids[0], b"none", bufs, budget)?, cv_effective(specs, local, ids, bufs, budget)?))
@@ -350,7 +346,7 @@ fn shadow_flags<'b>(
     doc: &XmlDoc,
     styles: &Styles,
     ids: [Option<u16>; 2],
-    bufs: [&[u8]; 3],
+    bufs: Bufs<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<MVec<'b, u8>, Error> {
     let mut out: MVec<'b, u8> = MVec::new(budget);
@@ -363,7 +359,7 @@ fn shadow_flags<'b>(
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
         sweep.advance(&styles.shadow, i as u32)?;
-        let local = doc.node(i as u32).filter(|x| x.ns == NS_SVG).map_or(&[][..], |x| x.local.of(bufs[0]));
+        let local = doc.node(i as u32).filter(|x| x.ns == NS_SVG).map_or(&[][..], |x| x.local.of(bufs.input));
         let (mut none, mut cv) = hidden_flags(styles.of(i as u32), local, ids, bufs, budget)?;
         let mut contents = maybe_contents(styles.of(i as u32), ids, bufs, budget)?;
         for &r in sweep.active() {

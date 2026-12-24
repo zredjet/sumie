@@ -223,6 +223,29 @@ impl<'b, T: Plain> MVec<'b, T> {
         self.copy_within_cap(s)
     }
 
+    /// 自分の `start..end` の中身を後ろに写す（手間は [`MVec::append_slice`] と同じ式。範囲の外は写さない）。
+    #[expect(clippy::disallowed_methods, reason = "mem の中の写し（範囲と容量を確かめた）")]
+    pub(crate) fn append_range(&mut self, start: usize, end: usize) -> Result<(), Error> {
+        self.budget.spend(cost::OP_STEP)?;
+        let end = end.min(self.v.len());
+        let n = end.saturating_sub(start);
+        self.ensure(self.v.len().saturating_add(n))?;
+        let size = size_of::<T>() as u64;
+        let per = chunk_len(cost::copy(size).max(1));
+        let mut at = start;
+        let mut done = 0u64;
+        while at < end {
+            let to = at.saturating_add(per).min(end);
+            done = spend_cumulative(self.budget, cost::copy, done, to.saturating_sub(at) as u64, size)?;
+            if self.v.len().saturating_add(to.saturating_sub(at)) > self.cap {
+                return Err(self.budget.out_of_memory(0));
+            }
+            self.v.extend_from_within(at..to);
+            at = to;
+        }
+        Ok(())
+    }
+
     /// 長さを `n` にする（伸ばす分は `value` で埋める。埋める手間を塊ごとに前払いする。std の `resize` と名前を分ける）。
     #[expect(clippy::disallowed_methods, reason = "mem の中の resize（容量は ensure で確かめた）")]
     pub(crate) fn resize_to(&mut self, n: usize, value: T) -> Result<(), Error> {

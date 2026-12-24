@@ -5585,8 +5585,7 @@ fn flow_parts(
     use crate::doc::textflow::{FlowIds, NumRange, text_flow};
     let ids = FlowIds::new();
     let start = core::cell::Cell::new(None);
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     crate::doc::walk::walk_build(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(d, item, &s, &ids, budget)?;

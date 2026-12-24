@@ -20,7 +20,7 @@ use crate::doc::walk::{WalkItem, view_box_of};
 use crate::error::Error;
 use crate::geom::{PathRef, Rect, Transform};
 use crate::mem::{MVec, Plain};
-use crate::style::computed::{Base, Bufs, Computed, G_X, G_Y, PAINT_NONE, TBOX_STROKE, chained_transform};
+use crate::style::computed::{Base, Computed, G_X, G_Y, PAINT_NONE, TBOX_STROKE, chained_transform};
 use crate::style::props::lookup;
 use crate::values::{self, ViewBox};
 
@@ -544,7 +544,7 @@ fn chained(
             spec = Some(s);
         }
     }
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let base = Base {
         default_font: d.font_size,
         root_font: root.map_or(d.font_size, |r| r.font_size),

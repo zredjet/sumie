@@ -307,7 +307,7 @@ impl<'b> ValueStore<'b> {
     }
 
     fn copy_style(&mut self, d: &Document<'_>, v: &TextValues, scale: f64) -> Result<TextStyle, Error> {
-        let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let NameRanges { names, ends } = self.copy_families(&bufs, &v.family, &d.fonts)?;
         let axes = self.axis_values(&bufs, &v.variations)?;
         let features = self.feature_values(&bufs, &v.features)?;

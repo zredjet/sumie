@@ -352,7 +352,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let nodes = doc.nodes.as_slice();
         let Some(root) = nodes.first().filter(|n| n.kind == KIND_ELEMENT) else { return Ok(None) };
         let ids = PropIds::new();
-        let bufs = Bufs { input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let known = d.size.known().map(|s| (s.width, s.height));
         // 大きさを中身で決める文書（幅・高さ・viewBox のない根）の表示の領域は、書いた幅・高さ（% は 100 に対する割合）、
         // なければ 100（usvg の既定の大きさ。% の長さを解く基準。大きさそのものは中身の外接矩形で決める。ADR-99 (1)・ADR-102）
@@ -1644,7 +1644,7 @@ pub(crate) fn used_paint(
         _ => return Ok(Used::Color(p.used_color(color))),
     }
     let doc = &d.xml;
-    let bufs = Bufs { input: d.input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(p.src);
     let mut scratch: MVec<'_, u8> = MVec::new(budget);
     if p.escaped != 0 {
@@ -1691,7 +1691,7 @@ pub(crate) fn used_marker(
     }
     let href = urls.href.get(k).copied().unwrap_or(Span::new(0, 0));
     let doc = &d.xml;
-    let bufs = Bufs { input: d.input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(urls.src.get(k).copied().unwrap_or(0));
     let mut scratch: MVec<'_, u8> = MVec::new(budget);
     if urls.escaped.get(k).copied() == Some(1) {

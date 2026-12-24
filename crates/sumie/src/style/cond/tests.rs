@@ -245,7 +245,7 @@ fn supports_filter_functions() {
         ("(-webkit-filter: blur(1px))", Tri::True),
         ("(-webkit-filter: blur(-1px))", Tri::False),
         ("(filter: blur(calc(1px + 2px)))", Tri::Unknown),
-        ("(filter: invert(var(--x)))", Tri::Unknown),
+        ("(filter: invert(var(--x)))", Tri::True),
         // filter の関数の名前は「読まない関数」に数えないので、ほかのプロパティでは壊れた値（Chrome と同じ）
         ("(fill: blur(1px))", Tri::False),
         ("(clip-path: blur(1px))", Tri::False),

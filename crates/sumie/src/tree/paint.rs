@@ -258,8 +258,7 @@ fn inherit_color(d: &Document<'_>, s: Option<Specified>, budget: &Budget<'_>) ->
     if s.wide != WIDE_NONE {
         return Ok((INH_INITIAL, Color::BLACK));
     }
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     Ok(match Values::new(bufs.of(s.src), s.value, budget).color()? {
         Some(crate::values::ColorValue::Color(c)) => (INH_VALUE, c),
         Some(crate::values::ColorValue::CurrentColor) => (INH_CURRENT, Color::BLACK),
@@ -284,8 +283,7 @@ fn inherit_opacity(d: &Document<'_>, s: Option<Specified>, budget: &Budget<'_>) 
 
 /// `stop-opacity` の値（数か %。0〜1 に切る）。
 fn opacity_value(d: &Document<'_>, s: &Specified, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let t = Values::new(bufs.of(s.src), s.value, budget).next()?;
     Ok(match t.kind {
         Tk::Number if t.finite => Some(crate::math::clamp(t.value, 0.0, 1.0)),
@@ -346,8 +344,7 @@ fn stop_values(
     color: Color,
     budget: &Budget<'_>,
 ) -> Result<(Color, f64, bool), Error> {
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let ids = [crate::style::props::lookup(b"stop-color", false), crate::style::props::lookup(b"stop-opacity", false)];
     let mut found: [Option<Specified>; 2] = [None; 2];
     for s in d.styles.of(node) {

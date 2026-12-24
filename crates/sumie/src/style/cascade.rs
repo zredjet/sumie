@@ -10,7 +10,7 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::decl::{Decl, Item, parse_declarations};
+use crate::css::decl::{CALL_VAR, Decl, Item, parse_declarations};
 use crate::css::lex::{Lexer, decode};
 use crate::css::matcher::{MatchSink, Matcher};
 use crate::css::select::NONE;
@@ -23,6 +23,7 @@ use crate::style::props::{
     Kind, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, lookup, lookup_css, prop,
 };
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
+use crate::style::subst::{Found, Vars};
 use crate::style::text;
 use crate::style::text_values::TextAttrTable;
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
@@ -33,6 +34,8 @@ use crate::xml::{FLAG_IN_STORE, NS_NONE, NS_SVG, Node, XmlDoc};
 pub(crate) const SRC_INPUT: u8 = 0;
 pub(crate) const SRC_STORE: u8 = 1;
 pub(crate) const SRC_SHEET: u8 = 2;
+/// `var()` を展開した文字の置き場（[`Styles::expanded`]）
+pub(crate) const SRC_SUBST: u8 = 3;
 
 /// どこから来た宣言か（`transform` の書き方が違う）。
 pub(crate) const ORIGIN_ATTR: u8 = 0;
@@ -76,6 +79,8 @@ pub(crate) struct Styles {
     pub(crate) text: bool,
     /// 文字の段が読む属性の場所（`text` でなければ空）
     pub(crate) attrs: TextAttrTable,
+    /// `var()` を展開した文字（[`SRC_SUBST`]。`var()` のない文書は空）
+    pub(crate) expanded: Frozen<u8>,
 }
 
 impl Styles {
@@ -86,6 +91,7 @@ impl Styles {
             .saturating_add(self.warnings.bytes())
             .saturating_add(self.shadow.bytes())
             .saturating_add(self.attrs.bytes())
+            .saturating_add(self.expanded.bytes())
     }
 
     /// 影の根 `root`（NONE なら文書）の文脈の、節の指定の値（部分木の外の節は文書のもの）。
@@ -108,7 +114,7 @@ impl Styles {
 /// 入れ子の svg・use・symbol に CSS で書いた幅と高さは、子の `inherit` だけが使う。値の分からない条件の規則で決まったものは、
 /// どこかの要素が幅か高さを `inherit` で受けるときだけ「分からない」とする。
 #[derive(Debug, Clone, Copy)]
-struct NestedSize {
+pub(crate) struct NestedSize {
     /// 分からない条件の規則で決まった、入れ子の svg などの大きさの最初の要素（なければ NONE）
     unsure: u32,
     /// 幅か高さを `inherit` で受ける要素がある
@@ -116,7 +122,7 @@ struct NestedSize {
 }
 
 impl NestedSize {
-    const EMPTY: NestedSize = NestedSize { unsure: NONE, inherited: false };
+    pub(crate) const EMPTY: NestedSize = NestedSize { unsure: NONE, inherited: false };
 
     /// 分からないとする要素（なければ NONE）。
     fn node(self) -> u32 {
@@ -144,12 +150,25 @@ impl Plain for Warn {}
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct DeclInfo {
+    /// プロパティの番号（知らない名前は [`PROP_NONE`]、カスタムプロパティは [`PROP_CUSTOM`]）
     prop: u16,
     wide: u8,
+    /// [`DECL_BAD`]・[`DECL_OK`]・[`DECL_VAR`]
     ok: u8,
-    /// `font` のまとめの長い名前の範囲・`background` のまとめの色の範囲（`fonts` の番号。ほかは NONE）
+    /// `font` のまとめの長い名前の範囲・`background` のまとめの色の範囲（`fonts` の番号。ほかは NONE）。[`DECL_VAR`] なら
+    /// [`Vars`] の宣言の番号
     font: u32,
 }
+
+/// [`DeclInfo::prop`]：知らない名前。
+const PROP_NONE: u16 = u16::MAX;
+/// [`DeclInfo::prop`]：カスタムプロパティ（`--x`。`var()` のある文書だけ）。
+const PROP_CUSTOM: u16 = u16::MAX - 1;
+
+/// [`DeclInfo::ok`]：壊れた値・確かめた値・`var()` を展開してから確かめる値（とカスタムプロパティ）。
+const DECL_BAD: u8 = 0;
+const DECL_OK: u8 = 1;
+const DECL_VAR: u8 = 2;
 
 /// `background-image` の画像の層の印を求めた印（`pad[0]` の上の位。下の位は画像の層の印 `valid::IMAGE_GRADIENT`・
 /// `IMAGE_DATA`・`IMAGE_FUNCTION`。まとめから分けたものは値の範囲を置かない）。
@@ -162,8 +181,11 @@ pub(crate) const DECL_UNSURE: u8 = 1;
 pub(crate) const FROM_ALL: u8 = 1;
 
 /// 縦書きの組で決めた大きさの印（`pad[2]`）：論理の大きさを書いた要素の `block-size` の所に縦書きの幅、`inline-size` の所に
-/// 縦書きの高さの勝ちを置く（[`Out::vertical_sizes`]）。
+/// 縦書きの高さの勝ちを置く（[`Board::vertical_sizes`]）。
 pub(crate) const VERTICAL_SIZE: u8 = 2;
+
+/// `var()` を展開して決めた値の印（`pad[2]`）：範囲は置き場のどこでも指し、1 つの範囲を違うプロパティが分け合う。
+pub(crate) const EXPANDED: u8 = 4;
 
 /// 条件の値（`cond_ok` と規則の `active`）：偽・真・分からない（分からない規則は真とみなして照らし、宣言に印を付ける）。
 const COND_FALSE: u8 = 0;
@@ -202,7 +224,7 @@ fn box_flag(id: PropertyId, text: &[u8], value: Span, budget: &Budget<'_>) -> Re
 /// `font` のまとめを長い名前に分けた範囲（宣言ごとに 1 度だけ求める）。順は FONT_LONGHANDS の初めの 7 つ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
-struct FontRec {
+pub(crate) struct FontRec {
     spans: [Span; 7],
     /// 書いた長い名前のビット
     present: u8,
@@ -331,6 +353,28 @@ struct Key {
     idx: u32,
 }
 
+impl Key {
+    /// 候補の層（弱い順）：プレゼンテーション属性 0、規則は層の順位 ＋ 1（層のない規則がいちばん上）、`style` 属性はその上。
+    /// ふつうの宣言と `!important` の宣言で同じ。`revert-layer` は自分の層と上の層を外す（CSS Cascade 5 §7.3.5）。
+    fn level(&self) -> u32 {
+        let rule = |rank: u32| if rank == u32::MAX { u32::MAX - 1 } else { rank.saturating_add(1) };
+        match self.tier {
+            TIER_RULE => rule(self.layer),
+            TIER_RULE_IMPORTANT => rule(u32::MAX.saturating_sub(self.layer)),
+            TIER_STYLE | TIER_STYLE_IMPORTANT => u32::MAX,
+            _ => 0,
+        }
+    }
+}
+
+/// [`Key::tier`]。属性の `!important` は `var()` のある値でだけ読み、ほかのどの宣言にも勝つ（Chrome と同じ）。
+const TIER_ATTR: u8 = 0;
+const TIER_RULE: u8 = 1;
+const TIER_STYLE: u8 = 2;
+const TIER_RULE_IMPORTANT: u8 = 3;
+const TIER_STYLE_IMPORTANT: u8 = 4;
+const TIER_ATTR_IMPORTANT: u8 = 5;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Slot {
@@ -364,10 +408,13 @@ pub(crate) const WIDE_INHERIT: u8 = 1;
 pub(crate) const WIDE_INITIAL: u8 = 2;
 pub(crate) const WIDE_UNSET: u8 = 3;
 /// `revert-layer`（候補にしない。弱い宣言に戻す）
-const WIDE_REVERT_LAYER: u8 = 4;
+pub(crate) const WIDE_REVERT_LAYER: u8 = 4;
 /// `revert`（SVG の既定の規則に戻す。既定の規則のあるプロパティ（[`UA_RULED`]）だけに残し、ほかは `unset` にして置く。
 /// 使う側は「書いていない」と同じに扱う。ADR-116 (1)）
 pub(crate) const WIDE_REVERT: u8 = 5;
+
+/// `var()` の展開を待つ宣言（`value.start` は [`Vars`] の宣言の番号）。展開の段（[`crate::style::subst`]）が外に出さない。
+pub(crate) const WIDE_PENDING: u8 = 6;
 
 /// SVG の既定の規則（Chrome の svg.css）が値を決めるプロパティ：根でない要素の `transform-origin: 0 0`、入れ子の svg・
 /// symbol などの `overflow: hidden`、
@@ -375,7 +422,7 @@ pub(crate) const WIDE_REVERT: u8 = 5;
 const UA_RULED: [&[u8]; 6] =
     [b"transform-origin", b"overflow", b"overflow-x", b"overflow-y", b"white-space-collapse", b"text-wrap-mode"];
 
-const fn wide_code(w: Option<Wide>) -> u8 {
+pub(crate) const fn wide_code(w: Option<Wide>) -> u8 {
     match w {
         None => WIDE_NONE,
         Some(Wide::Inherit) => WIDE_INHERIT,
@@ -422,14 +469,65 @@ struct Prep<'b> {
     fonts: MVec<'b, FontRec>,
 }
 
-/// 範囲ごとに足していく結果。
-struct Acc<'b> {
-    specs: MVec<'b, Specified>,
-    index: MVec<'b, u32>,
-    warns: MVec<'b, Warn>,
-    unsure: u32,
-    nested: NestedSize,
+/// 範囲ごとに足していく結果。`var()` のある文書のカスケードでは展開を待つ表（[`WIDE_PENDING`] の値。勝った宣言のすぐ後ろに、
+/// 展開した値で勝てなくなったときに戻る候補を、強い順に置く）で、展開の段（[`crate::style::subst`]）が解いた表を作る。
+pub(crate) struct Acc<'b> {
+    pub(crate) specs: MVec<'b, Specified>,
+    /// `specs` ごとの層（[`Key::level`]。展開を待つ表だけ）
+    pub(crate) levels: MVec<'b, u32>,
+    pub(crate) index: MVec<'b, u32>,
+    pub(crate) warns: MVec<'b, Warn>,
+    pub(crate) unsure: u32,
+    pub(crate) nested: NestedSize,
+    /// 要素で勝ったカスタムプロパティ（節・名前の番号の順。同じ名前の後ろは戻る候補）と、節ごとの始まり（`index` と同じ形）
+    pub(crate) customs: MVec<'b, Custom>,
+    pub(crate) custom_index: MVec<'b, u32>,
 }
+
+impl<'b> Acc<'b> {
+    pub(crate) fn new(unsure: u32, nested: NestedSize, budget: &'b Budget<'b>) -> Acc<'b> {
+        Acc {
+            specs: MVec::new(budget),
+            levels: MVec::new(budget),
+            index: MVec::new(budget),
+            warns: MVec::new(budget),
+            unsure,
+            nested,
+            customs: MVec::new(budget),
+            custom_index: MVec::new(budget),
+        }
+    }
+}
+
+/// 要素で勝ったカスタムプロパティの宣言（`var()` のある文書だけ）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Custom {
+    /// 名前の番号（[`Vars`]）
+    pub(crate) name: u32,
+    /// 宣言の番号（[`Vars`]）
+    pub(crate) decl: u32,
+    /// 値の分からない条件の規則から来たか
+    pub(crate) unsure: u32,
+}
+
+impl Plain for Custom {}
+
+/// 1 つの要素の候補（`var()` のある文書だけ。カスタムプロパティの勝ちと、展開した値で勝てなくなったときに戻る先を選ぶ）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Cand {
+    /// プロパティの番号か、[`CUSTOM_ID`] を足した名前の番号
+    id: u32,
+    /// 層（[`Key::level`]）
+    level: u32,
+    slot: Slot,
+}
+
+impl Plain for Cand {}
+
+/// [`Cand::id`]：カスタムプロパティの印。
+const CUSTOM_ID: u32 = 1 << 31;
 
 /// カスケードする範囲の種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,18 +550,39 @@ pub(crate) fn cascade(
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
-    let mut prep = prepare(sheet, env, text, budget)?;
+    let acc = cascade_document(doc, input, sheet, env, text, None, budget)?;
+    finish_styles(acc, MVec::new(budget).freeze(), doc, input, text, budget)
+}
+
+/// 文書の場所のカスケード。`vars` があれば（`var()` のある文書）、展開を待つ表を返す。
+pub(crate) fn cascade_document<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    text: bool,
+    mut vars: Option<&mut Vars<'b>>,
+    budget: &'b Budget<'b>,
+) -> Result<Acc<'b>, Error> {
+    let mut prep = prepare(sheet, env, text, vars.as_deref_mut(), budget)?;
     let nodes = doc.nodes.len();
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
-    let acc = Acc {
-        specs: MVec::new(budget),
-        index: MVec::with_capacity(budget, nodes.saturating_add(1))?,
-        warns: core::mem::replace(&mut prep.warns, MVec::new(budget)),
-        unsure: prep.unsure,
-        nested: NestedSize::EMPTY,
-    };
-    let out = cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, Scope::Doc, budget)?;
-    drop(matcher);
+    let mut acc = Acc::new(prep.unsure, NestedSize::EMPTY, budget);
+    acc.index = MVec::with_capacity(budget, nodes.saturating_add(1))?;
+    acc.warns = core::mem::replace(&mut prep.warns, MVec::new(budget));
+    cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, Scope::Doc, vars, budget)
+}
+
+/// 解いた表 `out` を結果にする。
+pub(crate) fn finish_styles(
+    out: Acc<'_>,
+    expanded: Frozen<u8>,
+    doc: &XmlDoc,
+    input: &[u8],
+    text: bool,
+    budget: &Budget<'_>,
+) -> Result<Styles, Error> {
+    let budget = budget_ref(budget);
     // 指定の値をぴったりの容量に写す（伸ばしながら集めたので）
     let mut exact: MVec<'_, Specified> = MVec::with_capacity(budget, out.specs.len())?;
     exact.append_slice(out.specs.as_slice())?;
@@ -479,6 +598,7 @@ pub(crate) fn cascade(
         shadow: Shadow::empty(budget),
         text,
         attrs,
+        expanded,
     })
 }
 
@@ -498,7 +618,25 @@ pub(crate) fn add_shadow(
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
-    let prep = prepare(sheet, env, styles.text, budget)?;
+    let (roots, acc) = cascade_shadow(doc, input, sheet, env, keys, kept, styles.text, styles.nested, None, budget)?;
+    finish_shadow(styles, roots, acc, uses, budget)
+}
+
+/// 影の根の鍵ごとの部分木のカスケード（[`add_shadow`]）。`vars` があれば、展開を待つ表を返す。
+#[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
+pub(crate) fn cascade_shadow<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    keys: &[ShadowKey],
+    kept: Option<&[u8]>,
+    text: bool,
+    nested: NestedSize,
+    mut vars: Option<&mut Vars<'b>>,
+    budget: &'b Budget<'b>,
+) -> Result<(MVec<'b, ShadowRoot>, Acc<'b>), Error> {
+    let prep = prepare(sheet, env, text, vars.as_deref_mut(), budget)?;
     let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let kind = if let Some(kept) = kept {
         matcher.only(kept);
@@ -507,22 +645,28 @@ pub(crate) fn add_shadow(
         Scope::Use
     };
     let mut roots: MVec<'_, ShadowRoot> = MVec::with_capacity(budget, keys.len())?;
-    let mut acc = Acc {
-        specs: MVec::new(budget),
-        index: MVec::new(budget),
-        warns: MVec::new(budget),
-        unsure: NONE,
-        nested: styles.nested,
-    };
+    let mut acc = Acc::new(NONE, nested, budget);
     for k in keys {
         budget.spend(cost::OP_STEP)?;
         let end = subtree_end(doc, k.node, budget)?;
         let at = acc.index.len() as u32;
-        acc = cascade_scope(&prep, doc, input, sheet, &mut matcher, Some((k.node, end, k.lang)), acc, kind, budget)?;
+        let scope = Some((k.node, end, k.lang));
+        let vars = vars.as_deref_mut();
+        acc = cascade_scope(&prep, doc, input, sheet, &mut matcher, scope, acc, kind, vars, budget)?;
         roots.push(ShadowRoot { node: k.node, end, index: at, lang: k.lang })?;
     }
-    drop(matcher);
-    drop(prep);
+    Ok((roots, acc))
+}
+
+/// 解いた影の木の表 `acc` を `styles` に足す。
+pub(crate) fn finish_shadow(
+    styles: Styles,
+    roots: MVec<'_, ShadowRoot>,
+    mut acc: Acc<'_>,
+    uses: &[UseRoot],
+    budget: &Budget<'_>,
+) -> Result<Styles, Error> {
+    let budget = budget_ref(budget);
     let nested = acc.nested;
     let unsure = first_node(first_node(styles.unsure, acc.unsure), nested.node());
     // 影の木だけで効く箱のプロパティの警告を、文書の警告に重ねずに足す（文書の箱の警告は要素の順＝位置の順。単位 B の
@@ -576,7 +720,13 @@ fn merge_box_warnings(
 }
 
 /// カスケードの準備をする。
-fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>) -> Result<Prep<'b>, Error> {
+fn prepare<'b>(
+    sheet: &Sheet,
+    env: &Env,
+    has_text: bool,
+    mut vars: Option<&mut Vars<'b>>,
+    budget: &'b Budget<'b>,
+) -> Result<Prep<'b>, Error> {
     let text = sheet.text.as_slice();
     // 条件を照らす（外の条件まで含めて真か。外の条件は中の条件より前にあるので、順に 1 度ずつ）
     let nconds = sheet.conds.len();
@@ -629,11 +779,8 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>)
     // 規則の宣言を 1 度だけ確かめる（宣言は規則の順に続いて並ぶ。規則の外の宣言はない）
     let mut warns: MVec<'_, Warn> = MVec::new(budget);
     let mut infos: MVec<'_, DeclInfo> = MVec::with_capacity(budget, sheet.decls.len())?;
-    infos.resize_to(sheet.decls.len(), DeclInfo { prop: u16::MAX, wide: 0, ok: 0, font: NONE })?;
+    infos.resize_to(sheet.decls.len(), DeclInfo { prop: PROP_NONE, wide: 0, ok: DECL_BAD, font: NONE })?;
     let mut fonts: MVec<'_, FontRec> = MVec::new(budget);
-    let font_id = lookup(b"font", false);
-    let background_id = lookup(b"background", false);
-    let background_image_id = lookup(b"background-image", false);
     let short = Shorthands::new();
     for (ri, r) in sheet.rules.as_slice().iter().enumerate() {
         // 当たらない規則（条件が偽）の宣言は確かめない（警告も出さない）
@@ -644,60 +791,22 @@ fn prepare<'b>(sheet: &Sheet, env: &Env, has_text: bool, budget: &'b Budget<'b>)
         for k in r.decls.start..r.decls.end {
             budget.spend(cost::OP_STEP)?;
             let Some(d) = sheet.decls.as_slice().get(k as usize) else { continue };
-            let mut info = check_decl(text, d, ORIGIN_RULE, viewport, budget)?;
-            if info.prop != u16::MAX && info.ok == 0 {
+            let mut info = match vars.as_deref_mut() {
+                Some(v) => declare(v, text, SRC_SHEET, d, ORIGIN_RULE, r.pos, viewport, budget)?,
+                None => check_decl(text, d, ORIGIN_RULE, viewport, budget)?,
+            };
+            if info.prop != PROP_NONE && info.ok == DECL_BAD {
                 warns.push(Warn { pos: r.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
             }
-            // `font` のまとめは長い名前の範囲を、`background` のまとめは色の範囲を、宣言ごとに 1 度だけ求める（当たった要素
-            // ごとに求め直すと、要素の数 × 値の長さの手間になる。単位 3 の 3 回目のレビュー）
-            if Some(info.prop) == font_id && info.ok != 0 && info.wide == WIDE_NONE {
-                let cx = Ctx { attr: false, unitless: false, viewport };
-                if let Some(p) = font_parts(text, d.value, cx, budget)? {
-                    info.font = fonts.len() as u32;
-                    fonts.push(FontRec::of(&p))?;
-                }
-            }
-            if Some(info.prop) == background_id
-                && info.ok != 0
+            // まとめの長い名前の範囲・画像の層の印・箱の印・文字の値のバイトを、宣言ごとに 1 度だけ求める（当たった要素ごとに
+            // 求め直すと、要素の数 × 値の長さの手間になる。木を作る段で読み直さないので、木を作る段の見積もりにも入らない。
+            // 単位 3 の 3・5 回目のレビュー）
+            if info.ok == DECL_OK
                 && info.wide == WIDE_NONE
-                && let Some(c) = crate::style::valid::background_color(text, d.value, budget)?
-            {
-                info.font = fonts.len() as u32;
-                fonts.push(FontRec::background(c))?;
-            }
-            // mask のまとめの画像と mode も宣言ごとに 1 度だけ
-            if info.ok != 0
-                && info.wide == WIDE_NONE
-                && let Some(rec) = short.mask_rec(info.prop, text, d.value, false, budget)?
+                && let Some(rec) = decl_rec(&short, has_text, viewport, info.prop, text, d.value, budget)?
             {
                 info.font = fonts.len() as u32;
                 fonts.push(rec)?;
-            }
-            // 長い名前の `background-image` の画像の層の印も宣言ごとに 1 度だけ求める（木を作る段で読み直さない：読み直すと
-            // 木を作る段の見積もりに入らない。単位 3 の 5 回目のレビュー）
-            if Some(info.prop) == background_image_id
-                && info.ok != 0
-                && info.wide == WIDE_NONE
-                && let Some(flags) = crate::style::valid::image_list(text, d.value, false, budget)?
-            {
-                info.font = fonts.len() as u32;
-                fonts.push(FontRec::image(flags))?;
-            }
-            // CSS の箱のプロパティの印も宣言ごとに 1 度だけ
-            if info.ok != 0
-                && info.wide == WIDE_NONE
-                && let Some(flag) = box_flag(info.prop, text, d.value, budget)?
-            {
-                info.font = fonts.len() as u32;
-                fonts.push(FontRec::image(flag))?;
-            }
-            // 文字の値のバイトも宣言ごとに 1 度だけ（文字のある文書だけ）
-            if has_text && info.ok != 0 && info.wide == WIDE_NONE {
-                let cx = Ctx { attr: false, unitless: prop(info.prop).is_some_and(|p| p.unitless), viewport };
-                if let Some(rec) = text_rec(info.prop, text, d.value, cx, budget)? {
-                    info.font = fonts.len() as u32;
-                    fonts.push(rec)?;
-                }
             }
             if let Some(x) = infos.get_mut(k as usize) {
                 *x = info;
@@ -719,15 +828,13 @@ fn cascade_scope<'b>(
     scope: Option<(u32, u32, u32)>,
     acc: Acc<'b>,
     kind: Scope,
+    vars: Option<&mut Vars<'b>>,
     budget: &'b Budget<'b>,
 ) -> Result<Acc<'b>, Error> {
     let (lo, hi) = scope.map_or((0, doc.nodes.len() as u32), |(r, e, _)| (r, e));
     let idx_base = acc.index.len();
-    // 文字だけに効くプロパティの場所は、文字のある文書だけが持つ
-    let slots = if prep.text { PROPS.len().saturating_add(TEXT_PROPS.len()) } else { PROPS.len() };
     let mut out = Out {
-        short: Shorthands::new(),
-        text: prep.text,
+        board: Board::new(prep.text, vars.is_some(), budget)?,
         doc,
         input,
         sheet,
@@ -735,39 +842,24 @@ fn cascade_scope<'b>(
         fonts: prep.fonts.as_slice(),
         ranks: prep.ranks.as_slice(),
         active: prep.active.as_slice(),
-        rule_unsure: false,
-        unsure: acc.unsure,
-        nested: acc.nested,
         viewport: prep.viewport,
+        vars,
         budget,
-        slots: MVec::with_capacity(budget, slots)?,
-        touched: MVec::with_capacity(budget, slots)?,
         cur: NONE,
-        specs: acc.specs,
-        index: acc.index,
-        warns: acc.warns,
+        acc,
         base: lo,
         idx_base,
         kind,
         box_bits: MVec::with_capacity(budget, hi.saturating_sub(lo) as usize)?,
-        physical: [Slot::empty(); 2],
-        logical: false,
     };
     out.box_bits.resize_to(hi.saturating_sub(lo) as usize, 0)?;
-    out.slots.resize_to(slots, Slot::empty())?;
     matcher.run(scope, &mut out)?;
     out.finish_element()?;
     // 残りの節の始まり（終わりの印を含めて範囲の節の数 ＋ 1）
-    let n = out.specs.len() as u32;
     let last = idx_base.saturating_add(hi.saturating_sub(lo) as usize);
     let skipped = out.skipped();
-    while out.index.len() <= last {
-        budget.spend(cost::OP_STEP)?;
-        let end = out.index.len() == last;
-        out.index.push(if end { n } else { n | skipped })?;
-    }
-    let Out { specs, index, warns, unsure, nested, .. } = out;
-    Ok(Acc { specs, index, warns, unsure, nested })
+    out.fill_index(last, skipped)?;
+    Ok(out.acc)
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
@@ -795,7 +887,7 @@ pub(crate) fn decl_prop(text: &[u8], d: &Decl, budget: &Budget<'_>) -> Result<Op
 /// 出どころ `origin`（規則か `style` 属性）の宣言の名前と値を確かめる（知らない名前は prop が u16::MAX）。
 fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget<'_>) -> Result<DeclInfo, Error> {
     let Some(id) = decl_prop(text, d, budget)? else {
-        return Ok(DeclInfo { prop: u16::MAX, wide: 0, ok: 0, font: NONE });
+        return Ok(DeclInfo { prop: PROP_NONE, wide: 0, ok: DECL_BAD, font: NONE });
     };
     let w = wide(text, d.value, budget)?;
     let ok = match (w, prop(id)) {
@@ -807,6 +899,40 @@ fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget
         (None, None) => false,
     };
     Ok(DeclInfo { prop: id, wide: wide_code(w), ok: u8::from(ok), font: NONE })
+}
+
+/// 確かめた宣言（全体の言葉でないもの）の、宣言ごとに 1 度だけ求めるもの：まとめの長い名前の範囲・画像の層の印・箱の印・文字の
+/// 値のバイト（なければ None）。
+pub(crate) fn decl_rec(
+    short: &Shorthands,
+    has_text: bool,
+    viewport: bool,
+    id: PropertyId,
+    s: &[u8],
+    value: Span,
+    budget: &Budget<'_>,
+) -> Result<Option<FontRec>, Error> {
+    if short.font == Some(id) {
+        let cx = Ctx { attr: false, unitless: false, viewport };
+        return Ok(font_parts(s, value, cx, budget)?.map(|p| FontRec::of(&p)));
+    }
+    if short.background == Some(id) {
+        return Ok(crate::style::valid::background_color(s, value, budget)?.map(FontRec::background));
+    }
+    if short.background_image == Some(id) {
+        return Ok(crate::style::valid::image_list(s, value, false, budget)?.map(FontRec::image));
+    }
+    if short.mask == Some(id) || short.webkit_mask == Some(id) {
+        return short.mask_rec(id, s, value, false, budget);
+    }
+    if let Some(flag) = box_flag(id, s, value, budget)? {
+        return Ok(Some(FontRec::image(flag)));
+    }
+    if !has_text {
+        return Ok(None);
+    }
+    let cx = Ctx { attr: false, unitless: prop(id).is_some_and(|p| p.unitless), viewport };
+    text_rec(id, s, value, cx, budget)
 }
 
 impl Slot {
@@ -848,7 +974,7 @@ impl Slot {
 
 /// まとめのプロパティの長い名前の番号（表を 1 度だけ引く。CSS の 4 回目のレビュー）。
 #[derive(Debug, Clone, Copy)]
-struct Shorthands {
+pub(crate) struct Shorthands {
     font: Option<PropertyId>,
     font_longhands: [Option<PropertyId>; 11],
     markers: [Option<PropertyId>; 3],
@@ -925,11 +1051,34 @@ impl Shorthands {
     }
 }
 
-struct Out<'a, 'b> {
+/// 1 つの要素の候補の欄（プロパティごとの、いまいちばん強い候補）。まとめを長い名前に分けて置く。カスケードと、`var()` を
+/// 展開したあとの分け直し（[`crate::style::subst`]）が使う。
+pub(crate) struct Board<'b> {
     /// まとめのプロパティの長い名前の番号
     short: Shorthands,
     /// 文字だけに効く値も持つか（[`Styles::text`]）
     text: bool,
+    /// 今の候補が値の分からない条件の規則から来たか（置くときに [`DECL_UNSURE`] を付ける）
+    rule_unsure: bool,
+    /// 決めている要素が SVG の名前空間の要素か
+    svg: bool,
+    budget: &'b Budget<'b>,
+    slots: MVec<'b, Slot>,
+    /// この要素で候補を置いたプロパティ（書き出すときに並べる）
+    touched: MVec<'b, u16>,
+    /// この要素の、物理の名前だけで決めた幅と高さの勝ち（縦書きの組はこれと論理の名前から決める）
+    physical: [Slot; 2],
+    /// この要素に、大きさの組に入る論理の名前の宣言がある
+    logical: bool,
+    /// 負けた候補も `cands` に覚えるか
+    keep: bool,
+    /// この要素の候補の全部（`keep` のときだけ）
+    cands: MVec<'b, Cand>,
+}
+
+struct Out<'a, 'b> {
+    /// 決めている要素の候補の欄
+    board: Board<'b>,
     doc: &'a XmlDoc,
     input: &'a [u8],
     sheet: &'a Sheet,
@@ -940,23 +1089,15 @@ struct Out<'a, 'b> {
     ranks: &'a [u32],
     /// 規則ごとの条件の値（`COND_*`）
     active: &'a [u8],
-    /// 今の候補が値の分からない条件の規則から来たか（置くときに [`DECL_UNSURE`] を付ける）
-    rule_unsure: bool,
-    /// 値の分からない条件の宣言が初めて効いた要素（[`Styles::unsure`]）
-    unsure: u32,
-    /// 入れ子の svg などの大きさの印
-    nested: NestedSize,
     /// 表示の領域の単位を読めるか
     viewport: bool,
+    /// `var()` のある宣言とカスタムプロパティの表（`var()` のある文書だけ）
+    vars: Option<&'a mut Vars<'b>>,
     budget: &'b Budget<'b>,
-    slots: MVec<'b, Slot>,
-    /// この要素で候補を置いたプロパティ（書き出すときに並べる）
-    touched: MVec<'b, u16>,
     /// 決めている要素（なければ NONE）
     cur: u32,
-    specs: MVec<'b, Specified>,
-    index: MVec<'b, u32>,
-    warns: MVec<'b, Warn>,
+    /// 足していく結果
+    acc: Acc<'b>,
     /// 範囲の頭の節（`index` は `idx_base` から、この節からの位置で書く）
     base: u32,
     idx_base: usize,
@@ -965,22 +1106,60 @@ struct Out<'a, 'b> {
     kind: Scope,
     /// 範囲の節ごとの、CSS の箱のプロパティの効く印（`props::BOX_ROOT` など。`inherit` が親の印を受け継ぐ）
     box_bits: MVec<'b, u8>,
-    /// この要素の、物理の名前だけで決めた幅と高さの勝ち（縦書きの組はこれと論理の名前から決める）
-    physical: [Slot; 2],
-    /// この要素に、大きさの組に入る論理の名前の宣言がある
-    logical: bool,
 }
 
-impl Out<'_, '_> {
-    fn warn_invalid(&mut self, w: Warn) -> Result<(), Error> {
-        if self.kind != Scope::Doc {
-            return Ok(());
-        }
-        self.warns.push(w)
+impl<'b> Board<'b> {
+    /// `text` は文字だけに効く値も持つか、`keep` は負けた候補も覚えるか（`var()` のある文書のカスケード）。
+    pub(crate) fn new(text: bool, keep: bool, budget: &'b Budget<'b>) -> Result<Board<'b>, Error> {
+        // 文字だけに効くプロパティの場所は、文字のある文書だけが持つ
+        let n = if text { PROPS.len().saturating_add(TEXT_PROPS.len()) } else { PROPS.len() };
+        let mut b = Board {
+            short: Shorthands::new(),
+            text,
+            rule_unsure: false,
+            svg: false,
+            budget,
+            slots: MVec::with_capacity(budget, n)?,
+            touched: MVec::with_capacity(budget, n)?,
+            physical: [Slot::empty(); 2],
+            logical: false,
+            keep,
+            cands: MVec::new(budget),
+        };
+        b.slots.resize_to(n, Slot::empty())?;
+        Ok(b)
     }
 
-    fn node(&self) -> Option<&Node> {
-        self.doc.node(self.cur)
+    /// 欄を空にする（分け直しのたび）。
+    pub(crate) fn clear(&mut self) -> Result<(), Error> {
+        for k in 0..self.touched.len() {
+            self.budget.spend(cost::OP_STEP)?;
+            if let Some(&id) = self.touched.get(k)
+                && let Some(s) = self.slots.get_mut(usize::from(id))
+            {
+                s.set = 0;
+            }
+        }
+        self.touched.clear();
+        self.physical = [Slot::empty(); 2];
+        self.logical = false;
+        self.svg = true;
+        Ok(())
+    }
+
+    /// 1 つの宣言 `spec`（展開したもの。`rec` は宣言ごとに求めたもの）を、空の欄に分けて置く。
+    pub(crate) fn split(&mut self, spec: Specified, rec: Option<FontRec>) -> Result<(), Error> {
+        self.clear()?;
+        self.offer(spec.prop, Key::default(), spec, rec)
+    }
+
+    /// 置いた値（なければ None）。
+    pub(crate) fn placed(&self, prop: PropertyId) -> Option<Specified> {
+        self.slots.get(usize::from(prop)).filter(|s| s.set != 0).map(|s| s.spec)
+    }
+
+    pub(crate) fn shorthands(&self) -> &Shorthands {
+        &self.short
     }
 
     /// 候補を置く（強ければ入れ替える）。まとめのプロパティ（`all`・`marker`・`font`・`background`）は長い名前に分ける。
@@ -1075,8 +1254,7 @@ impl Out<'_, '_> {
             _ => None,
         };
         if let Some(id) = phys
-            && let Some(n) = self.node()
-            && n.ns == NS_SVG
+            && self.svg
         {
             self.logical = true;
             self.put(id, key, Specified { prop: id, pad: [0; 3], ..spec })?;
@@ -1293,7 +1471,8 @@ impl Out<'_, '_> {
             spec
         };
         let Some(s) = self.slots.get_mut(usize::from(prop)) else { return Ok(()) };
-        if s.set != 0 && key < s.key() {
+        let weaker = s.set != 0 && key < s.key();
+        if weaker && !self.keep {
             return Ok(());
         }
         let first = s.set == 0;
@@ -1303,11 +1482,25 @@ impl Out<'_, '_> {
         } else {
             spec
         };
+        if self.keep {
+            self.cands.push(Cand { id: u32::from(prop), level: key.level(), slot: Slot::of(key, spec) })?;
+            if weaker {
+                return Ok(());
+            }
+        }
         *s = Slot::of(key, spec);
         if first {
             self.touched.push(prop)?;
         }
         Ok(())
+    }
+
+    /// カスタムプロパティ `name` の候補を覚える（勝ちは要素の終わりに選ぶ）。
+    fn offer_custom(&mut self, name: u32, key: Key, spec: Specified) -> Result<(), Error> {
+        let [a, b, c] = spec.pad;
+        let unsure = if self.rule_unsure { DECL_UNSURE } else { 0 };
+        let spec = Specified { pad: [a, b | unsure, c], ..spec };
+        self.cands.push(Cand { id: CUSTOM_ID | name, level: key.level(), slot: Slot::of(key, spec) })
     }
 
     /// 論理の大きさを書いた要素の、縦書きの幅と高さの勝ちを決め、`block-size`・`inline-size` の所に置く（計算した値が縦書きの
@@ -1334,10 +1527,41 @@ impl Out<'_, '_> {
         }
         Ok(())
     }
+}
+
+impl Out<'_, '_> {
+    fn warn_invalid(&mut self, w: Warn) -> Result<(), Error> {
+        if self.kind != Scope::Doc {
+            return Ok(());
+        }
+        self.acc.warns.push(w)
+    }
+
+    fn node(&self) -> Option<&Node> {
+        self.doc.node(self.cur)
+    }
 
     /// 照らさなかった節の、始まりの印（写しの照らしだけ）。
     fn skipped(&self) -> u32 {
         if matches!(self.kind, Scope::Doc) { 0 } else { crate::style::shadow::ABSENT }
+    }
+
+    /// `index` を `last` まで書く（`last` より手前の、書いていない節には `skipped` の印を付ける）。
+    fn fill_index(&mut self, last: usize, skipped: u32) -> Result<(), Error> {
+        let start = self.acc.specs.len() as u32;
+        while self.acc.index.len() <= last {
+            self.budget.spend(cost::OP_STEP)?;
+            let mark = if self.acc.index.len() < last { skipped } else { 0 };
+            self.acc.index.push(start | mark)?;
+        }
+        if self.vars.is_some() {
+            let start = self.acc.customs.len() as u32;
+            while self.acc.custom_index.len() <= last {
+                self.budget.spend(cost::OP_STEP)?;
+                self.acc.custom_index.push(start)?;
+            }
+        }
+        Ok(())
     }
 
     /// 要素の決めた指定の値を書き出し、次の要素のために空にする。プレゼンテーション属性と style 属性をここで足す。
@@ -1351,79 +1575,124 @@ impl Out<'_, '_> {
             self.attributes(e, &n)?;
         }
         // 節の始まりを書く（飛ばした文字の節を含めて、この要素まで）
-        let start = self.specs.len() as u32;
         let at = self.idx_base.saturating_add(e.saturating_sub(self.base) as usize);
-        while self.index.len() <= at {
-            self.budget.spend(cost::OP_STEP)?;
-            let mark = if self.index.len() < at { self.skipped() } else { 0 };
-            self.index.push(start | mark)?;
+        self.fill_index(at, self.skipped())?;
+        if self.board.logical {
+            self.board.vertical_sizes()?;
         }
-        if self.logical {
-            self.vertical_sizes()?;
-        }
-        self.physical = [Slot::empty(); 2];
+        self.board.physical = [Slot::empty(); 2];
         // 候補を置いたプロパティだけを、番号の順に書き出す
-        stable_sort(self.budget, self.touched.as_mut_slice(), |a, b| a < b)?;
-        // CSS の箱のプロパティの効く印（`inherit` は親の印。範囲の外の親は影の根の主の use で、分からないので効くとみなす。外側の
-        // 参照先が兼ねるときは、写しのない文書と同じに、文書の照合で済んでいるとみる）
+        stable_sort(self.budget, self.board.touched.as_mut_slice(), |a, b| a < b)?;
+        if self.vars.is_some() {
+            if n.ns == NS_SVG {
+                self.finish_pending(e)?;
+            }
+            self.board.cands.clear();
+            self.board.clear()?;
+            self.cur = NONE;
+            return Ok(());
+        }
+        // 範囲の外の親は影の根の主の use で、分からないので効くとみなす。外側の参照先が兼ねるときは、写しのない文書と同じに、
+        // 文書の照合で済んでいるとみる
         let parent_bits = match n.parent {
             NONE => 0,
             p if p >= self.base => self.box_bits.get(p.saturating_sub(self.base) as usize).copied().unwrap_or(0),
             _ if self.kind == Scope::Use => u8::MAX,
             _ => 0,
         };
-        let mut bits = 0u8;
-        let mut shadow = false;
-        // 幅と高さが属性だけで決まる要素
-        let nested = match n.local.of(self.input) {
-            b"use" | b"symbol" => true,
-            b"svg" => n.parent != NONE,
-            _ => false,
-        };
-        for k in 0..self.touched.len() {
+        let mut marks = Marks::new(e, &n, self.input, parent_bits);
+        for k in 0..self.board.touched.len() {
             self.budget.spend(cost::OP_STEP)?;
-            let Some(&id) = self.touched.get(k) else { continue };
-            let Some(s) = self.slots.get_mut(usize::from(id)) else { continue };
+            let Some(&id) = self.board.touched.get(k) else { continue };
+            let Some(s) = self.board.slots.get_mut(usize::from(id)) else { continue };
             s.set = 0;
             let spec = Specified { node: e, ..s.spec };
             if n.ns == NS_SVG {
-                if spec.pad[1] & DECL_UNSURE != 0 {
-                    if self.short.is_size(id) && nested {
-                        self.nested.unsure = first_node(self.nested.unsure, e);
-                    } else {
-                        self.unsure = first_node(self.unsure, e);
-                    }
-                }
-                self.nested.inherited |= spec.wide == WIDE_INHERIT && self.short.is_size(id);
-                // CSS の箱のプロパティで初期の値と同じ絵にならない値（と、それを `inherit` で受け継ぐもの）の印
-                if let Some(crate::style::props::Kind::CssBox(rule)) = prop(spec.prop).map(|p| p.kind) {
-                    let scope = rule.scope();
-                    if spec.wide == WIDE_NONE && spec.pad[0] & BOX_ON != 0 {
-                        bits |= scope;
-                    } else if spec.wide == WIDE_INHERIT {
-                        bits |= scope & parent_bits;
-                    }
-                }
-                // 文字の影（描かない。宣言した要素で 1 度だけ警告する）
-                shadow |= spec.pad[0] != 0
-                    && spec.wide == WIDE_NONE
-                    && prop(spec.prop)
-                        .is_some_and(|p| p.kind == crate::style::props::Kind::Byte(text::ByteRule::Shadow));
-                self.specs.push(spec)?;
+                marks.add(&self.board.short, &spec, &mut self.acc.unsure, &mut self.acc.nested);
+                self.acc.specs.push(spec)?;
             }
         }
-        self.touched.clear();
+        self.board.touched.clear();
         if let Some(x) = self.box_bits.get_mut(e.saturating_sub(self.base) as usize) {
-            *x = bits;
+            *x = marks.bits;
         }
-        // 描かずに警告する（根の箱は根でだけ効き、outline はどの要素にも効く。要素ごとに 1 度。ADR-113 (2)）
-        let applies = bits & crate::style::props::BOX_OUTLINE != 0
-            || (bits & crate::style::props::BOX_ROOT != 0 && n.parent == NONE)
-            || shadow;
-        if n.ns == NS_SVG && applies {
-            self.warns.push(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })?;
+        if let Some(w) = marks.warning(&n) {
+            self.acc.warns.push(w)?;
         }
         self.cur = NONE;
+        Ok(())
+    }
+
+    /// `var()` のある文書の要素：勝った値をそのまま書き（展開は後の段）、展開を待つ値の後ろに、戻る先になりうる候補を強い順に
+    /// 置く。カスタムプロパティの勝ちもここで選ぶ。
+    fn finish_pending(&mut self, e: u32) -> Result<(), Error> {
+        let budget = self.budget;
+        let Some(vars) = self.vars.as_deref() else { return Ok(()) };
+        let Board { slots, touched, cands, .. } = &mut self.board;
+        stable_sort(budget, cands.as_mut_slice(), |a, b| (a.id, a.slot.key()) < (b.id, b.slot.key()))?;
+        let cands = cands.as_slice();
+        // `at` から後ろの、`id` の候補の範囲の終わり
+        let run_end = |at: usize, id: u32| -> Result<usize, Error> {
+            let mut k = at;
+            while cands.get(k).is_some_and(|c| c.id == id) {
+                budget.spend(cost::OP_STEP)?;
+                k = k.saturating_add(1);
+            }
+            Ok(k)
+        };
+        let mut at = 0usize;
+        for &id in touched.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            let Some(s) = slots.get(usize::from(id)) else { continue };
+            self.acc.specs.push(Specified { node: e, ..s.spec })?;
+            self.acc.levels.push(s.key().level())?;
+            let end = run_end(at, u32::from(id))?;
+            let group = cands.get(at..end).unwrap_or(&[]);
+            at = end;
+            // 縦書きの組で決めた大きさは、戻る候補を持たない（勝てなければ書いていないのと同じ）
+            if s.spec.wide != WIDE_PENDING || s.spec.pad[2] & VERTICAL_SIZE != 0 {
+                continue;
+            }
+            // 戻る先は、sumie が読まない値なら次に弱い候補、`revert-layer` なら下の層でいちばん強い候補。展開を待たない候補で、
+            // それまでのどの `revert-layer` から見ても下の層のものに着けば、その先には戻らない
+            let mut floor = if reverts(vars, &s.spec) { s.key().level() } else { u32::MAX };
+            let mut any = floor != u32::MAX;
+            for c in group.iter().rev().skip(1) {
+                budget.spend(cost::OP_STEP)?;
+                self.acc.specs.push(Specified { node: e, ..c.slot.spec })?;
+                self.acc.levels.push(c.level)?;
+                if c.slot.spec.wide == WIDE_PENDING {
+                    if reverts(vars, &c.slot.spec) {
+                        floor = floor.min(c.level);
+                        any = true;
+                    }
+                } else if !any || c.level < floor {
+                    break;
+                }
+            }
+        }
+        // カスタムプロパティ：名前ごとに、いちばん強い候補と、それが `revert-layer` になりうるときに戻る候補
+        while let Some(&first) = cands.get(at) {
+            let end = run_end(at, first.id)?;
+            let group = cands.get(at..end).unwrap_or(&[]);
+            at = end.max(at.saturating_add(1));
+            let mut level = None;
+            for c in group.iter().rev() {
+                budget.spend(cost::OP_STEP)?;
+                if level.is_some_and(|l| c.level >= l) {
+                    continue;
+                }
+                self.acc.customs.push(Custom {
+                    name: c.id & !CUSTOM_ID,
+                    decl: c.slot.spec.value.start,
+                    unsure: u32::from(c.slot.spec.pad[1] & DECL_UNSURE),
+                })?;
+                if !reverts(vars, &c.slot.spec) {
+                    break;
+                }
+                level = Some(c.level);
+            }
+        }
         Ok(())
     }
 
@@ -1467,6 +1736,25 @@ impl Out<'_, '_> {
             {
                 continue;
             }
+            // `var()` のある属性の値（SVG の書き方の `transform` と `d` のほか）は、展開してから確かめる
+            if name != b"transform"
+                && name != b"d"
+                && let Some(vars) = self.vars.as_deref_mut()
+            {
+                match vars.attribute(buf, src, a.value, id, a.pos)? {
+                    Found::Plain => {}
+                    Found::Bad => {
+                        self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                        continue;
+                    }
+                    Found::Decl { no, important } => {
+                        let tier = if important { TIER_ATTR_IMPORTANT } else { TIER_ATTR };
+                        let key = Key { tier, idx: k as u32, ..Key::default() };
+                        self.board.offer(id, key, pending(e, id, src, ORIGIN_ATTR, no), None)?;
+                        continue;
+                    }
+                }
+            }
             let w = wide(buf, a.value, self.budget)?;
             let cx = Ctx { attr: true, unitless: true, viewport: self.viewport };
             if w.is_none() && !valid(p.kind, buf, a.value, cx, self.budget)? {
@@ -1483,14 +1771,14 @@ impl Out<'_, '_> {
                 pad: [0; 3],
             };
             // 属性の mask はまとめの文法（頭の層の画像と mode を分ける）
-            let rec = if w.is_none() { self.short.mask_rec(id, buf, a.value, true, self.budget)? } else { None };
+            let rec = if w.is_none() { self.board.short.mask_rec(id, buf, a.value, true, self.budget)? } else { None };
             // 文字の値のバイト（属性で読むのは `font-variant` と `text-decoration`）
-            let rec = if self.text && w.is_none() && rec.is_none() {
+            let rec = if self.board.text && w.is_none() && rec.is_none() {
                 text_rec(id, buf, a.value, cx, self.budget)?
             } else {
                 rec
             };
-            self.offer(id, Key { tier: 0, idx: k as u32, ..Key::default() }, spec, rec)?;
+            self.board.offer(id, Key { tier: TIER_ATTR, idx: k as u32, ..Key::default() }, spec, rec)?;
         }
         Ok(())
     }
@@ -1505,15 +1793,23 @@ impl Out<'_, '_> {
         })?;
         for (k, d) in list.as_slice().iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
-            let info = check_decl(buf, d, ORIGIN_STYLE, self.viewport, budget)?;
-            if info.prop == u16::MAX {
+            let info = match self.vars.as_deref_mut() {
+                Some(v) => declare(v, buf, src, d, ORIGIN_STYLE, n.pos, self.viewport, budget)?,
+                None => check_decl(buf, d, ORIGIN_STYLE, self.viewport, budget)?,
+            };
+            if info.prop == PROP_NONE {
                 continue;
             }
-            if info.ok == 0 {
+            if info.ok == DECL_BAD {
                 self.warn_invalid(Warn { pos: n.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;
             }
-            let tier = if d.important != 0 { 4 } else { 2 };
+            let tier = if d.important != 0 { TIER_STYLE_IMPORTANT } else { TIER_STYLE };
+            let key = Key { tier, idx: k as u32, ..Key::default() };
+            if info.ok == DECL_VAR {
+                self.offer_var(key, &info, src, ORIGIN_STYLE)?;
+                continue;
+            }
             let spec = Specified {
                 node: e,
                 value: d.value,
@@ -1523,34 +1819,121 @@ impl Out<'_, '_> {
                 wide: info.wide,
                 pad: [0; 3],
             };
-            // `style` 属性の `font` は長い名前の範囲を、`background` は色の範囲を、ここで（宣言ごとに 1 度）求める
-            let font = if self.short.font == Some(info.prop) && info.wide == WIDE_NONE {
-                let cx = Ctx { attr: false, unitless: false, viewport: self.viewport };
-                font_parts(buf, d.value, cx, budget)?.map(|p| FontRec::of(&p))
-            } else if self.short.background == Some(info.prop) && info.wide == WIDE_NONE {
-                crate::style::valid::background_color(buf, d.value, budget)?.map(FontRec::background)
-            } else if self.short.background_image == Some(info.prop) && info.wide == WIDE_NONE {
-                crate::style::valid::image_list(buf, d.value, false, budget)?.map(FontRec::image)
-            } else if info.wide == WIDE_NONE
-                && (Some(info.prop) == self.short.mask || Some(info.prop) == self.short.webkit_mask)
-            {
-                self.short.mask_rec(info.prop, buf, d.value, false, budget)?
-            } else if info.wide == WIDE_NONE {
-                match box_flag(info.prop, buf, d.value, budget)? {
-                    Some(flag) => Some(FontRec::image(flag)),
-                    None if self.text => {
-                        let unitless = prop(info.prop).is_some_and(|p| p.unitless);
-                        let cx = Ctx { attr: false, unitless, viewport: self.viewport };
-                        text_rec(info.prop, buf, d.value, cx, budget)?
-                    }
-                    None => None,
-                }
+            // まとめの長い名前の範囲などを、ここで（宣言ごとに 1 度）求める
+            let font = if info.wide == WIDE_NONE {
+                decl_rec(&self.board.short, self.board.text, self.viewport, info.prop, buf, d.value, budget)?
             } else {
                 None
             };
-            self.offer(info.prop, Key { tier, idx: k as u32, ..Key::default() }, spec, font)?;
+            self.board.offer(info.prop, key, spec, font)?;
         }
         Ok(())
+    }
+
+    /// `var()` のある宣言（`info.font` は [`Vars`] の番号）かカスタムプロパティを候補にする。
+    fn offer_var(&mut self, key: Key, info: &DeclInfo, src: u8, origin: u8) -> Result<(), Error> {
+        let no = info.font;
+        if info.prop == PROP_CUSTOM {
+            let name = self.vars.as_deref().map_or(NONE, |v| v.name(no));
+            return self.board.offer_custom(name, key, pending(self.cur, info.prop, src, origin, no));
+        }
+        self.board.offer(info.prop, key, pending(self.cur, info.prop, src, origin, no), None)
+    }
+}
+
+/// `var()` の展開を待つ宣言（`no` は [`Vars`] の番号）の指定の値。
+fn pending(node: u32, prop: PropertyId, src: u8, origin: u8, no: u32) -> Specified {
+    Specified { node, value: Span { start: no, end: no }, prop, src, origin, wide: WIDE_PENDING, pad: [0; 3] }
+}
+
+/// `var()` のある文書の宣言の確かめ：カスタムプロパティと `var()` のある宣言は [`Vars`] の表に入れ（[`DECL_VAR`]）、ほかは
+/// [`check_decl`] と同じ。`pos` は警告の位置。
+#[allow(clippy::too_many_arguments, reason = "宣言の文脈をまとめて渡す")]
+fn declare(
+    vars: &mut Vars<'_>,
+    text: &[u8],
+    src: u8,
+    d: &Decl,
+    origin: u8,
+    pos: u32,
+    viewport: bool,
+    budget: &Budget<'_>,
+) -> Result<DeclInfo, Error> {
+    let (prop, found) = if let Some(name) = vars.custom_name(text, d.name, d.name_escaped != 0)? {
+        (PROP_CUSTOM, vars.custom(text, src, d.value, name, pos)?)
+    } else {
+        if d.calls & CALL_VAR == 0 {
+            return check_decl(text, d, origin, viewport, budget);
+        }
+        let Some(id) = decl_prop(text, d, budget)? else {
+            return Ok(DeclInfo { prop: PROP_NONE, wide: 0, ok: DECL_BAD, font: NONE });
+        };
+        (id, vars.property(text, src, d.value, id, pos)?)
+    };
+    Ok(match found {
+        Found::Decl { no, .. } => DeclInfo { prop, wide: WIDE_PENDING, ok: DECL_VAR, font: no },
+        _ => DeclInfo { prop, wide: 0, ok: DECL_BAD, font: NONE },
+    })
+}
+
+/// 展開したら `revert-layer` になりうる宣言か（値の自分の字に `revert-layer` がある。カスタムプロパティの値が `revert-layer` に
+/// なることはないので、ほかの宣言の字からは来ない）。
+fn reverts(vars: &Vars<'_>, spec: &Specified) -> bool {
+    spec.wide == WIDE_PENDING && vars.reverts(spec.value.start)
+}
+
+/// 要素の決めた値から求める印：値の分からない条件・CSS の箱・文字の影。カスケードの終わりと、`var()` の展開のあとが使う。
+pub(crate) struct Marks {
+    node: u32,
+    /// 幅と高さが属性だけで決まる要素か
+    nested: bool,
+    /// 親の [`Marks::bits`]（`inherit` が受け継ぐ）
+    parent: u8,
+    /// CSS の箱のプロパティの効く印（`props::BOX_ROOT` など）
+    pub(crate) bits: u8,
+    shadow: bool,
+}
+
+impl Marks {
+    pub(crate) fn new(node: u32, n: &Node, input: &[u8], parent: u8) -> Marks {
+        let nested = match n.local.of(input) {
+            b"use" | b"symbol" => true,
+            b"svg" => n.parent != NONE,
+            _ => false,
+        };
+        Marks { node, nested, parent, bits: 0, shadow: false }
+    }
+
+    /// 決めた値 `spec` を見る。
+    pub(crate) fn add(&mut self, short: &Shorthands, spec: &Specified, unsure: &mut u32, nested: &mut NestedSize) {
+        if spec.pad[1] & DECL_UNSURE != 0 {
+            if short.is_size(spec.prop) && self.nested {
+                nested.unsure = first_node(nested.unsure, self.node);
+            } else {
+                *unsure = first_node(*unsure, self.node);
+            }
+        }
+        nested.inherited |= spec.wide == WIDE_INHERIT && short.is_size(spec.prop);
+        let kind = prop(spec.prop).map(|p| p.kind);
+        // CSS の箱のプロパティで初期の値と同じ絵にならない値（と、それを `inherit` で受け継ぐもの）の印
+        if let Some(Kind::CssBox(rule)) = kind {
+            let scope = rule.scope();
+            if spec.wide == WIDE_NONE && spec.pad[0] & BOX_ON != 0 {
+                self.bits |= scope;
+            } else if spec.wide == WIDE_INHERIT {
+                self.bits |= scope & self.parent;
+            }
+        }
+        // 文字の影（描かない。宣言した要素で 1 度だけ警告する）
+        self.shadow |= spec.pad[0] != 0 && spec.wide == WIDE_NONE && kind == Some(Kind::Byte(text::ByteRule::Shadow));
+    }
+
+    /// 描かずに警告するもの（根の箱は根でだけ効き、outline はどの要素にも効く。要素ごとに 1 度。ADR-113 (2)）。
+    pub(crate) fn warning(&self, n: &Node) -> Option<Warn> {
+        let applies = self.bits & crate::style::props::BOX_OUTLINE != 0
+            || (self.bits & crate::style::props::BOX_ROOT != 0 && n.parent == NONE)
+            || self.shadow;
+        (n.ns == NS_SVG && applies).then_some(Warn { pos: n.pos, kind: WarningKind::IgnoredProperty, pad: 0 })
     }
 }
 
@@ -1558,6 +1941,7 @@ impl MatchSink for Out<'_, '_> {
     fn element(&mut self, node: u32) -> Result<(), Error> {
         self.finish_element()?;
         self.cur = node;
+        self.board.svg = self.node().is_some_and(|n| n.ns == NS_SVG);
         Ok(())
     }
 
@@ -1575,17 +1959,24 @@ impl MatchSink for Out<'_, '_> {
             self.budget.spend(cost::OP_STEP)?;
             let Some(info) = self.infos.get(k as usize).copied() else { continue };
             let Some(d) = sheet.decls.as_slice().get(k as usize) else { continue };
-            if info.prop == u16::MAX || info.ok == 0 {
+            if info.prop == PROP_NONE || info.ok == DECL_BAD {
                 continue;
             }
             let important = d.important != 0;
             let key = Key {
-                tier: if important { 3 } else { 1 },
+                tier: if important { TIER_RULE_IMPORTANT } else { TIER_RULE },
                 layer: if important { u32::MAX.saturating_sub(rank) } else { rank },
                 spec,
                 order: r.order,
                 idx: k,
             };
+            self.board.rule_unsure = self.active.get(rule as usize).copied() == Some(COND_UNKNOWN);
+            if info.ok == DECL_VAR {
+                let r = self.offer_var(key, &info, SRC_SHEET, ORIGIN_RULE);
+                self.board.rule_unsure = false;
+                r?;
+                continue;
+            }
             let s = Specified {
                 node: self.cur,
                 value: d.value,
@@ -1596,9 +1987,8 @@ impl MatchSink for Out<'_, '_> {
                 pad: [0; 3],
             };
             let font = self.fonts.get(info.font as usize).copied();
-            self.rule_unsure = self.active.get(rule as usize).copied() == Some(COND_UNKNOWN);
-            let r = self.offer(info.prop, key, s, font);
-            self.rule_unsure = false;
+            let r = self.board.offer(info.prop, key, s, font);
+            self.board.rule_unsure = false;
             r?;
         }
         Ok(())

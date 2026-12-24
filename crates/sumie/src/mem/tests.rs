@@ -314,6 +314,36 @@ fn operations_spend_exactly_the_cost_formulas() {
     assert!(b.max_spend() < CANCEL_INTERVAL);
 }
 
+/// 自分の範囲を後ろに写す：中身は 1 度取り出して足すのと同じで、払いも `append_slice` と同じ。範囲の外は写さない。
+#[test]
+fn append_range_matches_append_slice() {
+    let (b, plain) = (budget(u64::MAX), budget(u64::MAX));
+    let mut v: MVec<'_, u32> = MVec::new(&b);
+    let mut w: MVec<'_, u32> = MVec::new(&plain);
+    let mut r = ChaCha::from_u64(8);
+    let first: Vec<u32> = (0..100).collect();
+    v.append_slice(&first).unwrap();
+    w.append_slice(&first).unwrap();
+    while v.len() < 300_000 {
+        let n = v.len() as u64;
+        let (at, end) = (r.below(n + 1) as usize, r.below(n + 9) as usize);
+        let part: Vec<u32> = v.as_slice().iter().copied().take(end).skip(at).collect();
+        v.append_range(at, end).unwrap();
+        w.append_slice(&part).unwrap();
+        assert!(v.as_slice() == w.as_slice(), "{at}..{end}");
+        assert_eq!((b.work(), b.peak(), b.bytes()), (plain.work(), plain.peak(), plain.bytes()), "{at}..{end}");
+        if v.len() < 100 {
+            break;
+        }
+    }
+    assert!(b.max_spend() < CANCEL_INTERVAL);
+    let small = budget(400);
+    let mut v: MVec<'_, u32> = MVec::new(&small);
+    v.append_slice(&first[..60]).unwrap();
+    assert!(matches!(v.append_range(0, 60), Err(Error::Limit(_))));
+    assert_eq!(v.len(), 60);
+}
+
 /// 数えた量より多く返すと印が立つ（二重に返したことを試験とファズで見つける）。
 #[test]
 fn over_release_is_flagged() {

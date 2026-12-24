@@ -401,6 +401,36 @@ fn css_path_ok(s: &[u8], a: crate::css::lex::Token, budget: &Budget<'_>) -> Resu
 /// 有限でない角度（`1e308turn`）も。Chrome は頭打ちにして受ける）を含む）。
 /// `@supports` では偽でなく分からない（Chrome は受けうる。ADR-106 (4)(b)。単位 3 の 9・10 回目のレビュー）。字句ごとに払う。
 pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    unread_but(s, range, &[], budget)
+}
+
+/// 壊れた値が、sumie が読まないので壊れた値にした形か（[`unread`] と同じ。sumie が引数まで読み切る色と変形の関数は、中に読まない
+/// ものがなければ、本当に壊れた値とみる）。
+pub(crate) fn unread_strict(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+    unread_but(s, range, READ_FUNCTIONS, budget)
+}
+
+/// sumie が引数まで読み切る関数（`rgb(from …)` のような元の色を取る形は読まない）。
+const READ_FUNCTIONS: &[&[u8]] = &[
+    b"rgb",
+    b"rgba",
+    b"hsl",
+    b"hsla",
+    b"matrix",
+    b"translate",
+    b"translatex",
+    b"translatey",
+    b"scale",
+    b"scalex",
+    b"scaley",
+    b"rotate",
+    b"skew",
+    b"skewx",
+    b"skewy",
+];
+
+/// [`unread`] の本体。`read` の関数は読み切るものとして、中の字句を見続ける。
+fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Result<bool, Error> {
     const OTHER_UNITS: &[&[u8]] =
         &[b"deg", b"grad", b"rad", b"turn", b"s", b"ms", b"hz", b"khz", b"dpi", b"dpcm", b"dppx", b"x", b"fr"];
     let budget = budget_ref(budget);
@@ -411,6 +441,7 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
         match t.kind {
             Tk::Eof => return Ok(false),
             Tk::Number | Tk::Percentage | Tk::Dimension if !t.finite => return Ok(true),
+            Tk::Ident if !read.is_empty() && ident_is(s, t.inner, t.escaped, b"from") => return Ok(true),
             Tk::Ident
                 if SYSTEM_COLORS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
                     || t.inner.of(s).get(..8).is_some_and(|h| h.eq_ignore_ascii_case(b"-webkit-")) =>
@@ -422,7 +453,8 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
             Tk::Function
                 if !ident_is(s, t.inner, t.escaped, b"url")
                     && !ident_is(s, t.inner, t.escaped, b"path")
-                    && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
+                    && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+                    && !read.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
             {
                 return Ok(true);
             }

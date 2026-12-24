@@ -29,8 +29,8 @@ use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX,
-    G_RY, G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
+    Axis, Base, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY,
+    G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::resources::Resources;
@@ -790,7 +790,7 @@ fn root_background(d: &Document<'_>, root: Option<&Computed>, budget: &Budget<'_
 /// ADR-97 (4)）。
 fn background_of(d: &Document<'_>, root: &Computed, budget: &Budget<'_>) -> Result<[f64; 4], Error> {
     let budget = budget_ref(budget);
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     // 画像の層（勝った background-image。まとめから分けたものは印で、長い名前は値を読む）：グラデーションと data: の画像は
     // まだ描かない（Chrome は描く。黙って違う絵にしない。ADR-101 (8)・ADR-102）
     if let Some(img) = lookup(b"background-image", false) {
@@ -1277,7 +1277,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     let in_clip = item.mode == MODE_CLIP;
     // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
     let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
-        let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let base = Base {
             default_font: d.font_size,
             root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -1904,7 +1904,7 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
             _ => o.sbox,
         }
     };
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let base = Base {
         default_font: d.font_size,
         root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -2043,7 +2043,7 @@ fn url_target(d: &Document<'_>, p: &CPaint, budget: &Budget<'_>) -> Result<Optio
     if p.kind != crate::style::computed::PAINT_URL {
         return Ok(None);
     }
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     href_target(d, bufs.of(p.src), p.href, p.escaped != 0, budget)
 }
 
@@ -2093,7 +2093,7 @@ fn open_filters(
     let budget = budget_ref(budget);
     let c = &item.computed;
     let decl = c.filter;
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(decl.src);
     let cx = FilterCx { attr: decl.origin == ORIGIN_ATTR, viewport: true };
     // 1 度目：並びの長さと url の数（読めない値は filter なし：カスケードが確かめたので来ない）
@@ -2428,7 +2428,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
 fn mask_type_alpha(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
     let Some(id) = lookup(b"mask-type", false) else { return Ok(false) };
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     for sp in d.styles.of(node) {
         budget.spend(cost::OP_STEP)?;
         if sp.prop != id || sp.wide != WIDE_NONE {
@@ -4394,7 +4394,7 @@ fn read_geometry<'b>(
     f32: bool,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(key.src);
     let span = Span::new(key.start as usize, key.end as usize);
     match key.kind {
@@ -4517,7 +4517,7 @@ fn dash_slot(
     {
         return Ok((s.a, s.pct != 0));
     }
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(key.src);
     let start = out.dashes.len();
     let mut v = Values::new(buf, Span::new(key.start as usize, key.end as usize), budget_ref(budget));

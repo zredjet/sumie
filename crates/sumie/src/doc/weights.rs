@@ -533,7 +533,8 @@ fn global_pass<'b>(
     styles: &Styles,
     budget: &'b Budget<'b>,
 ) -> Result<(Globals, PathCount, MVec<'b, SheetDecl>), Error> {
-    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet };
+    let subst = styles.expanded.as_slice();
+    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet, subst };
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
     let d_id = lookup(b"d", false);
@@ -716,7 +717,8 @@ pub(crate) fn node_weights<'b>(
     ids: u64,
     budget: &'b Budget<'b>,
 ) -> Result<NodeTables<'b>, Error> {
-    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet };
+    let subst = styles.expanded.as_slice();
+    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet, subst };
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
     let d_id = lookup(b"d", false);

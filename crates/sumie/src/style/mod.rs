@@ -9,6 +9,7 @@ pub(crate) mod computed;
 pub(crate) mod cond;
 pub(crate) mod props;
 pub(crate) mod shadow;
+pub(crate) mod subst;
 pub(crate) mod text;
 pub(crate) mod text_values;
 pub(crate) mod valid;

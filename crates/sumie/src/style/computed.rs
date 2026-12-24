@@ -23,7 +23,8 @@ use crate::geom::Chain;
 use crate::math;
 use crate::mem::Plain;
 use crate::style::cascade::{
-    ORIGIN_ATTR, SRC_SHEET, SRC_STORE, Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_UNSET,
+    ORIGIN_ATTR, SRC_INPUT, SRC_SHEET, SRC_STORE, SRC_SUBST, Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE,
+    WIDE_UNSET,
 };
 use crate::style::props::{PropertyId, lookup, prop};
 use crate::values::{self, Color, ColorValue, Fallback, Length, Matrix4, Paint, Transform, Unit, Values};
@@ -892,7 +893,7 @@ fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>)
             }
         } else {
             // CSS の箱のプロパティは描かない（警告は読む段のカスケードが出す。ADR-113 (2)）。縦書きの組の大きさだけを取っておく
-            if sp.pad[2] == crate::style::cascade::VERTICAL_SIZE
+            if sp.pad[2] & crate::style::cascade::VERTICAL_SIZE != 0
                 && let Some(k) = ids.vertical_size.iter().position(|g| id == *g)
                 && let Some(x) = p.vertical_size.get_mut(k)
             {
@@ -906,20 +907,24 @@ fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>)
     Ok(())
 }
 
-/// 指定の値の置き場（入力・XML の置き場・CSS の置き場）。
+/// 指定の値の置き場（入力・XML の置き場・CSS の置き場・`var()` を展開した文字の置き場）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bufs<'a> {
     pub(crate) input: &'a [u8],
     pub(crate) store: &'a [u8],
     pub(crate) sheet: &'a [u8],
+    pub(crate) subst: &'a [u8],
 }
 
 impl<'a> Bufs<'a> {
     pub(crate) fn of(&self, src: u8) -> &'a [u8] {
         match src {
-            SRC_SHEET => self.sheet,
+            SRC_INPUT => self.input,
             SRC_STORE => self.store,
-            _ => self.input,
+            SRC_SHEET => self.sheet,
+            SRC_SUBST => self.subst,
+            // 置き場は上の 4 つだけ
+            _ => &[],
         }
     }
 }

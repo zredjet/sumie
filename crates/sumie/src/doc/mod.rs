@@ -18,6 +18,7 @@ pub(crate) mod weights;
 use crate::budget::{Budget, Estimate};
 use crate::cancel::Cancel;
 use crate::cost;
+use crate::css::decl::CALL_VAR;
 use crate::css::matcher::Context;
 use crate::css::sheet::{Sheet, SheetBuilder};
 use crate::error::{Error, Stage};
@@ -25,9 +26,12 @@ use crate::limits::Limits;
 use crate::mem::{Frozen, MVec};
 use crate::report::{Report, ReportBuilder};
 use crate::style::ParseOptions;
-use crate::style::cascade::{SRC_SHEET, SRC_STORE};
-use crate::style::cascade::{Styles, cascade};
+use crate::style::cascade::{Styles, cascade, cascade_document, cascade_shadow, finish_shadow, finish_styles};
+use crate::style::computed::Bufs;
 use crate::style::cond::Env;
+use crate::style::shadow::{ShadowKey, UseRoot};
+use crate::style::subst;
+use crate::xml::lex::CALL_ESCAPED;
 use crate::xml::{self, KIND_ELEMENT, KIND_TEXT, NS_NONE, NS_SVG, XmlDoc};
 use fonts::FontDefaults;
 use ids::Ids;
@@ -137,6 +141,11 @@ impl<'s> Document<'s> {
         &self.styles
     }
 
+    /// 指定の値の置き場。
+    pub(crate) fn bufs(&self) -> Bufs<'_> {
+        value_bufs(&self.xml, self.input, &self.sheet, &self.styles)
+    }
+
     pub(crate) fn limits(&self) -> &Limits {
         &self.limits
     }
@@ -148,6 +157,11 @@ impl<'s> Document<'s> {
     pub(crate) fn refs(&self) -> &Refs {
         &self.refs
     }
+}
+
+/// 指定の値の置き場。
+pub(crate) fn value_bufs<'a>(doc: &'a XmlDoc, input: &'a [u8], sheet: &'a Sheet, styles: &'a Styles) -> Bufs<'a> {
+    Bufs { input, store: doc.store.as_slice(), sheet: sheet.text.as_slice(), subst: styles.expanded.as_slice() }
 }
 
 /// 勘定の見張りの値（ファズと試験が見る。`parse_watch`）。
@@ -206,12 +220,7 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
         size: media_size.known().map(|s| (s.width, s.height)),
         font_size: opts.style.font_size,
     };
-    let styles = cascade(&doc, svg, &sheet, &env, text, budget)?;
-    // 文書の大きさの em などは根の要素の文字の大きさで解く（usvg と同じ）
-    let root_font = root_font_size(&doc, svg, &sheet, &styles, opts.style.font_size, env.size, budget)?;
-    let size = if root_font == opts.style.font_size { media_size } else { size_rule(&doc, svg, root_font, budget)? };
-    let ids = Ids::build(&doc, svg, budget)?;
-    let styles = shadow_styles(styles, &doc, svg, &sheet, &env, &ids, budget)?;
+    let (styles, ids, size) = styled(&doc, svg, &sheet, &env, text, media_size, limits, budget)?;
     let refs = refs::build(&doc, svg, &sheet, &styles, &ids, opts.style.languages, budget)?;
     let (needs, images) = needs::needs(&doc, svg, &sheet, &styles, &refs, budget)?;
     let report = report(&doc, svg, &sheet, &styles, &refs, budget)?;
@@ -234,8 +243,64 @@ fn pipeline<'s>(svg: &'s [u8], opts: &ParseOptions<'_>, budget: &Budget<'_>) -> 
     })
 }
 
-/// use の中身を影の木の中で照らして、値の表に足す（文脈で効き方の変わる規則があるときだけ照らし直す。ADR-114 (8)）。
+/// カスケードと id の表と文書の大きさ（`media` は既定の文字の大きさで解いたもの）。`pipeline` の積み上げの枠を小さく保つため分ける。
+#[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 #[inline(never)]
+fn styled(
+    doc: &XmlDoc,
+    svg: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    text: bool,
+    media: SizeRule,
+    limits: &Limits,
+    budget: &Budget<'_>,
+) -> Result<(Styles, Ids, SizeRule), Error> {
+    // 文書の大きさの em などは根の要素の文字の大きさで解く（usvg と同じ）
+    let size = |styles: &Styles| -> Result<SizeRule, Error> {
+        let root_font = root_font_size(doc, svg, sheet, styles, env.font_size, env.size, budget)?;
+        if root_font == env.font_size { Ok(media) } else { size_rule(doc, svg, root_font, budget) }
+    };
+    // `var()` のある文書は、照らして展開した表を影の木まで 1 度に作る（use の中身は、use の場所の値に依る）
+    if calls_var(doc, svg, sheet, budget)? {
+        let ids = Ids::build(doc, svg, budget)?;
+        let styles = var_styles(doc, svg, sheet, env, text, &ids, limits, budget)?;
+        let size = size(&styles)?;
+        return Ok((styles, ids, size));
+    }
+    let styles = cascade(doc, svg, sheet, env, text, budget)?;
+    let size = size(&styles)?;
+    let ids = Ids::build(doc, svg, budget)?;
+    Ok((shadow_styles(styles, doc, svg, sheet, env, &ids, budget)?, ids, size))
+}
+
+/// 影の根の鍵・use ごとの影の根・照らす節（[`refs::layer_plan`]・[`refs::shadow_plan`]。文脈で照らし方の変わる規則がなければ
+/// None）。
+type ShadowPlan<'b> = (MVec<'b, ShadowKey>, MVec<'b, UseRoot>, Option<MVec<'b, u8>>);
+
+/// use の中身の影の木を照らす計画（ADR-114 (8)）。
+fn shadow_plan<'b>(
+    doc: &XmlDoc,
+    svg: &[u8],
+    sheet: &Sheet,
+    ids: &Ids,
+    budget: &'b Budget<'b>,
+) -> Result<Option<ShadowPlan<'b>>, Error> {
+    let plan = match crate::css::matcher::contextual(sheet, budget)? {
+        Context::None => return Ok(None),
+        Context::Layers => {
+            let (keys, uses, kept) = refs::layer_plan(doc, svg, ids, budget)?;
+            (keys, uses, Some(kept))
+        }
+        Context::Match { lang } => {
+            let (keys, uses) = refs::shadow_plan(doc, svg, sheet, ids, lang, budget)?;
+            (keys, uses, None)
+        }
+    };
+    Ok(if plan.0.is_empty() { None } else { Some(plan) })
+}
+
+/// use の中身の影の木を照らして `styles` に足す（ADR-114 (8)）。
 fn shadow_styles(
     styles: Styles,
     doc: &XmlDoc,
@@ -246,22 +311,90 @@ fn shadow_styles(
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
-    let (keys, uses, kept) = match crate::css::matcher::contextual(sheet, budget)? {
-        Context::None => return Ok(styles),
-        Context::Layers => {
-            let (keys, uses, kept) = refs::layer_plan(doc, svg, ids, budget)?;
-            (keys, uses, Some(kept))
-        }
-        Context::Match { lang } => {
-            let (keys, uses) = refs::shadow_plan(doc, svg, sheet, ids, lang, budget)?;
-            (keys, uses, None)
-        }
-    };
-    if keys.is_empty() {
-        return Ok(styles);
-    }
+    let Some((keys, uses, kept)) = shadow_plan(doc, svg, sheet, ids, budget)? else { return Ok(styles) };
     let (k, u, kept) = (keys.as_slice(), uses.as_slice(), kept.as_ref().map(MVec::as_slice));
     crate::style::cascade::add_shadow(styles, doc, svg, sheet, env, k, u, kept, budget)
+}
+
+/// 文書のどこかに `var()` があるか（規則の宣言か、属性の値。escape で書いた名前がありうる属性の値だけ、CSS の字句で読み直す）。
+fn calls_var(doc: &XmlDoc, input: &[u8], sheet: &Sheet, budget: &Budget<'_>) -> Result<bool, Error> {
+    if (sheet.calls | doc.calls) & CALL_VAR != 0 {
+        return Ok(true);
+    }
+    if doc.calls & CALL_ESCAPED == 0 {
+        return Ok(false);
+    }
+    for a in doc.attrs.as_slice() {
+        budget.spend(cost::OP_STEP)?;
+        let buf = if a.flags & xml::FLAG_IN_STORE != 0 { doc.store.as_slice() } else { input };
+        if subst::has_var(buf, a.value, budget)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `var()` のある文書のカスケード：宣言を照らして（`var()` のある宣言は展開を待つ印で置く）、文書の順に展開する。影の木の表も
+/// 同じたどりの中で、参照先の書いてある場所の値から展開する。
+#[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
+#[inline(never)]
+fn var_styles(
+    doc: &XmlDoc,
+    svg: &[u8],
+    sheet: &Sheet,
+    env: &Env,
+    text: bool,
+    ids: &Ids,
+    limits: &Limits,
+    budget: &Budget<'_>,
+) -> Result<Styles, Error> {
+    let budget = budget_ref(budget);
+    let mut vars = subst::Vars::new(budget);
+    let mut raw = cascade_document(doc, svg, sheet, env, text, Some(&mut vars), budget)?;
+    let plan = shadow_plan(doc, svg, sheet, ids, budget)?;
+    let shadow = match &plan {
+        Some((keys, _, kept)) => {
+            let kept = kept.as_ref().map(MVec::as_slice);
+            Some(cascade_shadow(
+                doc,
+                svg,
+                sheet,
+                env,
+                keys.as_slice(),
+                kept,
+                text,
+                raw.nested,
+                Some(&mut vars),
+                budget,
+            )?)
+        }
+        None => None,
+    };
+    let source = subst::Source {
+        doc,
+        input: svg,
+        sheet: sheet.text.as_slice(),
+        text,
+        viewport: env.size.is_some(),
+        limit: limits.expanded_bytes,
+    };
+    let table = shadow.as_ref().map(|(roots, raw)| subst::ShadowTable {
+        roots: roots.as_slice(),
+        raw,
+        // `@layer` の順だけのための影の木では、外の親の箱は文書の照合で済んでいるとみる（`Scope::Merged`）
+        outer: if plan.as_ref().is_some_and(|p| p.2.is_some()) { 0 } else { u8::MAX },
+    });
+    let out = subst::expand(source, vars, &mut raw, table, budget)?;
+    drop(raw);
+    let subst = subst::exact(out.text, budget)?;
+    let styles = finish_styles(out.doc, subst, doc, svg, text, budget)?;
+    match (plan, shadow) {
+        (Some((_, uses, _)), Some((roots, raw))) => {
+            drop(raw);
+            finish_shadow(styles, roots, out.shadow, uses.as_slice(), budget)
+        }
+        _ => Ok(styles),
+    }
 }
 
 /// 根の要素の文字の大きさ（px）。計算した値と同じ求め方（`style::computed::compute`。言葉・em・%・rem は既定の文字の大きさ、
@@ -275,7 +408,7 @@ fn root_font_size(
     media: Option<(f64, f64)>,
     budget: &Budget<'_>,
 ) -> Result<f64, Error> {
-    use crate::style::computed::{Base, Bufs, Computed, PropIds, compute};
+    use crate::style::computed::{Base, Computed, PropIds, compute};
     let initial = Computed::initial(default);
     let base = Base {
         default_font: default,
@@ -286,7 +419,7 @@ fn root_font_size(
         outermost: true,
         content_sized: false,
     };
-    let bufs = Bufs { input, store: doc.store.as_slice(), sheet: sheet.text.as_slice() };
+    let bufs = value_bufs(doc, input, sheet, styles);
     let c = compute(&initial, styles.of(0), &PropIds::new(), &bufs, &base, budget)?;
     Ok(c.font_size)
 }
@@ -401,6 +534,7 @@ fn report(
     let budget = budget_ref(budget);
     let notes = sheet.notes.as_slice();
     let ref_notes = refs.notes.as_slice();
+    let bufs = value_bufs(doc, input, sheet, styles);
     // 数える（覚えごとに払う）
     let mut unread = 0usize;
     let mut href_bytes = 0usize;
@@ -421,11 +555,7 @@ fn report(
             // escape を解いて載せるものは、解いた長さで数える（`\0` は U+FFFD の 3 バイトになり、生より長い。文書の 3 回目の
             // レビュー）
             let len = if n.escaped != 0 {
-                let buf = match n.src {
-                    SRC_SHEET => sheet.text.as_slice(),
-                    SRC_STORE => doc.store.as_slice(),
-                    _ => input,
-                };
+                let buf = bufs.of(n.src);
                 let mut k = 0usize;
                 for c in crate::css::lex::decode_string(buf, n.href, budget) {
                     k = k.saturating_add(crate::css::select::utf8_pub(c?).1);
@@ -460,11 +590,7 @@ fn report(
     for n in ref_notes {
         budget.spend(cost::OP_STEP)?;
         if n.unread != 0 {
-            let buf = match n.src {
-                SRC_SHEET => sheet.text.as_slice(),
-                SRC_STORE => doc.store.as_slice(),
-                _ => input,
-            };
+            let buf = bufs.of(n.src);
             if n.escaped != 0 {
                 // CSS の url の escape を解いた形で報告する（`@import` と同じ。文書の 1 回目のレビュー）
                 scratch.clear();

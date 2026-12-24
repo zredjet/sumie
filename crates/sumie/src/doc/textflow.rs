@@ -184,7 +184,7 @@ pub(crate) fn text_flow<'b>(
         d,
         item,
         ids,
-        bufs: Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() },
+        bufs: d.bufs(),
         base: start.base,
         budget,
         out: TextFlow {
