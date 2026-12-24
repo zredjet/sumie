@@ -81,7 +81,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   gen-heavy [--small] [--out local/heavy]                                重い入力を作る（architecture.md §10。--small は文字の入力の
                                                                          小さい版だけ）
   kura-compat --kura <一覧> [--dir <SVG の根>]                           Kura の SvgCodec の結果と照らす（NFR-10）
-  render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
+  render [--fonts none|system|<フォルダ>] [--scale N] <in.svg> <out.png> …  sumie で描く（整数の倍率。入力と出力の組をいくつでも）
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
   check-aat [--fonts system|assets|none|<フォルダ>] [--filter 名の一部] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]   AAT の組版を hb-shape と harfrust で照らす（M5 の単位 K と M6 の単位 M。assets は macOS があとから落とす書体。LC_ALL=en_US.UTF-8 が要る）
   check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges] [--against skrifa [--jobs N]] | --hostile [--repeat N]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）。--against skrifa は、名前・値・全部の字の字形を skrifa と照らし、違いがあれば誤り。--hostile は、手間を使い切ろうとする自作の書体で、1 単位が 2 ns を超えないかを見る
@@ -160,19 +160,37 @@ fn main() {
 
 /// sumie で描いて PNG に書く（乗算済みの RGBA8 をそのまま。断れば理由を書いて誤り）。
 fn render_cmd(args: &[String]) -> Result<(), String> {
-    corpus::check_args(args, &["--scale"], &[], 2)?;
-    let input = PathBuf::from(args.first().ok_or("入力の SVG")?);
-    let output = PathBuf::from(args.get(1).ok_or("出力の PNG")?);
+    corpus::check_args(args, &["--scale", "--fonts"], &[], usize::MAX)?;
     let scale = corpus::num_arg::<u32>(args, "--scale", 1)?.max(1);
-    let svg = std::fs::read(&input).map_err(|e| e.to_string())?;
-    match compare_sumie::render_sumie(&svg, scale) {
-        compare_sumie::Drawn::Image(img, _) => {
-            image::write_png(&output, &img)?;
-            println!("{}×{}", img.w, img.h);
-            Ok(())
+    let fonts = gate_fonts::GateFonts::parse(corpus::arg(args, "--fonts").unwrap_or("none"))?;
+    let with = fonts.as_ref().map_or(gate_fonts::SumieInput::no_fonts(), |f| f.sumie());
+    // 引数の値を除いた、入力と出力の組の並び（書体は 1 度だけ読む）
+    let mut paths = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a.starts_with("--") {
+            it.next();
+        } else {
+            paths.push(PathBuf::from(a));
         }
-        compare_sumie::Drawn::Excluded(r) | compare_sumie::Drawn::Refused(r) => Err(r),
     }
+    if paths.is_empty() || paths.len() % 2 != 0 {
+        return Err("入力の SVG と出力の PNG の組".into());
+    }
+    let mut refused = Vec::new();
+    for pair in paths.as_chunks::<2>().0 {
+        let svg = std::fs::read(&pair[0]).map_err(|e| format!("{}：{e}", pair[0].display()))?;
+        match compare_sumie::render_sumie_with(&svg, scale, &with) {
+            compare_sumie::Drawn::Image(img, _) => {
+                image::write_png(&pair[1], &img)?;
+                println!("{}×{}", img.w, img.h);
+            }
+            compare_sumie::Drawn::Excluded(r) | compare_sumie::Drawn::Refused(r) => {
+                refused.push(format!("{}：{r}", pair[0].display()));
+            }
+        }
+    }
+    if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
 }
 
 fn oracle_cmd(args: &[String]) -> Result<(), String> {

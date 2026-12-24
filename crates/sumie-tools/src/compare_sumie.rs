@@ -1149,7 +1149,7 @@ pub(crate) fn render_sumie(svg: &[u8], k: u32) -> Drawn {
 }
 
 /// sumie で描く（倍率 `k`。読みの設定と書体は `with`）。
-fn render_sumie_with(svg: &[u8], k: u32, with: &SumieInput<'_>) -> Drawn {
+pub(crate) fn render_sumie_with(svg: &[u8], k: u32, with: &SumieInput<'_>) -> Drawn {
     let refused = |e: String| {
         if EXPECTED_REFUSALS.iter().any(|x| e.contains(x)) {
             Drawn::Excluded(format!("例外の断り（ADR-78 (4)）：{e}"))
