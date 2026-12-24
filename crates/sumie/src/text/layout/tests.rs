@@ -977,6 +977,24 @@ fn text_length_stretches_own_pieces() {
 
 /// 打ち消し合って 0 になる長さは、丸めの誤差が残っても割らない（書いていないのと同じ）。
 #[test]
+fn children_end_with_their_parents() {
+    // 木からは来ない範囲（親の終わりをはみ出す子）でも、`rotate` と、`textLength` の入れ子は、親の終わりで止まる
+    let of = |parent: At, child: At| {
+        let l = lay(&Case::new("abcd", &[at_chars(0, 4), parent, child]));
+        (l.glyphs.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), l.pieces.iter().map(|p| p.rotate).collect::<Vec<_>>())
+    };
+    let parent = at_chars(0, 3);
+    let turned = |to: u32| of(parent, at_chars(1, to).rotate(&[30.0]));
+    assert_eq!(turned(4), turned(3));
+    assert_eq!(turned(4).1, [0.0, 30.0, 30.0]);
+    for fit in [LengthFit::Spacing, LengthFit::SpacingAndGlyphs] {
+        let parent = parent.length(60.0, fit);
+        let long = |to: u32| of(parent, at_chars(1, to).length(100.0, fit));
+        assert_eq!(long(4), long(3), "{fit:?}");
+    }
+}
+
+#[test]
 fn text_length_ignores_widths_that_cancel_out() {
     // 1 字目のかけらが左へ進み、残りの字のかけらが続く：左の端も右の端も、2 つ目のかけらの始め
     let stretched = LengthFit::SpacingAndGlyphs;
