@@ -523,6 +523,12 @@ fn a_tiny_subpath_keeps_its_short_chords() {
     let tiny = path("M0 0h1z", &at(1.05e9, 1.0, -0.4375), "transform=\"translate(47.3566 40.5) scale(1.143e-8)\"");
     let big = path("M0 0h.001z", &at(12.0015, 0.001, -0.0004375), "transform=\"translate(47.3566 40.5)\"");
     assert!(furthest(&tiny, &big) <= 8);
+    // `non-scaling-stroke` でも同じ（3e-5 画素の道と 1e-3 画素の道）
+    let screen = |k: f64| {
+        let at = format!("{} vector-effect=\"non-scaling-stroke\"", at(12.0, k, -0.4375 * k));
+        path(&format!("M23.5 20.25h{}z", k / 2.0), &at, "transform=\"scale(2)\"")
+    };
+    assert!(furthest(&screen(3e-5), &screen(1e-3)) <= 8);
     // 残した短い線分の長さを 2 度数えない（数えると、斜めの辺から 2 本目が始まる）
     let square = |d: &str, w: f64, k: f64, wrap: &str| {
         let at = format!("stroke-width=\"{w}\" stroke-linecap=\"square\" stroke-dasharray=\"{k} {}\"", k * 3.0);
