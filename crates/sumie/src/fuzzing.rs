@@ -6962,7 +6962,8 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
 fn settle_layout(budget: &Budget<'_>, r: Result<Check, Error>, open: bool, out: &mut TextLayoutOutcome) {
     out.check = match r {
         Ok(Check::Violation(v)) => Check::Violation(v),
-        Err(Error::Limit(_)) if open => Check::Violation("広い上限で断った"),
+        // 本物のメモリ不足は、断ってよい
+        Err(Error::Limit(l)) if open && l.resource != Resource::Allocator => Check::Violation("広い上限で断った"),
         _ if budget.over_released() || budget.bytes() != 0 => Check::Violation("数えた確保を返し違えた"),
         _ if budget.max_spend() >= CANCEL_INTERVAL => Check::Violation("1 回の払いが中止の間隔を超えた"),
         Err(Error::Limit(_)) => {
@@ -7324,8 +7325,10 @@ fn verify_layout<'b>(
     let Some(naive) = naive_layout(budget, input, shaped, place)? else { return Ok(Check::Ok) };
     (out.compared, out.fitted) = (true, fitted);
     out.indented = (0u32..).zip(chars).take(4).any(|(i, _)| splits_after_indent(input, place, i));
+    // 素朴な側が NaN を返しても、合ったことにしない
+    let apart = |a: f64, b: f64, most: f64| (a - b).is_nan() || math::max(a - b, b - a) > most;
     let mut sizes = laid.runs.as_slice().iter().zip(naive.sizes.as_slice());
-    if naive.sizes.len() != laid.runs.len() || sizes.any(|(r, n)| math::max(r.size - n, n - r.size) > 1e-9) {
+    if naive.sizes.len() != laid.runs.len() || sizes.any(|(r, &n)| apart(r.size, n, 1e-9)) {
         return Ok(Check::Violation("区切りの大きさが、素朴な求め方と違う"));
     }
     if naive.points.len() != laid.glyphs.len() {
@@ -7334,9 +7337,9 @@ fn verify_layout<'b>(
     if naive.pieces.len() != laid.pieces.len() || naive.cells.len() != laid.cells.len() {
         return Ok(Check::Violation("かけらかまとまりの数が、素朴な求め方と違う"));
     }
-    let far = |a: f64, b: f64| math::max(a - b, b - a) > 1e-5 + naive.reach * 1e-14;
+    let far = |a: f64, b: f64| naive.reach.is_nan() || apart(a, b, 1e-5 + naive.reach * 1e-14);
     // かけらの中の長さは、寄せにも `textLength` にも動かされない：送りの丸め方（1/65,536 px）が違えば分かるように、細かく見る
-    let off = |a: f64, b: f64| math::max(a - b, b - a) > 1e-9 * (1.0 + math::max(b, -b));
+    let off = |a: f64, b: f64| apart(a, b, 1e-9 * (1.0 + math::max(b, -b)));
     for (p, n) in laid.pieces.as_slice().iter().zip(naive.pieces.as_slice()) {
         if (p.chars.from, p.chars.to) != (n.from, n.to) {
             return Ok(Check::Violation("かけらの字が、素朴な求め方と違う"));
@@ -7651,7 +7654,8 @@ fn place_written(
 }
 
 /// 文字の位置の、段 × 字の素朴な求め方（字ごとに要素を全部見て、`textLength` は要素ごとに字を全部動かす）。桁が落ちて比べられない
-/// （`textLength` が 1 万倍を超えて伸ばす）ときは `None`。
+/// （`textLength` が 1 万倍を超えて伸ばす）ときは `None`。字形の前の `trak` の回数（`RunGlyph::tracks`）と倍率は本体と同じ値を
+/// 読むので、その間違いはここでは分からない（組版の側のゴールデンと試験、`limits_are_fixed` が見る）。
 fn naive_layout<'b>(
     budget: &'b Budget<'b>,
     input: &crate::text::input::TextInput<'_>,

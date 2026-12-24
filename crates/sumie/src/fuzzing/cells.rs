@@ -422,6 +422,30 @@ pub fn lay_texts_with(
     out
 }
 
+/// 並べ方が組みの結果に求めること：字と字形を隙間なく覆う・まとまりは並びの頭から順・位置の付いた字と組みを切る字は並びの頭だけ。破れると、本体と
+/// 素朴な求め方が同じ値を読み落として、比べでは分からない。
+fn broken_runs(chars: &[TextChar], shaped: &ShapedText<'_>) -> Option<&'static str> {
+    let (mut next, mut glyphs) = (0u32, 0u32);
+    for r in shaped.runs.as_slice() {
+        if r.chars.from != next || r.chars.to <= next || r.glyphs.from != glyphs || r.glyphs.to < glyphs {
+            return Some("並べる組みに、隙間か重なりがある");
+        }
+        (next, glyphs) = (r.chars.to, r.glyphs.to);
+        if r.chars.of(chars).iter().skip(1).any(|c| c.placed || c.apart) {
+            return Some("組みを切る字が、並べる並びの途中にある");
+        }
+        let mut last = r.chars.from;
+        for (k, g) in r.glyphs.of(shaped.glyphs.as_slice()).iter().enumerate() {
+            if g.cluster < last || g.cluster >= r.chars.to || k == 0 && g.cluster != last {
+                return Some("並べるまとまりの順が崩れた");
+            }
+            last = g.cluster;
+        }
+    }
+    let whole = |n: usize, to: u32| u32::try_from(n).ok() == Some(to);
+    (!(whole(chars.len(), next) && whole(shaped.glyphs.len(), glyphs))).then_some("並べる組みが、全部を覆わない")
+}
+
 fn run_lay_texts<'b>(
     budget: &'b Budget<'b>,
     fonts: &crate::FontSet,
@@ -487,6 +511,9 @@ fn run_lay_texts<'b>(
     if shaped.runs.is_empty() {
         // 書体が 1 つもない
         return Ok(Check::Ok);
+    }
+    if let Some(v) = broken_runs(input.chars, &shaped) {
+        return Ok(Check::Violation(v));
     }
     let before = Before::of(budget);
     let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
