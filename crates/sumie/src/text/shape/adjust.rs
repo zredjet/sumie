@@ -36,7 +36,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         if metric == AdjustMetric::None {
             return Ok(1.0);
         }
-        let own = self.aspect(docs.variations, (item.face, coords, item.marks & SYNTH), metric)?;
+        let own = self.aspect_of(docs.variations, (item.face, coords, item.marks & SYNTH), metric)?;
         let numbers = docs.book.numbers(input, docs.selector, style)?;
         let font = numbers.font(input, docs.selector, style)?;
         let main = font.main;
@@ -45,7 +45,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         } else {
             let at = self.item_coords((docs.book, docs.variations), input, (main, false), style, &numbers)?;
             let synth = synth_marks(docs.selector.style(main, &font), style);
-            self.aspect(docs.variations, (main, at, synth), metric)?
+            self.aspect_of(docs.variations, (main, at, synth), metric)?
         };
         let used = if item.substitute { own } else { first };
         let value = if style.adjust_from_font { first } else { f64::from(single(style.adjust)) };
@@ -68,7 +68,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let (mut scale, mut aspect) = (1.0, 1.0);
         if metric != AdjustMetric::None {
             let synth = synth_marks(docs.selector.style(face, &font), style);
-            aspect = self.aspect(docs.variations, (face, coords, synth), metric)?;
+            aspect = self.aspect_of(docs.variations, (face, coords, synth), metric)?;
             if !style.adjust_from_font {
                 scale = f64::from(single(style.adjust)) / aspect;
             }
@@ -77,7 +77,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
     }
 
     /// 書体の寸法（1 em に対する比。いつも正）。
-    fn aspect(
+    fn aspect_of(
         &mut self,
         variations: &mut Variations<'b>,
         (no, coords, synth): (FaceNo, CoordsNo, u32),

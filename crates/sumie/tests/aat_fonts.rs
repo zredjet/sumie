@@ -12,8 +12,8 @@
 
 use std::sync::Arc;
 
-use sumie::fuzzing::{AatInput, Check, ShapedGlyph, aat_shape};
-use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
+use sumie::fuzzing::{AatInput, Check, ShapeInput, ShapeMethod, ShapedGlyph, aat_shape, shape_run};
+use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
 
 struct Font(FontSet);
 

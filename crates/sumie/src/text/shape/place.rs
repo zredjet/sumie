@@ -15,7 +15,6 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::GlyphId;
 use crate::mem::{MVec, Plain};
-use crate::text::aat::DELETED;
 use crate::text::buffer::{Glyph, GlyphPos, HIDDEN, IGNORABLE};
 use crate::text::ot::gdef::{Combining, LIGATURE};
 
@@ -87,7 +86,7 @@ struct Stack {
     bottom: i32,
 }
 
-/// 記号を置く。`gap` は積む間、`pull` は、箱の読めない基の後ろの記号を、0 にした送りの分だけ左へずらすか、`class` は字形のもとの字の結合のクラス、`size` は字形の箱（読めなければ `None`。その字形には置かず、置かない）。
+/// 記号を置く。`gap` は積む間、`pull` は、箱の読めない基の後ろの記号を、0 にした送りの分だけ左へずらすか、`class` は字形のもとの字の結合のクラス（消した字形なら `None`）、`size` は字形の箱（読めなければ `None`。その字形には置かず、置かない）。
 /// 送りは、カーニングと見えない字の分まで決まっていること。
 ///
 /// 返すのは、字形ごとの、置いた先の字形の番号（置かなければ自分。1 つも置かなければ空。[`super::Placed`] の `roots`）。
@@ -96,7 +95,7 @@ pub(super) fn set_marks<'b>(
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
     (gap, pull): (i32, bool),
-    class: impl Fn(&Glyph) -> u8,
+    class: impl Fn(&Glyph) -> Option<u8>,
     mut size: impl FnMut(GlyphId) -> Result<Option<GlyphBox>, Error>,
 ) -> Result<MVec<'b, u32>, Error> {
     let mut roots: MVec<'b, u32> = MVec::new(budget);
@@ -115,9 +114,9 @@ pub(super) fn set_marks<'b>(
         budget.spend(cost::SHAPE_CHAR)?;
         roots.push(u32::try_from(k).unwrap_or(u32::MAX))?;
         // 消した字形（`morx` の合字の 2 つ目からの部品など）は、もとの字が記号でも、見えない字と同じに扱う
-        let gone = g.id == DELETED;
-        let mark = is_combining(g) && !gone;
-        let hidden = gone || g.flags & (IGNORABLE | HIDDEN) != 0;
+        let ccc = class(g);
+        let mark = is_combining(g) && ccc.is_some();
+        let hidden = ccc.is_none() || g.flags & (IGNORABLE | HIDDEN) != 0;
         if !mark && (!hidden || (now.is_none() && !lost)) {
             let found = size(g.id)?;
             lost = found.is_none();
@@ -140,12 +139,11 @@ pub(super) fn set_marks<'b>(
             }
             continue;
         };
-        let ccc = class(g);
-        if mark
-            && ccc != 0
-            && let Some(own) = size(g.id)?
-        {
-            (p.x_offset, p.y_offset) = stack.seat(g, own, ccc, gap);
+        if mark && let Some(ccc) = ccc.filter(|&c| c != 0) {
+            // 箱の読めない記号は、基の字形の原点へ（描くものはない。`hb-shape` 15.2.0）
+            let pen = stack.pen;
+            (p.x_offset, p.y_offset) =
+                size(g.id)?.map_or((pen.saturating_neg(), 0), |own| stack.seat(g, own, ccc, gap));
             (p.x_advance, p.y_advance) = (0, 0);
             if let Some(root) = roots.last_mut() {
                 *root = u32::try_from(stack.base).unwrap_or(u32::MAX);

@@ -544,16 +544,12 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let each = if item.single { 1 } else { len.max(1) };
         let mut from = 0usize;
         let mut tracks = 0u32;
-        // 右から左の字と、`morx` の並べ替え・挿入のある区切りは、描かずに断る（M6）
-        const REFUSED: u32 = marks::LATER_BIDI | marks::LATER_REORDER;
-        while from < len && found & REFUSED == 0 {
+        // 右から左の字のある区切りは、描かずに断る（M6）
+        while from < len && found & marks::LATER_BIDI == 0 {
             let to = from.saturating_add(each).min(len);
             let part = RunPart { from, to, keep };
             found |= self.shape_part(docs.variations, &way, plan, part, &mut tracks, &mut out.glyphs)?;
             from = to;
-        }
-        if found & REFUSED != 0 {
-            out.glyphs.truncate(glyphs_from);
         }
         // 並びの頭の字の字形がなければ（書体が消した字・大文字にすると落ちる印）、そのまとまりは次の字形に移す
         let head = keep.from.max(item.chars.from);
@@ -655,21 +651,20 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 置き換え
         let first = way.parts.first();
         if let Some(morx) = way.parts.morx {
-            let asked = aat::feature::Asked { wanted: way.wanted, lang: way.lang, ltag: way.parts.ltag };
+            let asked = aat::feature::Asked { wanted: way.wanted, lang: way.lang, ltag: way.parts.ltag, rtl: false };
             let count = way.parts.face.record().glyphs;
-            match aat::morx::substitute(morx, count, &asked, &mut buffer, &mut steps, budget)? {
-                aat::morx::Done::All | aat::morx::Done::Stopped => {}
-                aat::morx::Done::Later => return Ok(marks::LATER_REORDER),
-            }
-            if first == FirstWay::Gpos {
-                aat::finish(&mut buffer, &mut MVec::new(budget))?;
-            }
+            // 途中でやめたか（偽）は、下の `capped` で見る
+            aat::morx::substitute(morx, count, &asked, &mut buffer, &mut steps, budget)?;
             // 字形の分類は、置き換えたあとの字形で付け直す（消した字形は、消える前の字形で）
             for k in 0..buffer.rest() {
                 let Some(g) = buffer.ahead_mut(k) else { break };
                 let mut seen = Glyph { id: classed(g), ..*g };
                 way.parts.layout.classify(budget, &mut seen, combining_of(g.flags))?;
                 g.flags = seen.flags;
+            }
+            // 分類を引く番号の写しは、ここで空になる（残すと、GPOS が合字の結びと読む）
+            if first == FirstWay::Gpos {
+                aat::finish(&mut buffer, &mut MVec::new(budget))?;
             }
         } else {
             gsub::substitute(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice(), &mut buffer)?;
@@ -705,7 +700,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             pos.push(GlyphPos { x_advance: advance, ..GlyphPos::default() })?;
             extra.push(rest)?;
             // 消した字形は送りがないので、`trak` の回数にも入らない（`hb-shape` は、結ばれた字形を戻す和にだけ 1 と数え、相手から離す）
-            let takes = g.id != DELETED && (k == 0 || g.flags & INNER == 0) && g.flags & IGNORABLE == 0;
+            let takes = !way.parts.removes(g) && (k == 0 || g.flags & INNER == 0) && g.flags & IGNORABLE == 0;
             owns.push((way.tracked && takes).into())?;
         }
 
@@ -785,7 +780,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let gap = i32::from(way.parts.face.record().upem).checked_div(16).unwrap_or(0);
             let class = |g: &Glyph| {
                 let k = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
-                k.map_or(0, |n| props(n.c).ccc())
+                (!way.parts.removes(g)).then(|| k.map_or(0, |n| props(n.c).ccc()))
             };
             place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull), class, |id| {
                 boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords, way.synth), id)
@@ -806,6 +801,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 計画と同じ 1 つなので、頭打ちは分けずに見る
         let capped = steps.exhausted() || buffer.capped() || plan.complex();
         let done = Placed {
+            parts: &way.parts,
             glyphs: buffer.glyphs(),
             pos: pos.as_slice(),
             roots: roots.as_slice(),
@@ -1168,7 +1164,8 @@ impl<'b> Boxes<'b> {
         (no, coords, synth): (FaceNo, CoordsNo, u32),
         id: GlyphId,
     ) -> Result<Option<GlyphBox>, Error> {
-        if id == DELETED {
+        // 消した字形も、書体の字形の数の外
+        if id.0 >= parts.face.record().glyphs {
             return Ok(None);
         }
         if let Some(known) = self.known.get(&[no.0, coords.0, synth, id.0.into()])? {
@@ -1199,7 +1196,8 @@ impl<'b> Boxes<'b> {
 }
 
 /// 位置の決まった並び。どれも同じ数（`roots` は、結びがなければ空）。
-struct Placed<'x> {
+struct Placed<'x, 'a> {
+    parts: &'x FaceParts<'a>,
     glyphs: &'x [Glyph],
     pos: &'x [GlyphPos],
     roots: &'x [u32],
@@ -1208,7 +1206,7 @@ struct Placed<'x> {
     owns: &'x [i32],
 }
 
-impl Placed<'_> {
+impl Placed<'_, '_> {
     /// 残す字形を `out` に書く。送りとずれは `fine` 倍し、結ばれた字形は、間の端数と `trak` の分だけ元へ戻す。
     fn write(
         &self,
@@ -1233,7 +1231,7 @@ impl Placed<'_> {
         let rows = self.glyphs.iter().zip(self.pos).zip(self.extra.iter().zip(self.owns));
         for (k, ((g, p), (&extra, &own))) in rows.enumerate() {
             budget.spend(cost::SHAPE_CHAR)?;
-            if g.id == DELETED || g.cluster < keep.from || g.cluster >= keep.to {
+            if self.parts.removes(g) || g.cluster < keep.from || g.cluster >= keep.to {
                 continue;
             }
             let root = self.roots.get(k).and_then(|&r| usize::try_from(r).ok()).filter(|&r| r != k);

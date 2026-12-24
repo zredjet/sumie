@@ -13,6 +13,7 @@ use crate::error::Error;
 use crate::font::basic::Face;
 use crate::font::sfnt::{Table, Tag};
 use crate::text::aat;
+use crate::text::buffer::Glyph;
 use crate::text::ot::Layout;
 use crate::text::ot::plan::Side;
 use crate::unicode::Script;
@@ -117,6 +118,11 @@ pub(super) struct FaceParts<'a> {
 }
 
 impl<'a> FaceParts<'a> {
+    /// 並びから取り除く字形か。`morx` のない書体では、[`aat::gone`] の見る `Glyph::lig` は合字の部分の番号なので、見ない。
+    pub(super) fn removes(&self, g: &Glyph) -> bool {
+        g.id == aat::DELETED || (self.morx.is_some() && aat::gone(g))
+    }
+
     pub(super) fn new(
         budget: &Budget<'_>,
         face: Face<'a>,

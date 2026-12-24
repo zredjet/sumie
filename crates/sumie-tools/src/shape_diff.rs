@@ -325,7 +325,7 @@ impl Engine for Sumie {
             };
             match shaped {
                 Ok(true) => Ok(out),
-                // 右から左の字と、`morx` の並べ替えは M6
+                // 右から左の字は M6
                 Err(sumie::Error::Unsupported(_)) if self.method == ShapeMethod::Auto => Ok(vec![LATER]),
                 Ok(false) => Err(format!("sumie は、方式 {:?} をまだ組めないか、組版の頭打ちに当たった", self.method)),
                 Err(e) => Err(format!("sumie の組版：{e:?}")),

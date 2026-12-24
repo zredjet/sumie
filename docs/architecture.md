@@ -1552,9 +1552,12 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     字は、まとまりごと後ろの書体で描く（Chrome 159 の Gill Sans・Optima・Futura など）。後ろの書体がその字を持たなければ、境の向こうの字を一緒に
     組まない。移す字は 32 字まで。間の区切りの字が全部移って、同じ書体の区切りが続いたら、1 つにして組む（`Hoefler Text, Arial` の
     `f̱fi̱`）。だから `ShapedRun::chars` は、区切りより広いことも狭いこともある（空の並びは出さない）
-  - 断るもの（M6）：右から左の字のある区切り（`marks::LATER_BIDI`）と、`morx` の並べ替え・挿入が本当に起きた区切り（`marks::LATER_REORDER`。
-    Ayuthaya・Silom・Sathu・Krungthep の「ำ」、Lao Sangam MN の U+0EB3 など）は、字形を出さず、印だけを付ける（1 字ずつ組む書体でも、
-    その区切りの字形は 1 つも残さない）。印のある `text` は、`Later::Direction`・`Later::AatReorder` で断る（断るのは木を作る段〔T〕）
+  - 断るもの（M6）：右から左の字のある区切り（`marks::LATER_BIDI`）は、字形を出さず、印だけを付ける。印のある `text` は、`Later::Direction` で断る
+    （断るのは木を作る段〔T〕）
+  - `morx` の並べ替え・挿入のある書体（Ayuthaya・Silom・Sathu・Krungthep の「ำ」、Lao Sangam MN の U+0EB3 など）も組む（下の M）。挿した字形の
+    もとの字（`RunGlyph::source`）は、そばの字形のもの：空白の代わりに描く字（U+2003 など）のそばなら、挿した字形の送りも同じ幅になる（`hb-shape`
+    15.2.0）。消した字形のそばに挿して終わりに消える字形も、記号を置く計算では、消した字形と同じに扱う。箱の読めない（番号が書体の字形の数の外の）
+    記号は、基の字形の原点に置く
   - 頭打ちに当たった区切りは、そこまでの字形で `marks::CAPPED` を付ける。ほかの区切りには効かない
 
 - L（位置・合成）：前半（L1）は `text::layout`・`text::synth`。本物の組み結果と右から左の文での照らしは後半（L2）と M6

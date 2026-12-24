@@ -303,9 +303,9 @@ fn broken(
             return Some("可変でない書体に、座標が付いている");
         }
         out.capped = out.capped.saturating_add(usize::from(r.marks & marks::CAPPED != 0));
-        let later = marks::LATER_BIDI | marks::LATER_REORDER;
-        out.later = out.later.saturating_add(usize::from(r.marks & later != 0));
-        if r.marks & later != 0 && r.glyphs.from != r.glyphs.to {
+        let later = r.marks & marks::LATER_BIDI != 0;
+        out.later = out.later.saturating_add(usize::from(later));
+        if later && r.glyphs.from != r.glyphs.to {
             return Some("M6 で描く並びに、字形がある");
         }
         for x in [r.chars.from, r.chars.to, r.glyphs.to, r.face.0, r.coords.0, r.style, r.marks, r.em] {

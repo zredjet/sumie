@@ -1492,9 +1492,9 @@ fn picture_fonts_shape_one_char_at_a_time() {
     assert_eq!(seen(&[], "\u{1f1ef}\u{1f1f5}"), "1:8+356");
 }
 
-/// `morx` の並べ替えが要る語（Ayuthaya・Silom・Sathu・Krungthep の「ำ」）は、区切りごと断る。動かすもののない語は組む。
+/// `morx` の並べ替えが要る語（Ayuthaya・Silom・Sathu・Krungthep の「ำ」）は、入れ替えて組む。1 つのまとまりになり、ほかの語は動かない。
 #[test]
-fn words_that_need_reordering_are_refused() {
+fn words_that_need_reordering_are_shaped() {
     // `ก`（クラス 4）で始め、`ำ`（クラス 5）で終わって、2 つを入れ替える
     let start = vec![0, 0, 0, 0, 1, 0];
     let machine = Machine {
@@ -1508,44 +1508,48 @@ fn words_that_need_reordering_are_refused() {
         Chain { default: 1, subtables: vec![(aat::BOTH, 1, aat::rearrangement(&machine, 9))], ..Chain::default() };
     let set =
         font_set(&[main("ก\u{e33}าa ").table(b"morx", aat::morx(&[chain])), char_font("Fall", "Regular", 400, "漢")]);
-    let seen = |text: &str| {
-        with(&one(text, |_| {}), &set, |out| {
-            let one = |r: &ShapedRun| (r.marks & marks::LATER_REORDER != 0, r.glyphs.to - r.glyphs.from);
-            out.runs.as_slice().iter().map(one).collect::<Vec<_>>()
-        })
+    let seen = |text: &str| show(&one(text, |_| {}), &set);
+    assert_eq!(seen("กา"), "0:1+307 3+321");
+    assert_eq!(seen("ก\u{e33}"), "0:2+314 1+307");
+    assert_eq!(seen("\u{e33}ก"), "0:2+314 1+307");
+    assert_eq!(seen("ก\u{e33}漢กา"), "0:2+314 1+307|1:1+307|0:1+307 3+321");
+    let clusters = |text: &str| {
+        with(&one(text, |_| {}), &set, |out| out.glyphs.as_slice().iter().map(|g| g.cluster).collect::<Vec<_>>())
     };
-    assert_eq!(seen("กา"), [(false, 2)]);
-    assert_eq!(seen("ก\u{e33}"), [(true, 0)]);
-    assert_eq!(seen("\u{e33}ก"), [(false, 2)]);
-    // 断るのは、その語のある区切りだけ
-    assert_eq!(seen("ก\u{e33}漢กา"), [(true, 0), (false, 1), (false, 2)]);
+    assert_eq!([clusters("กาก\u{e33}"), clusters("\u{e33}ก")], [vec![0, 1, 2, 2], vec![0, 1]]);
 }
 
-/// 1 字ずつ組む書体でも、断る区切りには、断る前と後ろの字形を残さない。
+/// `morx` の挿した字形も描く：空白の代わりに描く字のそばなら同じ幅で（`hb-shape` 15.2.0）、1 字ずつ組む書体でも。消した字形のそばに挿した字形は
+/// 消える。
 #[test]
-fn refused_picture_fonts_leave_no_glyphs() {
+fn inserted_glyphs_are_drawn() {
     // `b` の後ろに `a` を挟む
-    let put = Machine {
+    let put = |g: u16| Machine {
         classes: 5,
-        glyphs: vec![(2, 4)],
+        glyphs: vec![(g, 4)],
         form: 6,
         states: vec![vec![0, 0, 0, 0, 1]; 2],
         entries: vec![(0, 0, vec![0xffff; 2]), (0, 1 << 5, vec![0, 0xffff])],
     };
-    let chain =
-        Chain { default: 1, subtables: vec![(aat::BOTH | 5, 1, aat::insertion(&put, &[1], 7))], ..Chain::default() };
-    let font = || main("abc").table(b"morx", aat::morx(core::slice::from_ref(&chain)));
-    for (font, pictures) in [(font(), false), (font().table(b"sbix", sbix(7, &[vec![5]])), true)] {
-        let set = font_set(&[font]);
-        assert_eq!(set.record(crate::font::FaceNo(0)).unwrap().metrics.pictures, pictures);
-        let seen = |text: &str| {
-            with(&one(text, |_| {}), &set, |out| {
-                (out.runs.as_slice()[0].marks & marks::LATER_REORDER != 0, out.glyphs.len())
-            })
-        };
-        assert_eq!(seen("abc"), (true, 0));
-        assert_eq!(seen("ac"), (false, 2));
+    let font = |g: u16, gone: u16| {
+        let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(gone, 0xffff)], 2, 7));
+        let insert = (aat::BOTH | 5, 1, aat::insertion(&put(g), &[1], 7));
+        let chain = Chain { default: 1, subtables: vec![gone, insert], ..Chain::default() };
+        main("abc ").table(b"morx", aat::morx(&[chain]))
+    };
+    for font in [font(2, 6), font(2, 6).table(b"sbix", sbix(7, &[vec![5]]))] {
+        assert_eq!(plain(font, "abc"), "0:1+307 2+314 1+307 3+321");
     }
+    // U+2003（1 em）の後ろ。送りの単位は 1/720
+    let [em, c] = [1_000, 321].map(|x| x * 720);
+    assert_eq!(plain(font(4, 6), "c\u{2003}c"), format!("0:3+{c} 4+{em} 1+{em} 3+{c}"));
+    // 消した字形（クラス 2）の後ろに挿す
+    let mut after = put(2);
+    after.states = vec![vec![0, 0, 1, 0, 0]; 2];
+    let insert = (aat::BOTH | 5, 1, aat::insertion(&after, &[1], 7));
+    let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(2, 0xffff)], 2, 7));
+    let chain = Chain { default: 1, subtables: vec![gone, insert], ..Chain::default() };
+    assert_eq!(plain(main("abc").table(b"morx", aat::morx(&[chain])), "abc"), "0:1+307 3+321");
 }
 
 /// 頭の字の字形が消えたら、そのまとまりは次の字形に移す：ひと続きに組む書体でも、1 字ずつ組む書体でも。

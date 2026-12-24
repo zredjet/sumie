@@ -22,8 +22,8 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{
-    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, ItemSpan, OtInput, VarAsk, aat_shape, font_axes,
-    font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape, text_items,
+    AatInput, Check, FontQuery, FontSlope, GlyphOutline, GlyphState, ItemSpan, ItemValues, OtInput, VarAsk, aat_shape,
+    font_axes, font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape, text_items,
 };
 use sumie::{
     Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
@@ -454,6 +454,7 @@ fn items_are_built_as_they_say(inputs: &[Input]) {
         synthesis: [true; 3],
         placed: &[],
         apart: &[],
+        values: ItemValues::default(),
     };
     let mut marks = Vec::new();
     let bold = font_set(&input("font-cff-curves-bold").fonts).unwrap();
