@@ -533,7 +533,7 @@ const RTL_JOINED: &[(u32, u32)] = &[(0x621, 0x63a), (0x641, 0x64a), (0x671, 0x6d
 
 /// 方式を決めない `rtl` で [`RANGES`] に足す、文字の種類の札と範囲：[`RANGES`] にない、右から左に書く文字の全部（[`CURSIVE`] にあるものは、字ごとに
 /// 記号の付く並びで足すので、ここには、`Syrc` と `Nkoo` だけ）と、右から左にも書くティフナグ（`rtla` を持つただ 1 つのシステムの書体が
-/// NotoSansTifinagh）・古イタリア文字（`rtlm`）。古ハンガリー文字は `ltrm` を持つ。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
+/// NotoSansTifinagh）・古イタリア文字（`rtlm`）・ルーン文字。古ハンガリー文字は `ltrm` を持つ。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
 const RTL_MORE: &[(&str, (u32, u32))] = &[
     ("Syrc", (0x710, 0x72f)),
     ("Nkoo", (0x7ca, 0x7ea)),
@@ -563,7 +563,11 @@ const RTL_MORE: &[(&str, (u32, u32))] = &[
     ("Sogo", (0x10f00, 0x10f27)),
     ("Elym", (0x10fe0, 0x10ff6)),
     ("Mend", (0x1e800, 0x1e8d6)),
+    ("Runr", (0x16a0, 0x16ea)),
 ];
+
+/// [`RTL_MORE`] のうち、どちらの向きの区切りでも、その向きのまま組む文字。`ltr` にも足す。
+const EITHER_WAY: [&str; 4] = ["Tfng", "Ital", "Hung", "Runr"];
 
 /// 続けて書く文字と、右から左に書いて記号の多い 2 つ（ヘブライ・ターナ）：札・字・結合の記号の範囲。
 struct Cursive {
@@ -738,10 +742,13 @@ fn cut_items(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaCha)
     out
 }
 
-/// 向きが `rtl` のときに、[`RANGES`]・[`PLAIN`] に足す範囲。
+/// 向きを決めたときに、[`RANGES`]・[`PLAIN`] に足す範囲。
 fn extra_ranges(method: ShapeMethod, direction: Direction, morx: bool) -> Vec<(u32, u32)> {
     match (direction, method) {
         (Direction::Rtl, ShapeMethod::Auto) => RTL_MORE.iter().map(|r| r.1).collect(),
+        (Direction::Ltr, ShapeMethod::Auto) => {
+            RTL_MORE.iter().filter(|r| EITHER_WAY.contains(&r.0)).map(|r| r.1).collect()
+        }
         (Direction::Rtl, _) => [RTL_PLAIN, if morx { RTL_JOINED } else { &[] }].concat(),
         _ => Vec::new(),
     }
@@ -1568,7 +1575,7 @@ mod tests {
         }
         // `rtlm`・`rtla`・`ltrm` の当たる字
         let more = |script: &str| RTL_MORE.iter().any(|r| r.0 == script);
-        assert!(more("Ital") && more("Tfng") && more("Hung") && RTL_MORE.len() == 28);
+        assert!(more("Ital") && more("Tfng") && more("Hung") && RTL_MORE.len() == 29);
         assert!(RTL_SAMPLES.iter().any(|s| s.1.contains('\u{221a}')));
     }
 
@@ -1680,13 +1687,13 @@ mod tests {
         }
     }
 
-    /// 左から右に書くモンゴル文字・パスパ文字の並びは、どの向きにも入り、`rtl` には、ほかの右から左の文字も入る（字を持つ書体は `tests/fonts/` に
+    /// 左から右に書くモンゴル文字・パスパ文字の並びは、どの向きにも入り、`rtl` には、ほかの右から左の文字も、`ltr` には、どちらの向きでも組む文字も入る（字を持つ書体は `tests/fonts/` に
     /// ないので、組み立てる）。
     #[test]
-    fn other_scripts_are_added_only_for_right_to_left() {
+    fn other_scripts_are_added_only_for_their_directions() {
         use sumie_testkit::font_gen::item::char_font;
         let some = |from: u32| (from..from + 8).filter_map(char::from_u32).collect::<String>();
-        let held = [0x1820, 0xa840, 0x10c80, 0x1e800, 0x2d30].map(some).concat();
+        let held = [0x1820, 0xa840, 0x10c80, 0x1e800, 0x2d30, 0x16a0].map(some).concat();
         let bytes = char_font("Others", "Regular", 400, &held).build();
         let font = FontRef::from_index(&bytes, 0).unwrap();
         let seen = |direction| {
@@ -1695,8 +1702,8 @@ mod tests {
             let all = counted_scripts().into_iter().zip(c.scripts).filter(|(_, n)| *n > 0);
             all.map(|(s, _)| s.0).collect::<Vec<_>>().join(" ")
         };
-        assert_eq!(seen(Direction::Rtl), "Mong Phag Tfng Hung Mend");
-        assert_eq!([Direction::Auto, Direction::Ltr].map(seen), ["Mong Phag", "Mong Phag"]);
+        assert_eq!(seen(Direction::Rtl), "Mong Phag Tfng Hung Mend Runr");
+        assert_eq!([Direction::Auto, Direction::Ltr].map(seen), ["Mong Phag", "Mong Phag Tfng Hung Runr"]);
         // つながらない字だけの入力は、アラビア文字を確かめたことにならない
         let arab = |text: &str| {
             let mut c = Counted::new(false);
