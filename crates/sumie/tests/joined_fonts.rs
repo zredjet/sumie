@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use sumie::fuzzing::{ShapeInput, ShapeMethod, shape_run};
 use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
-use sumie_testkit::font_gen::aat::{self, Chain, Track};
+use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
 use sumie_testkit::font_gen::ot::{
@@ -194,10 +194,12 @@ const JOINED: [(&[u8; 4], &[u8; 4], &str); 13] = [
 fn cases() -> Vec<Case> {
     let mut out = vec![];
     joins(&mut out);
+    syllables(&mut out);
     stages(&mut out);
     directions(&mut out);
     marks(&mut out);
     bare_marks(&mut out);
+    boxed_marks(&mut out);
     lines(&mut out);
     tracks(&mut out);
     out
@@ -235,6 +237,43 @@ fn joins(out: &mut Vec<Case>) {
     let mongolian = formed("\u{1820}\u{1828}\u{180b}\u{180e}", &[b"mong"]);
     for text in ["\u{1820}\u{180b}\u{1828}\u{180b}", "\u{1820}\u{1828}\u{180e}\u{1820}", "\u{180b}\u{1820}"] {
         out.push(Case::new("モンゴル文字の異体字セレクタ", &mongolian, b"Mong", false, text));
+    }
+}
+
+/// 音節の feature（ンコ文字など）：段の順・まとまりの中だけ・ZWJ。
+fn syllables(out: &mut Vec<Case>) {
+    // ンコ文字などの、音節の feature の段（同じ作り）
+    for (script, tag, letter) in [(b"Nkoo", b"nko ", '\u{7ca}'), (b"Adlm", b"adlm", '\u{1e922}')] {
+        let order: [&[u8; 4]; 7] = [b"rtla", b"ccmp", b"rphf", b"pref", b"half", b"isol", b"calt"];
+        let lookups = (0..7u16).rev().map(|g| singles(&[(g + 1, g + 2)])).collect();
+        let numbers: Vec<[u16; 1]> = (0..7).rev().map(|k| [k]).collect();
+        let features: Vec<(&[u8; 4], &[u16])> = order.iter().zip(&numbers).map(|(t, n)| (*t, &n[..])).collect();
+        let gsub = Some(layout(&[tag], &features, lookups));
+        let font = Spec { gsub, ..Spec::default() }.tables(letters(&letter.to_string(), 12));
+        let name = format!("音節の段の順 {}", str::from_utf8(script).unwrap());
+        out.push(Case::new(&name, &font, script, true, &letter.to_string()));
+    }
+    // 音節の中だけの feature：字と次の字の合字は当たらず、字と記号の合字は当たる
+    for tag in [b"ccmp", b"nukt", b"abvf", b"abvs", b"rlig"] {
+        for (script, own, [a, b, m]) in [
+            (b"Nkoo", b"nko ", ['\u{7ca}', '\u{7cb}', '\u{7eb}']),
+            (b"Mong", b"mong", ['\u{1820}', '\u{1821}', '\u{18a9}']),
+        ] {
+            let list = vec![ligature(&[1, 2], 5), ligature(&[1, 3], 6)];
+            let gsub = Some(layout(&[own], &[(tag, &[0, 1])], list));
+            let spec = Spec { gdef: classes(&[(1, 1), (2, 1), (3, 3)]), gsub, ..Spec::default() };
+            let font = spec.tables(letters(&format!("{a}{b}{m}\u{200d}"), 4));
+            let name = format!("まとまりの中だけ {} {}", str::from_utf8(script).unwrap(), str::from_utf8(tag).unwrap());
+            out.push(Case::new(&name, &font, script, natural(script), &format!("{a}{b}{a}{m}{a}\u{200d}{b}")));
+        }
+    }
+    // 音節の feature の合字の並びの中の ZWJ（字と記号の間）
+    for tag in [b"nukt", b"rkrf", b"half", b"cjct", b"ccmp", b"locl", b"abvs", b"calt"] {
+        let gsub = Some(layout(&[b"nko "], &[(tag, &[0])], vec![ligature(&[1, 2], 5)]));
+        let spec = Spec { gdef: classes(&[(1, 1), (2, 3)]), gsub, ..Spec::default() };
+        let font = spec.tables(letters("\u{7ca}\u{7eb}\u{200d}", 4));
+        let name = format!("ZWJ を挟む記号の合字 {}", str::from_utf8(tag).unwrap());
+        out.push(Case::new(&name, &font, b"Nkoo", true, "\u{7ca}\u{7eb}\u{7ca}\u{200d}\u{7eb}"));
     }
 }
 
@@ -286,20 +325,6 @@ fn stages(out: &mut Vec<Case>) {
     for text in ["ܒܒ", "ܒܒܒ", "ܒܐ", "ܒܐܒ", "ܐܐ", "ܐܒ", "ܕܐ", "ܘܐܒ", "ܒܕܐ", "ܒܘܐ", "ܕܕ", "ܐܐܐ", "ܒܒܐܒ ܐܕܐ"]
     {
         out.push(Case::new(&format!("形の段の順 {text}"), &font, b"Syrc", true, text));
-    }
-    // 音節の中だけの feature：字と次の字の合字は当たらず、字と記号の合字は当たる
-    for tag in [b"ccmp", b"nukt", b"abvf", b"abvs", b"rlig"] {
-        for (script, own, [a, b, m]) in [
-            (b"Nkoo", b"nko ", ['\u{7ca}', '\u{7cb}', '\u{7eb}']),
-            (b"Mong", b"mong", ['\u{1820}', '\u{1821}', '\u{18a9}']),
-        ] {
-            let list = vec![ligature(&[1, 2], 5), ligature(&[1, 3], 6)];
-            let gsub = Some(layout(&[own], &[(tag, &[0, 1])], list));
-            let spec = Spec { gdef: classes(&[(1, 1), (2, 1), (3, 3)]), gsub, ..Spec::default() };
-            let font = spec.tables(letters(&format!("{a}{b}{m}\u{200d}"), 4));
-            let name = format!("まとまりの中だけ {} {}", str::from_utf8(script).unwrap(), str::from_utf8(tag).unwrap());
-            out.push(Case::new(&name, &font, script, natural(script), &format!("{a}{b}{a}{m}{a}\u{200d}{b}")));
-        }
     }
     // 合字の並びの中の ZWJ
     for tag in [b"ccmp", b"rlig", b"calt", b"liga", b"clig", b"dlig", b"init"] {
@@ -420,6 +445,60 @@ fn marks(out: &mut Vec<Case>) {
     }
 }
 
+/// 箱から置く記号：置き場の種類・2 字にかかる記号・箱の読めない基。
+fn boxed_marks(out: &mut Vec<Case>) {
+    let boxes = [[50, 0, 250, 400], [40, -100, 280, 700], [10, 500, 90, 620], [20, -200, 120, -90], [60, 0, 90, 20]];
+    for (script, [a, b, m, n, k]) in [
+        (b"Arab", ['ب', 'ل', '\u{64b}', '\u{650}', '\u{651}']),
+        (b"Hebr", ['\u{5d0}', '\u{5d1}', '\u{5c4}', '\u{5b0}', '\u{5bf}']),
+        (b"Syrc", ['ܒ', 'ܠ', '\u{730}', '\u{731}', '\u{732}']),
+        (b"Tfng", ['ⴰ', 'ⴱ', '\u{301}', '\u{323}', '\u{302}']),
+    ] {
+        let font = drawn(&format!("{a}{b}{m}{n}{k}"), 0, &boxes);
+        for text in [format!("{a}{m}{b}{n}"), format!("{b}{m}{k}{n}{a}"), format!("{m}{a}")] {
+            let name = format!("箱から置く記号 {}", str::from_utf8(script).unwrap());
+            out.push(Case::new(&name, &font, script, true, &text));
+        }
+    }
+    // 2 字にかかる記号（置き場のクラス 233・234）
+    for (script, a, b) in [(b"Tfng", 'ⴰ', 'ⴱ'), (b"Arab", 'ب', 'ل')] {
+        for rtl in [false, true] {
+            if !rtl && script == b"Arab" {
+                continue;
+            }
+            let font = drawn(&format!("{a}{b}\u{361}\u{35c}\u{35d}"), 0, &boxes);
+            for text in [format!("{a}\u{361}{b}"), format!("{b}\u{35c}{a}\u{35d}")] {
+                out.push(Case::new("2 字にかかる記号", &font, script, rtl, &text));
+            }
+        }
+    }
+    // 基の字形の箱を読めない（書体にない番号の字形に替わる）。`GDEF` が記号をふつうの字に分けた書体では、記号の送りがここまで残っている
+    for (script, tag, [a, b, m]) in
+        [(b"Arab", b"arab", ['ب', 'ل', '\u{64b}']), (b"Latn", b"latn", ['a', 'b', '\u{301}'])]
+    {
+        // 状態機械のある Apple の形の `kern` を持つ書体では、記号の送りがここまで残っている
+        for machine in [false, true] {
+            let gsub = Some(layout(&[tag], &[(b"ccmp", &[0])], vec![singles(&[(1, 999)])]));
+            let font = Spec { gsub, ..Spec::default() }.tables(drawn(&format!("{a}{b}{m}"), 0, &boxes));
+            let still = Machine {
+                classes: 4,
+                glyphs: vec![],
+                form: 6,
+                states: vec![vec![0; 4]; 2],
+                entries: vec![(0, 0, vec![u16::MAX])],
+            };
+            let table = aat::kern(&[(1, aat::kern1(&still, &[]))]);
+            let font = if machine { font.table(b"kern", table) } else { font };
+            let name = if machine {
+                "箱の読めない基の記号と Apple の kern"
+            } else {
+                "箱の読めない基の記号"
+            };
+            out.push(Case::new(name, &font, script, natural(script), &format!("{b}{a}{m}{b}{m}")));
+        }
+    }
+}
+
 /// 位置の表のない書体の記号（ヘブライ文字は合成済みの字に合わせ、ほかは箱から置く）と、`morx` で置き換えて `GPOS` で置く書体。
 fn bare_marks(out: &mut Vec<Case>) {
     let chars = "\u{5e9}\u{5d0}\u{5b7}\u{5bc}\u{5c1}\u{5c2}\u{fb2a}\u{fb2e}\u{fb30}\u{fb49}\u{fb2c}\u{5b0}";
@@ -457,19 +536,6 @@ fn bare_marks(out: &mut Vec<Case>) {
             }
         }
     }
-    let boxes = [[50, 0, 250, 400], [40, -100, 280, 700], [10, 500, 90, 620], [20, -200, 120, -90], [60, 0, 90, 20]];
-    for (script, [a, b, m, n, k]) in [
-        (b"Arab", ['ب', 'ل', '\u{64b}', '\u{650}', '\u{651}']),
-        (b"Hebr", ['\u{5d0}', '\u{5d1}', '\u{5c4}', '\u{5b0}', '\u{5bf}']),
-        (b"Syrc", ['ܒ', 'ܠ', '\u{730}', '\u{731}', '\u{732}']),
-        (b"Tfng", ['ⴰ', 'ⴱ', '\u{301}', '\u{323}', '\u{302}']),
-    ] {
-        let font = drawn(&format!("{a}{b}{m}{n}{k}"), 0, &boxes);
-        for text in [format!("{a}{m}{b}{n}"), format!("{b}{m}{k}{n}{a}"), format!("{m}{a}")] {
-            let name = format!("箱から置く記号 {}", str::from_utf8(script).unwrap());
-            out.push(Case::new(&name, &font, script, true, &text));
-        }
-    }
     // `morx` で置き換え、`GPOS` で置く書体：`hebr` の組がなくても当てる
     for tag in [b"hebr", b"DFLT"] {
         let gone = aat::lookup(6, &[(2, 1)], 2, 6);
@@ -488,6 +554,9 @@ fn lines(out: &mut Vec<Case>) {
     let font = letters("بل\u{600}\u{6dd}١\u{64b}", 0);
     for text in ["ب\u{600}ب", "\u{600}١١", "\u{6dd}\u{64b}١", "ب\u{600}\u{600}\u{64b}ل"] {
         out.push(Case::new("前置きの字の番号", &font, b"Arab", true, text));
+    }
+    for (script, text) in PREFIXED {
+        out.push(Case::new("前置きの字のまとまり（morx）", &prefixed(true), script, false, text));
     }
     // 結びの高さは、鎖の長さだけ積み上がる（切れない）。旗のない書体では、`hb-shape` は 65 字ごとに積み直す（既知の差）
     let gpos = Lookup::new(3, vec![Sub::Cursive(vec![(1, Some(Anchor::new(300, 0)), Some(Anchor::new(20, 10)))])]);
@@ -601,6 +670,26 @@ fn refuses_only_items_to_be_turned() {
     }
     for (script, text) in [(b"Latn", "a"), (b"Latn", "1"), (b"Mong", "ᠠ"), (b"Zyyy", ".")] {
         assert!(refused(script, true, text) && !refused(script, false, text), "{text}");
+    }
+}
+
+/// 書式の字でない前置きの字（U+0D4E など）が、同じ文字の種類の字の間にある文。
+const PREFIXED: [(&[u8; 4], &str); 2] = [(b"Soyo", "\u{11a5c}\u{11a84}\u{11a5c}"), (b"Mlym", "\u{d15}\u{d4e}\u{d15}")];
+
+fn prefixed(aat: bool) -> FontBuilder {
+    let font = letters("\u{11a84}\u{11a5c}\u{d4e}\u{d15}", 0);
+    let gone = aat::lookup(6, &[(9, 9)], 2, 6);
+    let chain = Chain { default: 1, subtables: vec![(aat::BOTH | 4, 1, gone)], ..Chain::default() };
+    if aat { font.table(b"morx", aat::morx(&[chain])) } else { font }
+}
+
+/// 書式の字でない前置きの字は、OpenType の書体では後ろの字とひとまとまり（`hb-shape` も番号は 0・1・1。並べ替えは、インド系の規則なので v1 の外）。
+#[test]
+fn prefixes_of_syllables_share_the_cluster() {
+    for (script, text) in PREFIXED {
+        let shaped = Case::new("", &prefixed(false), script, false, text).shape().unwrap();
+        let clusters: Vec<_> = shaped.split(['=', '+']).skip(1).step_by(2).map(|c| c.to_owned()).collect();
+        assert_eq!(clusters, ["0", "1", "1"], "{text}");
     }
 }
 

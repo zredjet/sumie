@@ -135,8 +135,9 @@ impl FeatureWays {
             (Joins::None, _) => false,
             (Joins::Arabic { .. }, b"rlig" | b"calt" | b"liga" | b"clig" | b"mset") => true,
             (Joins::Arabic { .. }, _) if JOINS.contains(&tag) => true,
-            (Joins::Clustered, _) if CLUSTERED_ON.contains(&tag) => true,
-            (_, b"ccmp" | b"locl") => true,
+            (Joins::Arabic { .. }, b"ccmp" | b"locl") => true,
+            (Joins::Clustered, b"nukt") => false,
+            (Joins::Clustered, _) => CLUSTERED_ON.contains(&tag),
             _ => false,
         }
     }

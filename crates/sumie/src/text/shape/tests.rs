@@ -967,6 +967,38 @@ fn a_crossed_border_looks_at_its_own_cluster_only() {
     assert_eq!(crossed(&[glyph(0, true), glyph(1, false), glyph(4, false)]), Some((1, false)));
     assert_eq!(crossed(&[glyph(0, false), glyph(1, false), glyph(1, true), glyph(4, false)]), Some((1, true)));
     assert_eq!(crossed(&[glyph(1, true), glyph(3, true)]), None);
+    // 前の境：次のまとまりは、字形の並ぶ順（右から左では大きい順）によらず、番号のいちばん小さいもの
+    let item = item_of(0, TextRange { from: 2, to: 9 });
+    let crossed = |glyphs: &[RunGlyph]| border::crossed(&budget(), glyphs, &item, false).unwrap();
+    assert_eq!(crossed(&[glyph(1, false), glyph(4, false), glyph(6, false)]), Some((4, false)));
+    assert_eq!(crossed(&[glyph(6, false), glyph(4, false), glyph(1, true)]), Some((4, true)));
+}
+
+/// 1 字ずつ組む区切り（絵文字の書体）は、右から左でも、見える順（終わりの字が左）に並べる。
+#[test]
+fn single_items_are_in_visual_order() {
+    let b = budget();
+    let set = font_set(&[main("abc")]);
+    let doc = one("abca", |_| {});
+    let none = FamilyNames::new(&b);
+    let fallbacks = Fallbacks { usual: none.families(), by_language: [none.families(); 4] };
+    let mut docs = TextDocs {
+        selector: &mut FontSelector::new(&b, &set, fallbacks),
+        book: &mut StyleBook::new(&b),
+        variations: &mut Variations::new(&b),
+    };
+    let mut shaper = Shaper::new(&b, &set);
+    let whole = WholeItem { chars: TextRange { from: 0, to: 4 }, face: FaceNo(0), script: Script::LATN, rtl: false };
+    let items = TextItems::whole_text(&b, &doc.input(), &set, whole).unwrap();
+    let item = TextItem { single: true, ..*items.items.as_slice().first().unwrap() };
+    let mut seen = |rtl| {
+        let mut out = ShapedText { runs: MVec::new(&b), glyphs: MVec::new(&b) };
+        let run = ItemRun { item: &item, coords: CoordsNo(0), keep: item.chars, rtl };
+        shaper.shape_item(&mut docs, &doc.input(), &items, run, &[], &mut out).unwrap();
+        out.glyphs.as_slice().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
+    };
+    assert_eq!(seen(false), [(1, 0), (2, 1), (3, 2), (1, 3)]);
+    assert_eq!(seen(true), [(1, 3), (3, 2), (2, 1), (1, 0)]);
 }
 
 /// 書体 `face` の、字 `chars` の区切り（続きの途中）。
