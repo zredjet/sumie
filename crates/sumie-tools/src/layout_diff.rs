@@ -29,7 +29,7 @@ use sumie_testkit::chacha::ChaCha;
 use crate::chrome_dom::{DomChar, DomFont, DomText, FRESH, in_parallel, measure};
 use crate::corpus::{arg, check_args, num_arg, workspace_root};
 use crate::inject::WebFace;
-use crate::layout_flow::{Span, Walked, lay_text, read_texts};
+use crate::layout_flow::{Setting, Span, Walked, lay_text, read_texts};
 use crate::layout_voices::{EMBEDDED, SYSTEM, Voice, declaration, language, line};
 use crate::oracle::{Chrome, SYSTEM_FONT_DIRS, font_files};
 
@@ -1016,7 +1016,7 @@ enum Reason {
     /// 見えない字（U+200B・U+200C）だけを、Chrome は別の区切りにするので、前後のカーニングと合字が切れる：縮めた大文字の小文字の後ろ（縮めない）と、
     /// 主な書体が持たない字の後ろ（主な書体で描く）。どちらも既知の差（ADR-249）
     Veiled,
-    /// 並びの書体が持たない字を、違う書体で補った（システムの書体だけ。選び方の照らしは `font-pick`・`shape-diff`）
+    /// 並びの書体が持たない字（プロポーショナルにした全角空白も）を、違う書体で補った（システムの書体だけ。選び方の照らしは `font-pick`・`shape-diff`）
     Fallback,
     /// 色の表（`COLR`）を持つウェブの書体は、Chrome が文字の大きさ（画面の px）を 1/64 px に切り捨てて送りを決める（システムの書体では起きない）
     Colored,
@@ -1032,18 +1032,18 @@ enum Reason {
 /// 理由つきの文の、ふだんの数：埋め込む書体の 25,200 文と、システムの書体の 14,400 文（どちらも種 1〜12）での数。ない理由は 0。規則が壊れると、違いが
 /// これらの理由に紛れて増えることがあるので、[`most`] を超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
 const USUAL: [(Reason, f64, f64); 12] = [
-    (Reason::Matrix, 184.0, 62.0),
-    (Reason::Edge, 1.0, 1.0),
+    (Reason::Matrix, 184.0, 63.0),
+    (Reason::Edge, 3.0, 0.0),
     (Reason::Shifted, 50.0, 0.0),
-    (Reason::Pulled, 23.0, 0.0),
+    (Reason::Pulled, 22.0, 0.0),
     (Reason::Renumbered, 4.0, 0.0),
-    (Reason::Varied, 498.0, 141.0),
-    (Reason::Halved, 16.0, 1597.0),
-    (Reason::Veiled, 1.0, 23.0),
-    (Reason::Fallback, 0.0, 46.0),
-    (Reason::Colored, 391.0, 0.0),
-    (Reason::Adjusted, 194.0, 4.0),
-    (Reason::Neighbor, 3.0, 1.0),
+    (Reason::Varied, 498.0, 114.0),
+    (Reason::Halved, 15.0, 1232.0),
+    (Reason::Veiled, 1.0, 10.0),
+    (Reason::Fallback, 0.0, 34.0),
+    (Reason::Colored, 387.0, 0.0),
+    (Reason::Adjusted, 200.0, 1.0),
+    (Reason::Neighbor, 3.0, 0.0),
 ];
 /// [`USUAL`] を数えた文の数。
 const COUNTED: [f64; 2] = [25_200.0, 14_400.0];
@@ -1523,7 +1523,13 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     if small || (more > 0 && more <= count) {
         return Ok(Verdict::Known(Reason::Veiled, v));
     }
-    if fonts.kinds.is_empty() && ours != theirs {
+    // 全角空白をプロポーショナルにする値：Chrome は、替わった字形を使わず、主な書体に戻って 1 em で描く（`system-ui` なら `trak` も付く）。使った書体の
+    // 集まりは、ほかの字があると同じになる
+    let set = |i: usize| &w.spans[w.owners[i] as usize].set;
+    let pwid = |s: &Setting| s.values.variants >> 23 & 1 == 1 || s.features.iter().any(|f| f.0 == *b"pwid" && f.1 != 0);
+    let wide = |c: &&TextCell| w.chars[c.chars[0] as usize] == '\u{3000}' && pwid(set(c.chars[0] as usize));
+    let moved: f64 = cells.iter().filter(wide).map(|c| c.size * 0.05).sum();
+    if fonts.kinds.is_empty() && (ours != theirs || v < near + slack + moved * spread) {
         return Ok(Verdict::Known(Reason::Fallback, v));
     }
     for matrix in [s.matrix, chrome_matrix(s.matrix)] {
