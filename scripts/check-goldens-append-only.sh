@@ -20,12 +20,29 @@
 #       版 0 のファイルは、親と子の両方で今の版が 0 のコミットだけ外す。コミットしていない変更も HEAD と比べる
 #   scripts/check-goldens-append-only.sh --self-test   この確かめ自身を、使い捨ての git で試す
 set -euo pipefail
+# macOS の bash 3.2 は、UTF-8 のロケールだと、`$f（` の全角の字の頭を変数の名前に入れて止まる
+export LC_ALL=C
 
 dir="crates/sumie/goldens"
 
-# 今の版の数（RENDERER の "sumie-render/<N>"）。
+# 今の版の数（RENDERER の "sumie-render/<N>"）。RENDERER の出る行（行の注釈は除く）がちょうど 1 つで、決めた形のときだけ出す。ブロック注釈の中の
+# 偽の行や、2 つ目の行で、版を読み違えない。読んだ版が本当の版かは、tests/golden_shape.rs が照らす
 version_of() {
-  sed -n 's/^pub const RENDERER: &str = "sumie-render\/\([0-9][0-9]*\)";$/\1/p'
+  awk '
+    /RENDERER/ && !/^[ \t]*\/\// { n++; row = $0 }
+    END {
+      if (n == 1 && row ~ /^pub const RENDERER: &str = "sumie-render\/(0|[1-9][0-9]*)";$/) {
+        gsub(/[^0-9]/, "", row)
+        print row
+      }
+    }'
+}
+
+# versioned <ファイルの名前>：版のファイルか。0 は版のファイル、1 はほか、2 は版のファイルらしいのに決めた形でない（`shape-v08.jsonl` など）
+versioned() {
+  [[ "$1" =~ ^(render|shape)-v(0|[1-9][0-9]*)\.jsonl$ ]] && return 0
+  [[ "$1" == render-v* || "$1" == shape-v* ]] && return 2
+  return 1
 }
 
 current_version() {
@@ -36,8 +53,13 @@ current_version() {
 # 形で読めないコミットは ERR（黙って 0 にしない。ADR-62 (1)）。
 version_at() {
   local text v
-  if ! text="$(git show "$1:crates/sumie/src/lib.rs" 2>/dev/null)"; then
+  # lib.rs がないのと、あるのに読めない（物の欠けた clone）のを分ける
+  if [[ -z "$(git ls-tree --name-only "$1" crates/sumie/src/lib.rs)" ]]; then
     echo 0
+    return
+  fi
+  if ! text="$(git show "$1:crates/sumie/src/lib.rs" 2>/dev/null)"; then
+    echo ERR
     return
   fi
   v="$(version_of <<< "$text" || true)"
@@ -48,6 +70,12 @@ version_at() {
   else
     echo 0
   fi
+}
+
+# names_version <c>：コミット <c> の lib.rs に RENDERER の字があるか
+names_version() {
+  local text
+  text="$(git show "$1:crates/sumie/src/lib.rs" 2>/dev/null)" && grep -q "RENDERER" <<< "$text"
 }
 
 # commits_of <道>：道に触れたすべてのコミットと、すべての合わせのコミット。道を渡しただけの `git rev-list` は、片方の親と同じ中身に
@@ -77,6 +105,11 @@ version_order() {
       [[ -z "$p" ]] && continue
       vp="$(version_at "$p")"
       [[ "$vp" == ERR ]] && continue
+      # 定数を別のファイルへ移す（`pub use version::*;`）と、版 0 に見えてしまう
+      if [[ "$vc" == 0 ]] && names_version "$p" && ! names_version "$c"; then
+        echo "$(git rev-parse --short "$c") で RENDERER の行が lib.rs から消えた（決めた形で書く）" >&2
+        bad=1
+      fi
       if (( vc < vp )); then
         echo "$(git rev-parse --short "$c") で版を下げた（$vp → $vc。版は下げない。ADR-62 (1)）" >&2
         bad=1
@@ -84,6 +117,11 @@ version_order() {
     done < <(parents_of "$c")
   done <<< "$commits"
   return "$bad"
+}
+
+# starts_with <n> <今> <前>：今の頭の n バイトが、前（n バイト）と同じか（macOS の head は 0 バイトを断る）
+starts_with() {
+  [[ "$1" == 0 ]] || head -c "$1" "$2" | cmp -s - "$3"
 }
 
 # check <基準> <今の版>：0 は通る、1 は変えた、2 は確かめられない（基準がない・読めない）
@@ -98,7 +136,7 @@ check() {
     echo "基準 $base のファイルの一覧を読めない" >&2
     return 2
   fi
-  local bad=0 f name v old n bv
+  local bad=0 f name v old n bv got
   bv="$(version_at "$base")"
   if [[ "$bv" == ERR ]]; then
     echo "基準 $base の RENDERER の行が読めない" >&2
@@ -111,16 +149,19 @@ check() {
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
     name="${f##*/}"
-    case "$name" in
-      estimate.jsonl) continue ;;
-      render-v0.jsonl | shape-v0.jsonl) [[ "$cur" == 0 ]] && continue ;;
-      render-v[0-9]*.jsonl | shape-v[0-9]*.jsonl) ;;
-      *) continue ;;
-    esac
+    got=0
+    versioned "$name" || got=$?
+    if [[ "$got" == 2 ]]; then
+      echo "版のファイルの名前の形でない：$f" >&2
+      bad=1
+    fi
+    [[ "$got" == 0 ]] || continue
     v="${name#*-v}"
     v="${v%.jsonl}"
-    if [[ ! -f "$f" ]]; then
-      echo "消えた：$f（凍結した版のゴールデンは消さない・名前を変えない）" >&2
+    [[ "$v" == 0 && "$cur" == 0 ]] && continue
+    # 名前は、一覧の中の字のまま比べる（macOS のファイルの仕組みは、大文字と小文字を分けない）
+    if [[ ! -f "$f" || -L "$f" || -L "$dir" ]] || ! grep -qxF "$name" <<< "$(ls "$dir")"; then
+      echo "消えた：$f（凍結した版のゴールデンは消さない・名前を変えない・リンクにしない）" >&2
       bad=1
       continue
     fi
@@ -133,7 +174,7 @@ check() {
     if (( v >= cur )); then
       n="$(wc -c < "$old" | tr -d ' ')"
       # 今の中身の頭 n バイトが基準の中身と同じか（macOS の cmp -n は短い方の終わりで失敗するので head で切る）
-      if ! head -c "$n" "$f" | cmp -s - "$old"; then
+      if ! starts_with "$n" "$f" "$old"; then
         echo "書き換えた：$f（$base からの追記だけにする。既存の行を変えない・消さない）" >&2
         bad=1
       fi
@@ -153,19 +194,21 @@ keeps_lines() {
 
 # history_of <c> <今の版> <ファイル> <親…>：コミット 1 つの、版のファイル 1 つを、すべての親と比べる。
 #   - どの親にあったファイルも消さない
-#   - 今の版とそれより新しい版：どれか 1 つの親の追記で、ほかの親の行も全部残す（両方の枝が追記したあとの合わせ）
+#   - 今の版とそれより新しい版：どれか 1 つの親の追記で、ほかの親の行も全部残す（両方の枝が追記したあとの合わせ）。ほかの親の頭になっている親
+#     （追記する前から出た枝）への追記は数えない（ほかの親の行の間に挟めてしまう）
 #   - 古い版：今の版と同じ版の親と、まったく同じ。ほかの親の行も消さない（枝だけが古い版に追記していたら、どう合わせても
 #     通らない。枝を rebase して、新しい版のファイルに足す）
 #   - 版 0 は、その親とこのコミットの両方で今の版が 0（凍結の前）なら見ない
 # 親が 1 つなら、今の版は追記だけ、古い版は同じ、という決まりになる。
 history_of() {
-  local c="$1" vc="$2" f="$3" p vp vn n bad=0 seen=0 kept=0 old new short
+  local c="$1" vc="$2" f="$3" p q vp vn n m bad=0 seen=0 kept=0 inner old new other short
   shift 3
   short="$(git rev-parse --short "$c")"
   vn="${f##*-v}"
   vn="${vn%.jsonl}"
   old="$(mktemp)"
   new="$(mktemp)"
+  other="$(mktemp)"
   if git cat-file -e "$c:$f" 2>/dev/null; then
     git show "$c:$f" > "$new" || bad=2
   else
@@ -194,15 +237,21 @@ history_of() {
     else
       # 今の側もファイルに置いてから比べる（`git show` を `head` につなぐと、追記が大きいときに途中で切られて誤りになる）
       n="$(wc -c < "$old" | tr -d ' ')"
-      if head -c "$n" "$new" | cmp -s - "$old"; then
-        kept=1
+      if starts_with "$n" "$new" "$old"; then
+        inner=0
+        for q in "$@"; do
+          git show "$q:$f" > "$other" 2>/dev/null || continue
+          m="$(wc -c < "$other" | tr -d ' ')"
+          if (( m > n )) && starts_with "$n" "$other" "$old"; then inner=1; fi
+        done
+        [[ "$inner" == 1 ]] || kept=1
       elif ! keeps_lines "$old" "$new"; then
         echo "$short で書き換えた：$f" >&2
         bad=1
       fi
     fi
   done
-  rm -f "$old" "$new"
+  rm -f "$old" "$new" "$other"
   if [[ "$bad" == 0 && "$seen" == 1 && "$kept" == 0 ]]; then
     echo "$short で書き換えた（どの親の追記でもない）：$f" >&2
     bad=1
@@ -224,11 +273,13 @@ history_check() {
     vc="$(version_at "$c")"
     [[ "$vc" == ERR ]] && vc=0 # 読めないことは version_order が誤りにする
     while IFS= read -r f; do
-      case "${f##*/}" in
-        render-v[0-9]*.jsonl | shape-v[0-9]*.jsonl) ;;
-        *) continue ;;
-      esac
       got=0
+      versioned "${f##*/}" || got=$?
+      if [[ "$got" == 2 ]]; then
+        echo "$(git rev-parse --short "$c") に、版のファイルの名前の形でないもの：$f" >&2
+        bad=1
+      fi
+      [[ "$got" == 0 ]] || continue
       # 親の並びは、空白で分ける（コミットの番号だけ）
       # shellcheck disable=SC2086
       history_of "$c" "$vc" "$f" $parents || got=$?
@@ -245,7 +296,7 @@ default_base() {
 
 # 種類（render・shape）ごとに、同じ確かめを全部する
 self_test_of() {
-  local kind="$1" t out
+  local kind="$1" t out name text
   t="$(mktemp -d)"
   # 終わりまで回ったかは、出した言葉で見る（macOS の bash 3.2 は、決めていない変数で止まっても 0 を返すことがある）。`|| true` の中では
   # `set -e` が効かず、用意の失敗を見逃すので、外で切って中で入れる
@@ -254,7 +305,9 @@ self_test_of() {
     set -e
     trap 'rm -rf "$t"' EXIT
     cd "$t"
-    # 利用者の大域の設定（署名・フック）を受け継がない
+    # 利用者の大域の設定（署名・フック）と、フックの中から呼ばれたときの GIT_DIR など（本物の置き場を書き換えてしまう）を受け継がない
+    # shellcheck disable=SC2046
+    unset $(git rev-parse --local-env-vars)
     export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
     git init -q
     git config user.email t@example.invalid
@@ -296,6 +349,13 @@ self_test_of() {
     rm "$dir/$kind-v1.jsonl"
     expect 1 "$base" 2
     git checkout -q -- "$dir/$kind-v1.jsonl"
+    # 中身の同じリンクに替えるのも、大文字と小文字だけの名前替えもだめ
+    mv "$dir/$kind-v1.jsonl" "$t/moved" && ln -s "$t/moved" "$dir/$kind-v1.jsonl"
+    expect 1 "$base" 2
+    rm "$dir/$kind-v1.jsonl" && mv "$t/moved" "$dir/$kind-V1.jsonl"
+    expect 1 "$base" 2
+    rm "$dir/$kind-V1.jsonl"
+    git checkout -q -- "$dir/$kind-v1.jsonl"
     # 基準がない
     expect 2 no-such-rev 2
     expect 0 "$base" 2
@@ -304,6 +364,38 @@ self_test_of() {
     expect 0 "$base" 0
     expect 1 "$base" 1
     git checkout -q -- "$dir/$kind-v0.jsonl"
+    # 版のファイルの名前の形でないもの（数の頭の 0、算術の式）は、基準つきでも履歴でも誤り。空のファイルへの追記はよい
+    for name in "$kind-v08.jsonl" "$kind-v1+BASH_VERSINFO[\$(touch ran)0].jsonl"; do
+      printf '{"name":"a"}\n' > "$dir/$name"
+      git add . && git commit -qm bad-name
+      expect 1 HEAD 2
+      if history_check 2>/dev/null; then echo "self-test（$kind）：名前の形でないファイルを見逃した" >&2; exit 1; fi
+      [[ ! -e ran ]] || { echo "self-test（$kind）：ファイルの名前の中の命令が動いた" >&2; exit 1; }
+      git reset -q --hard HEAD~1
+    done
+    : > "$dir/$kind-v3.jsonl"
+    git add . && git commit -qm empty
+    printf '{"name":"a"}\n' > "$dir/$kind-v3.jsonl"
+    expect 0 HEAD 2
+    git commit -qam empty-append
+    history_check 2>/dev/null || { echo "self-test（$kind）：空のファイルへの追記を誤って断った" >&2; exit 1; }
+    git reset -q --hard HEAD~2
+    # 履歴：名前を変えるコミット（git の名前替えの見つけ方に隠れない）と、版 0 のまま RENDERER の行が読めなくなるコミットを拾う
+    git mv "$dir/$kind-v2.jsonl" "$dir/$kind-v3.jsonl"
+    git commit -qm rename
+    if history_check 2>/dev/null; then echo "self-test（$kind）：名前を変えるコミットを見逃した" >&2; exit 1; fi
+    git reset -q --hard HEAD~1
+    for text in '/*\npub const RENDERER: &str = "sumie-render/0";\n*/\npub const RENDERER : &str = "sumie-render/1";\n' \
+      '/*\npub const RENDERER: &str = "sumie-render/0";\n*/\npub const RENDERER: &str = "sumie-render/0";\n' \
+      '/*\npub const RENDERER: &str = "sumie-render/0";\n*/\npub const RENDERER: &str = "sumie-render/1"; // 注釈\n' \
+      'pub const RENDERER: &str = "sumie-render/01";\n' 'pub use version::RENDERER;\n' 'pub use version::*;\n'; do
+      # shellcheck disable=SC2059
+      printf "$text" > crates/sumie/src/lib.rs
+      [[ -z "$(current_version)" ]] || { echo "self-test（$kind）：決めた形でない RENDERER を読んだ" >&2; exit 1; }
+      git commit -qam unreadable-v0
+      if history_check 2>/dev/null; then echo "self-test（$kind）：版 0 のまま読めない RENDERER の行を見逃した" >&2; exit 1; fi
+      git reset -q --hard HEAD~1
+    done
     # 履歴：追記のコミットは通り、書き換えのコミットと消すコミットを拾う
     printf '{"name":"b"}\n' >> "$dir/$kind-v2.jsonl"
     git commit -qam append
@@ -330,19 +422,30 @@ self_test_of() {
       git add "$f" && git commit -q --amend --allow-empty -m merge-keep
       history_check 2>/dev/null || { echo "self-test（$kind）：行を残した合わせを誤って断った" >&2; exit 1; }
     done
+    # 枝が追記の前から出ただけなら、main の行の後ろへの追記だけが通る（間に挟めない）
+    local lines want got
+    for lines in "a b x:0" "a x b:1" "x a b:1"; do
+      want="${lines#*:}"
+      git checkout -q --detach "$main"
+      git merge -q --no-ff --no-commit "$side" >/dev/null 2>&1 || true
+      for first in ${lines%:*}; do printf '{"name":"%s"}\n' "$first"; done > "$f"
+      git add "$f" && git commit -q --allow-empty -m merge-insert
+      got=0
+      history_check 2>/dev/null || got=$?
+      if [[ "$got" != "$want" ]]; then echo "self-test（$kind）：追記の前からの枝の合わせ（$lines）の結果が $got" >&2; exit 1; fi
+    done
     # 両方の枝が追記したあとの合わせは、どちらの行が先でも通り、片方の行が欠けるか、間に挟めば断る
     git checkout -q --detach "$side"
     printf '{"name":"c"}\n' >> "$f"
     git commit -qam side-append
     side="$(git rev-parse HEAD)"
-    local lines want
     for lines in "a b c:0" "a c b:0" "a b:1" "a c:1" "b a c:1" "a b x c:0" "a x b c:1"; do
       want="${lines#*:}"
       git checkout -q --detach "$side"
       git merge -q --no-ff --no-commit "$main" >/dev/null 2>&1 || true
       for first in ${lines%:*}; do printf '{"name":"%s"}\n' "$first"; done > "$f"
       git add "$f" && git commit -q --allow-empty -m merge-both
-      local got=0
+      got=0
       history_check 2>/dev/null || got=$?
       if [[ "$got" != "$want" ]]; then echo "self-test（$kind）：両方の追記の合わせ（$lines）の結果が $got" >&2; exit 1; fi
     done
@@ -409,6 +512,20 @@ self_test_of() {
     git checkout -q "$side" -- crates/sumie/src/lib.rs
     git add . && git commit -q --amend -m merge-downgrade
     if history_check 2>/dev/null; then echo "self-test（$kind）：合わせで版が下がるのを見逃した" >&2; exit 1; fi
+    # 合わせ：枝だけが古い版 1 に追記していたら、枝の行を残しても（今の版の親と違う）、捨てても（枝の行が消える）断る
+    git checkout -q --detach "$(git log --format=%H --grep='^bump$' -n 1 "$main")"
+    printf '{"name":"p"}\n' >> "$dir/$kind-v1.jsonl"
+    git commit -qam v1-side
+    side="$(git rev-parse HEAD)"
+    history_check 2>/dev/null || { echo "self-test（$kind）：版 1 の枝での版 1 への追記を誤って断った" >&2; exit 1; }
+    for first in "$side" "$main"; do
+      git checkout -q --detach "$main"
+      git merge -q --no-ff --no-commit "$side" >/dev/null 2>&1 || true
+      git checkout -q "$first" -- "$dir/$kind-v1.jsonl"
+      git checkout -q "$main" -- crates/sumie/src/lib.rs "$dir/$kind-v2.jsonl"
+      git add . && git commit -q --allow-empty -m merge-v1
+      if history_check 2>/dev/null; then echo "self-test（$kind）：枝だけが古い版に追記した合わせを見逃した" >&2; exit 1; fi
+    done
     git checkout -q --detach "$main"
     printf 'pub const RENDERER: &str = "sumie-render/2"; // 注釈\n' > crates/sumie/src/lib.rs
     git commit -qam unreadable
@@ -424,15 +541,34 @@ self_test_of() {
   fi
 }
 
+# 知らない引数は、飛ばさずに断る
+self_test_args() {
+  local args got
+  for args in "HEAD --strict" "--history HEAD" "--self-test render"; do
+    got=0
+    # shellcheck disable=SC2086
+    "$BASH" "$self" $args >/dev/null 2>&1 || got=$?
+    [[ "$got" == 2 ]] || { echo "self-test：引数 $args の結果が $got（期待 2）" >&2; exit 1; }
+  done
+}
+
 self_test() {
+  self_test_args
   self_test_of render
   self_test_of shape
   echo "ゴールデンの追記の確かめ：自己試験が通った"
 }
 
+# 余った引数を黙って飛ばさない（`HEAD --strict` の --strict が効いたように見える）
+no_more() {
+  [[ "$#" == 0 ]] || { echo "分からない引数：$*" >&2; exit 2; }
+}
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
+self="$root/scripts/${0##*/}"
 cd "$root"
 if [[ "${1:-}" == "--self-test" ]]; then
+  no_more "${@:2}"
   self_test
   exit 0
 fi
@@ -441,6 +577,7 @@ if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
   exit 2
 fi
 if [[ "${1:-}" == "--history" ]]; then
+  no_more "${@:2}"
   status=0
   history_check || status=$?
   # コミットしていない変更は HEAD と比べる
@@ -455,6 +592,7 @@ if [[ "${1:-}" == "--strict" ]]; then
   strict=1
   shift
 fi
+no_more "${@:2}"
 base="${1:-$(default_base)}"
 cur="$(current_version)"
 if [[ -z "$cur" ]]; then
