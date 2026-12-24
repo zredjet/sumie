@@ -110,6 +110,33 @@ fn closed_specks_draw_no_caps() {
     }
 }
 
+/// 丸めの誤差だけの長さの辺は、端の向きに使わない：弧 2 つで相対に戻る円の閉じる線と、半円まで丸めた矩形の上の辺。どちらも、
+/// 始めの点にちょうど戻る形とほぼ同じ絵（端が誤った向きなら 80 を超えて違う）。
+#[test]
+fn rounding_edges_do_not_turn_the_caps() {
+    // 24.56 + 35.4 − 35.4 は 24.56 に戻らない。37.91 + 9.9 − 4.95 は 37.91 + 4.95 より小さい
+    assert!(24.56 + 35.4 - 35.4 != 24.56 && 37.91 + 9.9 - 4.95 < 37.91 + 4.95);
+    let circle = "M50.5 24.56a17.7 17.7 0 1 0 0 35.4a17.7 17.7 0 1 0 0 -35.4z";
+    let speck = "M50.5 24.56v.0000001A17.7 17.7 0 1 0 50.5 59.96A17.7 17.7 0 1 0 50.5 24.56z";
+    let exact = "M50.5 24.56A17.7 17.7 0 1 0 50.5 59.96A17.7 17.7 0 1 0 50.5 24.56z";
+    let pill = "<rect x=\"37.91\" y=\"22\" width=\"9.9\" height=\"31.24\" rx=\"4.95\"";
+    let arcs = "M42.86 22A4.95 4.95 0 0 1 47.81 26.95V48.29A4.95 4.95 0 0 1 42.86 53.24A4.95 4.95 0 0 1 37.91 48.29V26.95A4.95 4.95 0 0 1 42.86 22z";
+    for cap in ["butt", "square", "round"] {
+        for dash in ["1000", "1000 1 2 3", "30 400 1000 1"] {
+            let at = format!("stroke-width=\"8\" stroke-linecap=\"{cap}\" stroke-dasharray=\"{dash}\"");
+            let pairs = [
+                (path(circle, &at, ""), path(exact, &at, ""), 24),
+                (path(speck, &at, ""), path(exact, &at, ""), 24),
+                (format!("{pill} {at}/>"), path(arcs, &at, ""), 24),
+            ];
+            for (a, b, most) in pairs {
+                let far = draw(&a).iter().zip(draw(&b)).map(|(x, y)| x.abs_diff(y)).max();
+                assert!(far <= Some(most), "{cap} {dash} {a} {far:?}");
+            }
+        }
+    }
+}
+
 /// 長方形とみるのは、線を作る座標系の f32 の座標で：ふつうの線は要素の座標系、`non-scaling-stroke` は画面の座標系。
 #[test]
 fn rectangles_are_seen_in_the_stroking_space() {

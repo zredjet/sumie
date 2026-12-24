@@ -883,15 +883,19 @@ pub(crate) fn rect(
         w.line_to(Point::new(x, y1))?;
         return w.close();
     }
-    w.move_to(Point::new(x + rx, y))?;
-    w.line_to(Point::new(x1 - rx, y))?;
-    w.arc(axis_arc(Point::new(x1 - rx, y + ry), rx, ry, -QUARTER, 0.0, Point::new(x1, y + ry)))?;
-    w.line_to(Point::new(x1, y1 - ry))?;
-    w.arc(axis_arc(Point::new(x1 - rx, y1 - ry), rx, ry, 0.0, QUARTER, Point::new(x1 - rx, y1)))?;
-    w.line_to(Point::new(x + rx, y1))?;
-    w.arc(axis_arc(Point::new(x + rx, y1 - ry), rx, ry, QUARTER, 2.0 * QUARTER, Point::new(x, y1 - ry)))?;
-    w.line_to(Point::new(x, y + ry))?;
-    w.arc(axis_arc(Point::new(x + rx, y + ry), rx, ry, 2.0 * QUARTER, 3.0 * QUARTER, Point::new(x + rx, y)))?;
+    // 丸みの境の x と y。半分まで丸めた矩形で、辺が丸めの誤差の分だけ逆に戻らないようにする（戻ると、始めの点で始まる
+    // 破線の端が逆を向く。ADR-262）
+    let (xa, ya) = (x + rx, y + ry);
+    let (xb, yb) = (math::max(xa, x1 - rx), math::max(ya, y1 - ry));
+    w.move_to(Point::new(xa, y))?;
+    w.line_to(Point::new(xb, y))?;
+    w.arc(axis_arc(Point::new(xb, ya), rx, ry, -QUARTER, 0.0, Point::new(x1, ya)))?;
+    w.line_to(Point::new(x1, yb))?;
+    w.arc(axis_arc(Point::new(xb, yb), rx, ry, 0.0, QUARTER, Point::new(xb, y1)))?;
+    w.line_to(Point::new(xa, y1))?;
+    w.arc(axis_arc(Point::new(xa, yb), rx, ry, QUARTER, 2.0 * QUARTER, Point::new(x, yb)))?;
+    w.line_to(Point::new(x, ya))?;
+    w.arc(axis_arc(Point::new(xa, ya), rx, ry, 2.0 * QUARTER, 3.0 * QUARTER, Point::new(xa, y)))?;
     w.close()
 }
 
