@@ -12,7 +12,8 @@
 //! `--svg` は、書いてある SVG の `text` を同じように照らす。
 //!
 //! 比べ方：DOM は、字の始めを 1/64 px の下へ、終わりを上へ丸めて返すので、同じ丸めをしてから比べる。残りの差が [`NEAR`] を超えたら、
-//! 分かっている理由（[`Reason`]）があるかを見て、なければ誤りにする。乱数の文では、理由つきの文がふだんより多すぎても誤りにする（[`USUAL`]）。
+//! 分かっている理由（[`Reason`]）があるかを見て、なければ誤りにする。理由つきの差が画面で [`WIDE`] 以上なら、理由の元を抜いた文を測り直して
+//! （[`without`]）、ほかの違いが隠れていないことを確かめる。乱数の文では、理由つきの文がふだんより多すぎても誤りにする（[`USUAL`]）。
 //! DOM に出ない値（倍率・字の大きさ・かけらの幅・字形の原点）は、決めた式と、DOM と比べた送りの箱に合うかを見る（[`uneven`]）。合成の量と、
 //! まとまりの中の 2 つ目からの字形の原点は見ない（単体の試験だけ）。
 
@@ -539,7 +540,16 @@ fn leftover(r: &mut ChaCha) -> Elem {
         e.lists[at] = v.to_vec();
         e
     };
-    let mut kids = match r.below(14) {
+    let mut kids = match r.below(18) {
+        // 合字の 2 つ目の字に書いたずれは次の字へ行き、次の字の `x`・`y` が、その向きのずれを消す
+        way @ 14.. => {
+            let axis = (way % 2) as usize;
+            let to = nest(list(axis, &[120.0], "bc"));
+            match way {
+                14 | 15 => vec![nest(list(2 + axis, &[0.0, 7.0], "fi")), to],
+                _ => vec![node("f"), nest(list(2 + axis, &[7.0], "i")), to],
+            }
+        }
         0 => vec![node("e"), nest(of("\u{323}"))],
         1 => vec![node("e"), nest(of("\u{323}\u{200c}"))],
         2 => vec![node("f"), nest(of("fi"))],
@@ -1001,11 +1011,11 @@ enum Reason {
     /// だけ。節の境で残った字を抜いた文（[`relieve`]）を測り直して、ほかの違いが隠れていないことを確かめる
     Shifted,
     /// [`Reason::Shifted`] のうち、並べ直せないもの：残りの後ろに `spacing` の `textLength`（その要素の後ろの字も動く）か、送りが負の字と `x`・`y` を
-    /// 書いた字（その並びが負の送りの分だけずれる）か、U+200C のような自分だけのまとまりになる字（その次の字の値が落ちる）か、入れ子の
+    /// 書いた字（その並びが負の送りの分だけずれる）か、U+200C か切れた記号のような、自分だけのまとまりになる字（その次の字の値が落ちる）か、入れ子の
     /// `spacingAndGlyphs`（余分な切れ目の後ろの字が動く）がある。残りより前の字だけを比べ、残りを抜いた文を測り直す
     Pulled,
-    /// 結合の記号で始まる文字の節で、記号のすぐ後ろの字から縮めた大文字に替わる（か、戻る）と、DOM の答えが、そのかけらの終わりまで 1 字ずれた字の
-    /// ものになる。描いた位置は合っている（絵で確かめた）ので、その字だけを比べない
+    /// 結合の記号で始まる文字の節で、記号のすぐ後ろの字から区切りが替わる（縮めた大文字・書体・文字の種類）と、DOM の答えが、そのかけらの終わりまで
+    /// 1 字ずれた字のものになる。描いた位置は合っている（絵で確かめた）ので、その字だけを比べない
     Renumbered,
     /// 可変の書体の軸を動かした字の送りを、sumie は書体の単位の整数に丸め、Chrome は丸めない（既知の差。ADR-239）。差が、1 字形につき半単位の
     /// 積もった分の内にある
@@ -1124,13 +1134,13 @@ enum Look {
     Before(u32),
 }
 
-/// [`Reason::Renumbered`] の起きるまとまり：残りのすぐ後ろで縮めた大文字の区切りが替わるかけらの、残りから終わりまで。
+/// [`Reason::Renumbered`] の起きるまとまり：残りのすぐ後ろで区切りが替わるかけらの、残りから終わりまで。
 fn renumbered(cells: &[TextCell]) -> Vec<bool> {
     let mut on = false;
     let mut out = Vec::new();
     for (i, c) in cells.iter().enumerate() {
         if c.head {
-            on = c.tail && !c.last && cells.get(i + 1).is_some_and(|n| n.small != c.small);
+            on = c.tail && !c.last && cells.get(i + 1).is_some_and(|n| n.run != c.run);
         }
         out.push(on);
     }
@@ -1147,11 +1157,14 @@ fn part(x: &TextCell, heads: &[bool], i: usize) -> TextCell {
     if n == 1 { *x } else { TextCell { from: at(k), to: at(k + 1), head: x.head && k == 0, ..*x } }
 }
 
-/// 書記素の頭の字か。
-fn grapheme_heads(w: &Walked) -> Vec<bool> {
+/// 書記素の頭の字か。Chrome は、組みの区切りごとに数える（区切りの境が、書記素の途中に来ることがある）。
+fn grapheme_heads(cells: &[TextCell], w: &Walked) -> Vec<bool> {
     let mut out = vec![false; w.chars.len()];
-    // 数えない口なので、誤りにはならない
-    let _ = unicode_clusters(&w.chars, &mut |from, _| out[from as usize] = true);
+    for run in cells.chunk_by(|a, b| a.run == b.run) {
+        let (from, to) = (run[0].chars[0] as usize, run[run.len() - 1].chars[1] as usize);
+        // 数えない口なので、誤りにはならない
+        let _ = unicode_clusters(&w.chars[from..to], &mut |at, _| out[from + at as usize] = true);
+    }
     out
 }
 
@@ -1182,7 +1195,7 @@ fn worst(cells: &[TextCell], w: &Walked, d: &DomText, look: Look, ticks: f64) ->
     }
     let skip = if look == Look::Skip { renumbered(cells) } else { vec![false; cells.len()] };
     let wide = reach(cells, w);
-    let heads = grapheme_heads(w);
+    let heads = grapheme_heads(cells, w);
     let mut out = (0.0, 0);
     let mut unit = 0;
     for (i, c) in w.chars.iter().enumerate() {
@@ -1289,9 +1302,23 @@ fn bare_chars(cells: &[TextCell]) -> Vec<u32> {
     bare.flat_map(|c| c.chars[0]..c.chars[1]).collect()
 }
 
-/// 節の境をまたいだまとまりの残りの字を、全部抜いた文（[`Reason::Shifted`]・[`Reason::Renumbered`] の起きない形）。残りは、書いた行列で並べた
+/// `s` から、節の境をまたいだまとまりの残りの字を全部抜いた文（[`Reason::Shifted`]・[`Reason::Renumbered`] の起きない形）。残りは、書いた行列で並べた
 /// ときにできるものも、Chrome の読み方の行列で並べたときにできるものも抜く。
-fn relieve(fonts: &Fonts, s: &Sample) -> Result<Sample, String> {
+fn relieve(fonts: &Fonts, mut s: Sample) -> Result<Sample, String> {
+    loop {
+        let w = s.walk()?;
+        let mut cells = lay(fonts, &w, s.matrix)?;
+        cells.extend(lay(fonts, &w, chrome_matrix(s.matrix))?);
+        cells.retain(|c| c.tail);
+        if cells.is_empty() {
+            return Ok(s);
+        }
+        drop_cells(&mut s.root, &w, &cells);
+    }
+}
+
+/// 文から、まとまり `cells` の字（空白のほか）を抜く。
+fn drop_cells(root: &mut Elem, w: &Walked, cells: &[TextCell]) {
     /// 空白でない字を頭から数えて、`gone` にある番号の字を抜く。
     fn go(e: &mut Elem, gone: &[usize], at: &mut usize) {
         for k in &mut e.kids {
@@ -1304,22 +1331,55 @@ fn relieve(fonts: &Fonts, s: &Sample) -> Result<Sample, String> {
             }
         }
     }
-    let mut s = Sample { name: format!("{}（残りを抜いた形）", s.name), ..s.clone() };
-    loop {
-        let w = s.walk()?;
-        let mut cells = lay(fonts, &w, s.matrix)?;
-        cells.extend(lay(fonts, &w, chrome_matrix(s.matrix))?);
-        let mut gone = Vec::new();
-        for c in cells.iter().filter(|c| c.tail) {
-            for i in c.chars[0]..c.chars[1] {
-                gone.push(w.chars[..=i as usize].iter().filter(|&&c| c != ' ').count());
-            }
+    let count = |i: u32| w.chars[..=i as usize].iter().filter(|&&c| c != ' ').count();
+    let gone: Vec<usize> = cells.iter().flat_map(|c| c.chars[0]..c.chars[1]).map(count).collect();
+    go(root, &gone, &mut 0);
+}
+
+/// 要素とその中の要素の全部に、`change` をかける。
+fn each(e: &mut Elem, change: &dyn Fn(&mut Elem)) {
+    change(e);
+    for k in &mut e.kids {
+        if let Kid::Elem(inner) = k {
+            each(inner, change);
         }
-        if gone.is_empty() {
-            return Ok(s);
-        }
-        go(&mut s.root, &gone, &mut 0);
     }
+}
+
+/// 理由つきの違いでも、画面でこれ以上（px）なら、理由の元を抜いて測り直す：ほかの誤りが、理由に隠れていないことを見る。
+const WIDE: f64 = 1.0;
+
+/// `reason` の起きる元を抜いた文。測り直さなくてよい（差が小さいか、理由を別の形で確かめてある）か、抜けない文なら、ない。
+fn without(fonts: &Fonts, s: &Sample, d: &DomText, reason: Reason, v: f64) -> Result<Option<Sample>, String> {
+    let wide = v * matrix_scale(s.matrix) >= WIDE;
+    let mut out = Sample { name: format!("{}（{reason:?} の元を抜いた形）", s.name), ..s.clone() };
+    if s.raw.is_some() {
+        return Ok(None);
+    }
+    match reason {
+        Reason::Shifted | Reason::Pulled | Reason::Renumbered => return relieve(fonts, out).map(Some),
+        Reason::Veiled => {
+            each(&mut out.root, &|e| {
+                for k in &mut e.kids {
+                    if let Kid::Text(t) = k {
+                        t.retain(|c| !matches!(c, '\u{200b}' | '\u{200c}'));
+                    }
+                }
+            });
+        }
+        Reason::Adjusted if wide => each(&mut out.root, &|e| e.css.retain(|c| c.0 != "font-size-adjust")),
+        // 許す量は、`textLength` の長さの比と伸びで広がる
+        Reason::Varied | Reason::Colored | Reason::Halved if wide => each(&mut out.root, &|e| e.length = None),
+        Reason::Fallback if wide => {
+            let w = s.walk()?;
+            let mut cells = lay(fonts, &w, s.matrix)?;
+            let (ours, theirs) = font_names_of(fonts, &cells, d);
+            cells.retain(|c| ours.difference(&theirs).any(|n| *n == fonts.names[c.face as usize]));
+            drop_cells(&mut out.root, &w, &cells);
+        }
+        _ => return Ok(None),
+    }
+    Ok((out.svg() != s.svg()).then_some(out))
 }
 
 /// 文 1 つの答え合わせ。
@@ -1474,9 +1534,9 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     let moved = s.matrix.iter().any(|&v| chrome_number(v) != f64::from(v as f32));
     let other = |a: &TextCell, b: &TextCell| a.px != b.px || (a.scale == 1.0) != (b.scale == 1.0);
     let moved = moved || cells.len() != read.len() || cells.iter().zip(&read).any(|(a, b)| other(a, b));
-    // 外の `textLength` は、内側の要素の中の差も、長さの比で広げる
-    let lengths = || w.spans.iter().map(|s| s.length).filter(|&l| l > 0.0);
-    let spread = lengths().fold(0.0, f64::max) / lengths().fold(f64::INFINITY, f64::min);
+    // 外の `spacingAndGlyphs` は、内側の要素の中の差も、長さの比で広げる（`spacing` は広げない）
+    let lengths = |any: bool| w.spans.iter().filter(move |s| s.length > 0.0 && (any || s.glyphs)).map(|s| s.length);
+    let spread = lengths(false).fold(0.0, f64::max) / lengths(true).fold(f64::INFINITY, f64::min);
     let spread = if spread > 1.0 { spread } else { 1.0 };
     let chrome_read = if moved { worst(&read, w, d, Look::Strict, 0.0).0 } else { f64::INFINITY };
     if chrome_read < near {
@@ -1550,7 +1610,10 @@ fn tail_reason(cells: &[TextCell], w: &Walked, d: &DomText) -> Option<Reason> {
     let renumbered = renumbered(cells).contains(&true);
     // その後ろの、`x`・`y` を書いた字
     let later = |s: &Span| s.lists[..2].iter().any(|l| !l.is_empty() && s.to.min(s.from + l.len() as u32) > first);
-    let lone = |c: &TextCell| !c.tail && c.chars[0] > first && w.chars[c.chars[0] as usize] == '\u{200c}';
+    // 前の字に付くのに、字の間か大きさが替わって切れ、自分だけのまとまりになった記号も、U+200C と同じ
+    let mut follows = vec![true; w.chars.len()];
+    let _ = unicode_clusters(&w.chars, &mut |at, _| follows[at as usize] = false);
+    let lone = |c: &TextCell| !c.tail && c.chars[0] > first && follows[c.chars[0] as usize];
     let stretches = w.spans.iter().filter(|s| s.glyphs && s.length > 0.0 && s.to > first);
     let nested = first != u32::MAX && stretches.count() > 1;
     let spread = |s: &Span| !s.glyphs && s.length > 0.0 && s.to > first;
@@ -1720,6 +1783,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let fonts = if system { Fonts::system()? } else { Fonts::embedded()? };
     if args.iter().any(|a| a == "--ink") {
+        if args.iter().any(|a| a == "--shrink") {
+            return Err("--shrink は、位置の照らしだけ".into());
+        }
         return ink::run(&fonts, args, system);
     }
     let mut samples = Vec::new();
@@ -1732,7 +1798,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         for s in list {
                             match lay(&fonts, &s.walk()?, s.matrix) {
                                 Ok(_) => samples.push(s),
-                                Err(e) => println!("飛ばした {}：{e}", s.name),
+                                Err(e) => {
+                                    skipped += 1;
+                                    println!("飛ばした {}：{e}", s.name);
+                                }
                             }
                         }
                     }
@@ -1783,8 +1852,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let mut chars = 0usize;
     let mut small = [0usize; 2];
-    // 残りの字を抜いて測り直す文
-    let mut shifted = Vec::new();
+    // 理由の元を抜いて測り直す文と、抜いた理由
+    let mut todo: Vec<(Sample, Vec<Reason>)> = Vec::new();
     for (s, d) in samples.iter().zip(&texts) {
         let (verdict, w) = (judge(&fonts, s, d)?, s.walk()?);
         chars += w.chars.len();
@@ -1812,9 +1881,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let key = format!("{} → {}", only(&ours, &theirs), only(&theirs, &ours));
                     swaps.entry(key).or_insert_with(|| (0, s.name.clone())).0 += 1;
                 }
-                if matches!(r, Reason::Shifted | Reason::Pulled | Reason::Renumbered) {
-                    shifted.push(relieve(&fonts, s)?);
-                }
+                todo.extend(without(&fonts, s, d, r, v)?.map(|s| (s, vec![r])));
             }
             Verdict::Bad(v, _) => bad.push((s, v)),
         }
@@ -1843,36 +1910,44 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let key = format!("{} → {}", only(&ours, &theirs), only(&theirs, &ours));
                     swaps.entry(key).or_insert_with(|| (0, s.name.clone())).0 += 1;
                 }
-                if matches!(r, Reason::Shifted | Reason::Pulled | Reason::Renumbered) {
-                    shifted.push(relieve(&fonts, s)?);
-                }
+                todo.extend(without(&fonts, s, &d, r, v)?.map(|s| (s, vec![r])));
             }
             Verdict::Bad(v, at) => left.push((s.clone(), d, v, at)),
         }
     }
-    // 残りの字を抜いた文は、残りのせいにできないので、合うか、ほかの理由があるはず
-    shifted.retain(|s| s.walk().is_ok_and(|w| !w.chars.is_empty()));
-    let list_of: Vec<&Sample> = shifted.iter().collect();
-    let again = measure_all(&chrome, &list_of, 1, &fonts, &work.join("relieved"))?;
-    let mut hidden = 0usize;
-    for (s, d) in shifted.iter().zip(again) {
-        let (v, at) = match judge(&fonts, s, &d)? {
-            Verdict::Bad(v, at) => (v, at),
-            Verdict::Known(Reason::Shifted | Reason::Pulled | Reason::Renumbered, v)
-            | Verdict::Near(_, Sides::Outside(v)) => (v, 0),
-            _ => continue,
-        };
-        hidden += 1;
-        left.push((s.clone(), d, v, at));
+    // 元を抜いた文は、その理由のせいにできないので、合うか、ほかの理由があるはず。ほかの理由も、元を抜いて確かめる
+    let (mut again, mut hidden) = (0usize, 0usize);
+    while !todo.is_empty() {
+        todo.retain(|(s, _)| s.walk().is_ok_and(|w| !w.chars.is_empty()));
+        again += todo.len();
+        let list_of: Vec<&Sample> = todo.iter().map(|t| &t.0).collect();
+        let texts = measure_all(&chrome, &list_of, 1, &fonts, &work.join("relieved"))?;
+        for ((s, mut done), d) in std::mem::take(&mut todo).into_iter().zip(texts) {
+            let (v, at) = match judge(&fonts, &s, &d)? {
+                Verdict::Bad(v, at) => (v, at),
+                Verdict::Near(_, Sides::Outside(v)) => (v, 0),
+                Verdict::Near(..) => continue,
+                Verdict::Known(r, v) => match without(&fonts, &s, &d, r, v)? {
+                    Some(next) if !done.contains(&r) => {
+                        done.push(r);
+                        todo.push((next, done));
+                        continue;
+                    }
+                    None if !done.contains(&r) || v * matrix_scale(s.matrix) < WIDE => continue,
+                    _ => (v, 0),
+                },
+            };
+            hidden += 1;
+            left.push((s, d, v, at));
+        }
     }
     left.sort_by_key(|b| b.0.svg().len());
     println!(
-        "{}：文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・残りを抜いて測り直した {}（合わない {hidden}）・合わない {}。縮めた大文字の入る文は {}（そのうち合った {}）。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
+        "{}：文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・理由の元を抜いて測り直した {again}（合わない {hidden}）・合わない {}。縮めた大文字の入る文は {}（そのうち合った {}）。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
         chrome.version,
         samples.len(),
         chars,
         samples.len() + hidden - known.values().map(|k| k.0).sum::<usize>() - left.len(),
-        shifted.len(),
         left.len(),
         small[0],
         small[1]

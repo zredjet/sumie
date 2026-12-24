@@ -20,6 +20,8 @@ const DEEP: u8 = 128;
 /// 乱数の文の、字の横の伸び（`textLength`）の上限。伸ばすと、上の丸めのずれも同じだけ伸びて、半画素を超える。
 const WIDEST: f64 = 2.0;
 const FEW: usize = 24;
+/// システムの書体の文のうち、代わりの書体が違う文のふだんの割合（種 1〜3 の 600 文で 49）。超えれば誤りにする（[`most`]）。
+const SWAPPED: f64 = 49.0 / 600.0;
 
 const LATIN: &[&str] = &[
     "x\u{323}",
@@ -90,13 +92,15 @@ struct Picture {
     size: [u32; 2],
     /// いちばん大きい、字の横の伸び
     widest: f64,
+    /// 太字を合成した字があるか
+    bold: bool,
 }
 
 /// 要素に、位置の指定と宣言を 1 つか 2 つ書く。`count` は中の字の数。
 fn adorn(r: &mut ChaCha, e: &mut Elem, count: usize) {
     let len = |r: &mut ChaCha| 1 + r.below(count as u64 + 1) as usize;
     for _ in 0..r.range(1, 2) {
-        match r.below(12) {
+        match r.below(16) {
             0 | 1 => e.letter = Some(number(r, -6.0, 12.0)),
             2 | 3 => (e.length, e.glyphs) = (Some(number(r, 20.0, 140.0)), r.chance(1, 2)),
             4 | 5 => e.lists[4] = (0..len(r)).map(|_| *r.pick(&[0.0, 30.0, -45.0, 90.0, 12.5]).unwrap()).collect(),
@@ -108,14 +112,16 @@ fn adorn(r: &mut ChaCha, e: &mut Elem, count: usize) {
                 let one = r.pick(&["small-caps", "all-small-caps"]).unwrap();
                 e.declare("font-variant-caps", one);
             }
+            // 書体にない斜体と太字は、合成になる
+            11 | 12 => e.declare("font-style", "italic"),
+            13 => e.declare("font-weight", "700"),
+            // 回してから、横だけ伸ばす
+            14 => {
+                e.lists[4] = (0..len(r)).map(|_| number(r, -60.0, 60.0)).collect();
+                (e.length, e.glyphs) = (Some(number(r, 20.0, 110.0)), true);
+            }
             _ => {
-                let all = [
-                    ("font-style", "italic"),
-                    ("font-weight", "700"),
-                    ("font-size-adjust", "0.6"),
-                    ("font-variant-position", "super"),
-                    ("font-kerning", "none"),
-                ];
+                let all = [("font-size-adjust", "0.6"), ("font-variant-position", "super"), ("font-kerning", "none")];
                 let (name, value) = *r.pick(&all).unwrap();
                 e.declare(name, value);
             }
@@ -170,7 +176,8 @@ fn picture(fonts: &Fonts, seed: u64, no: usize, families: &[Family]) -> Result<P
 fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
     let w = sample.walk()?;
     let [ma, mb, mc, md] = sample.matrix;
-    let (mut paths, mut sides, mut widest) = (String::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN], 1.0f64);
+    let (mut paths, mut sides) = (String::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+    let (mut widest, mut bold) = (1.0f64, false);
     ink_text(&fonts.set, &fonts.style, &w, sample.matrix, &mut |g: &InkGlyph<'_>| {
         let [a, b, c, d, e, f] = g.matrix;
         // `[a, b, c, d]` は、大きさ `size` で回してから、横だけ伸ばしたもの：面積の比は size² × 伸び、縦の行の長さは size
@@ -178,9 +185,9 @@ fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
         if size > 0.0 {
             widest = widest.max((a * d - b * c).abs() / (size * size));
         }
-        // 傾けてから置く
-        let (c, d) = (c + g.slant * a, d + g.slant * b);
-        for p in g.coords.as_chunks::<2>().0 {
+        // 傾けた輪郭を、傾けないペンで太らせるので、傾きは変形でなく点に入れる
+        let coords: Vec<[f64; 2]> = g.coords.as_chunks::<2>().0.iter().map(|p| [p[0] + g.slant * p[1], p[1]]).collect();
+        for p in &coords {
             let (x, y) = (a * p[0] + c * p[1] + e, b * p[0] + d * p[1] + f);
             let (x, y) = (ma * x + mc * y, mb * x + md * y);
             let old = sides;
@@ -191,10 +198,11 @@ fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
         }
         let _ = write!(paths, "<path transform=\"matrix({a} {b} {c} {d} {e} {f})\"");
         if g.bold > 0.0 {
+            bold = true;
             let _ = write!(paths, " stroke=\"#000\" stroke-width=\"{}\"", g.bold);
         }
         paths.push_str(" d=\"");
-        let mut coords = g.coords.iter();
+        let mut coords = coords.as_flattened().iter();
         for v in g.verbs {
             let (letter, count) = match v {
                 0 => ('M', 2),
@@ -215,7 +223,7 @@ fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
         return Ok(None);
     }
     let shift = [(MARGIN - sides[0]).round(), (MARGIN - sides[1]).round()];
-    Ok(Some(Picture { sample, paths, shift, size: [wide.ceil() as u32 + 1, high.ceil() as u32 + 1], widest }))
+    Ok(Some(Picture { sample, paths, shift, size: [wide.ceil() as u32 + 1, high.ceil() as u32 + 1], widest, bold }))
 }
 
 impl Picture {
@@ -233,12 +241,21 @@ impl Picture {
     }
 }
 
-/// 不透明度の差が [`DEEP`] を超える画素の数と、2 つの絵の塗った画素の多い方。
-fn apart(a: &Rgba, b: &Rgba) -> (usize, usize) {
+/// 不透明度の差が [`DEEP`] を超える画素の数と、2 つの絵の塗った画素の多い方。太字を合成した文（`bold`）では、1 画素までの縁のずれは数えない：Chrome は
+/// 文字の太字の曲線を粗く割るので、曲線の内側が 0.5 px ほどずれる（ADR-255 (7) の既知の差。パスの線は細かく割る）。
+fn apart(a: &Rgba, b: &Rgba, bold: bool) -> (usize, usize) {
     let alpha = |p: &Rgba| p.px.iter().skip(3).step_by(4).copied().collect::<Vec<u8>>();
-    let (a, b) = (alpha(a), alpha(b));
+    let (a, b, wide) = (alpha(a), alpha(b), a.w);
     let filled = |p: &[u8]| p.iter().filter(|&&v| v > 127).count();
-    let deep = a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > DEEP).count();
+    // 相手の、まわり 8 画素までの、いちばん近い濃さとの差
+    let wide = wide as usize;
+    let near = |v: u8, p: &[u8], i: usize| {
+        let (x, y) = (i % wide, i / wide);
+        let rows = (y.saturating_sub(1)..=y + 1).filter_map(|y| p.get(y * wide..(y + 1) * wide));
+        rows.flat_map(|r| &r[x.saturating_sub(1)..(x + 2).min(wide)]).map(|&q| v.abs_diff(q)).min().unwrap_or(v)
+    };
+    let far = |i: usize| a[i].abs_diff(b[i]) > DEEP && (!bold || near(a[i], &b, i).max(near(b[i], &a, i)) > DEEP);
+    let deep = (0..a.len().min(b.len())).filter(|&i| far(i)).count();
     (deep, filled(&a).max(filled(&b)))
 }
 
@@ -277,7 +294,7 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
             std::fs::write(&file, doc).map_err(|e| e.to_string())?;
             shots.push(chrome.render(&file, w, h, (w as f32, h as f32), work)?.0);
         }
-        let (deep, filled) = apart(&shots[0], &shots[1]);
+        let (deep, filled) = apart(&shots[0], &shots[1], p.bold);
         if let Some(k) = keep.as_ref().filter(|_| deep > FEW) {
             for (shot, name) in shots.iter().zip(["chrome", "sumie"]) {
                 write_png(&k.join(format!("{}-{name}.png", p.sample.name.replace(' ', ""))), shot)?;
@@ -291,35 +308,46 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
     let samples: Vec<&Sample> = far.iter().map(|&i| &all[i].sample).collect();
     let texts = measure_all(&chrome, &samples, 1, fonts, &work.join("alone"))?;
     let _ = std::fs::remove_dir_all(&work);
-    let mut known: BTreeMap<Reason, usize> = BTreeMap::new();
-    let mut left = Vec::new();
+    // 絵の違いの理由にしてよいのは、代わりの書体の違いだけ：ほかの理由は字の位置のもので、記号の絵の違いを説明しない
+    let (mut swapped, mut left) = (Vec::new(), Vec::new());
     for (&i, d) in far.iter().zip(&texts) {
         let sample = &all[i].sample;
         // 送りのない記号の書体の違いは、字の位置に出ない
         let (ours, theirs) = font_names_of(fonts, &lay(fonts, &sample.walk()?, sample.matrix)?, d);
         match judge(fonts, sample, d)? {
-            Verdict::Known(r, _) => *known.entry(r).or_default() += 1,
-            Verdict::Near(..) if ours != theirs => *known.entry(Reason::Fallback).or_default() += 1,
-            Verdict::Near(..) => left.push((i, "字の位置は合う")),
-            Verdict::Bad(..) => left.push((i, "字の位置も違う")),
+            Verdict::Known(Reason::Fallback, _) => swapped.push(i),
+            Verdict::Near(..) if ours != theirs => swapped.push(i),
+            Verdict::Near(..) => left.push((i, "字の位置は合う".into())),
+            Verdict::Known(r, _) => left.push((i, format!("字の位置は {r:?}"))),
+            Verdict::Bad(..) => left.push((i, "字の位置も違う".into())),
         }
     }
     let calm = shots.iter().map(|s| s.0).filter(|&n| n <= FEW).max().unwrap_or(0);
     println!(
-        "{}：絵 {}：合った {}（違う画素は多くて {calm}）・位置の照らしの理由つき {known:?}・合わない {}",
+        "{}：絵 {}：合った {}（違う画素は多くて {calm}）・代わりの書体が違う {}・合わない {}",
         chrome.version,
         all.len(),
         all.len() - far.len(),
+        swapped.len(),
         left.len()
     );
     left.sort_by_key(|&(i, _)| std::cmp::Reverse(shots[i].0));
-    for &(i, how) in left.iter().take(num_arg::<usize>(args, "--list", 10)?) {
+    for &(i, ref how) in left.iter().take(num_arg::<usize>(args, "--list", 10)?) {
         let (deep, filled) = shots[i];
         println!(
             "-- {}：違う画素 {deep}（塗った画素 {filled}）・{how}\n   {}",
             all[i].sample.name,
             all[i].sample.svg()
         );
+    }
+    let most = most(if system { SWAPPED } else { 0.0 }, all.len());
+    if arg(args, "--svg").is_some() {
+        // 手で書いた文では、見ていないものを知らせる
+        for &i in &swapped {
+            println!("代わりの書体が違うので、絵を比べていない：{}", all[i].sample.name);
+        }
+    } else if swapped.len() > most {
+        return Err(format!("代わりの書体の違う文が {}：ふだんの上限 {most} を超える", swapped.len()));
     }
     if left.is_empty() { Ok(()) } else { Err(format!("絵の合わない文が {}", left.len())) }
 }
