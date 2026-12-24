@@ -49,7 +49,8 @@ impl sumie::Cancel for Polls {
 /// 中止の印を読む手間の間隔（sumie の `CANCEL_INTERVAL`）。
 const POLL_INTERVAL: u64 = 1 << 16;
 
-/// 見積もりの段を `repeat` 回呼んだ最小の時間と、1 回で払った手間の下限（印を読んだ回数 × 間隔）を行に足す。
+/// 見積もりの段を `repeat` 回呼んだ最小の時間と、1 回で払った手間のおよその量（印を読んだ回数 × 間隔。見積もりに
+/// 入れていない `Budget::unpaid` の分も入る）を行に足す。
 fn estimate_stage<T>(
     l: Line,
     key: &str,
