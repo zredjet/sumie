@@ -51,7 +51,8 @@
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
 //! - 書体の写しを一時フォルダに作る（終われば消す）。途中で落とすと残るので、手で消す。
-//! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。
+//! - 出力：入力ごとの違いを JSON の行で `--out` に書き、書体と種類ごとの数を出す。違いがあれば終わりの状態は 1。正が音節で組む文字に補う点線の丸（U+25CC。
+//!   sumie は補わない：既知の差）を除けば、番号・まとまり・送りが同じ違いは、種類「点線の丸だけ」に分ける（丸に付く記号のずれは見ない）。
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -1028,6 +1029,15 @@ fn one(job: &Job, plan: &Plan<'_>) -> Result<Done, String> {
     done
 }
 
+/// 正が点線の丸を補った分のほかは同じ、という違いの種類。
+const CIRCLE_ONLY: &str = "点線の丸だけ";
+
+/// 正の並び `a` から字形 `extra` を抜けば、番号・まとまり・送りが `b` と同じか。
+fn adds_only(a: &[Shaped], b: &[Shaped], extra: u32) -> bool {
+    let of = |g: &Shaped| (g.glyph, g.cluster, g.advance);
+    a.len() > b.len() && a.iter().filter(|g| g.glyph != extra).map(of).eq(b.iter().map(of))
+}
+
 fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Result<Done, String> {
     // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（組む本体の仕事なので、`ot` では送りまでを比べる）
     let unplaced = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_none();
@@ -1066,10 +1076,12 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     }
     let mut bad = Vec::new();
     let mut counted = Counted::new(font.table_data(Tag::new(b"morx")).is_some());
+    let circle = font.charmap().map('\u{25cc}');
     let later = b.iter().filter(|b| b.as_slice() == [LATER]).count();
     for ((input, a), b) in inputs.iter().zip(&a).zip(&b).filter(|(_, b)| b.as_slice() != [LATER]) {
         counted.add(input);
         if let Some(kind) = difference(&seen(a), &seen(b)) {
+            let kind = if circle.is_some_and(|c| adds_only(a, b, c.to_u32())) { CIRCLE_ONLY } else { kind };
             let features: Vec<String> = input.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
             let line = Line::new()
                 .str("face", name.as_str())
@@ -1288,6 +1300,12 @@ mod tests {
         assert_eq!(difference(&[g], &[Shaped { cluster: 3, advance: [0, 0], ..g }]), Some("まとまり"));
         assert_eq!(difference(&[g], &[Shaped { advance: [10, 1], ..g }]), Some("送り"));
         assert_eq!(difference(&[g], &[Shaped { offset: [0, -1], ..g }]), Some("ずれ"));
+        let circle = Shaped { glyph: 7, ..g };
+        assert!(adds_only(&[circle, g, circle], &[Shaped { offset: [3, 0], ..g }], 7));
+        for b in [vec![], vec![g, g], vec![Shaped { cluster: 1, ..g }], vec![Shaped { advance: [9, 0], ..g }]] {
+            assert!(!adds_only(&[circle, g], &b, 7), "{b:?}");
+        }
+        assert!(!adds_only(&[g], &[g], 7) && !adds_only(&[circle, g], &[circle, g], 7));
         assert_eq!(describe(&[g, Shaped { offset: [2, -1], ..g }]), "1=0+10|1=0+10@2,-1|");
         assert_eq!(describe(&[Shaped { advance: [0, -1000], ..g }]), "1=0+0,-1000|");
     }
