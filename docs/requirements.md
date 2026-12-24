@@ -145,7 +145,7 @@
 | FR-TX-05 | M | `text-decoration`（下線・上線・取り消し線。線の形は実線・二重・点・破線・波）（M6）。Chrome と同じに描く：太さは文字の大きさ ÷ 10（`text-decoration-thickness` の `from-font`・長さ・% も読む）、下線と上線は字の輪郭に当たる所を途切れさせ、塗りと線（stroke）は、その字に届く装飾のうちいちばん内側の、装飾を書いた要素のもの。`text-decoration-color`・`text-decoration-skip-ink`・`text-underline-offset`・`text-underline-position` は読まない（ADR-241） |
 | FR-TX-06 | M | `dominant-baseline`・`alignment-baseline`・`baseline-shift`（M6。値は Chrome と同じ：ADR-242） |
 | FR-TX-07 | M | 空白の扱い：`xml:space` と CSS の `white-space`・`white-space-collapse`（両方あれば CSS）。続く空白は tspan の境をまたいで数え、改行とタブは空白 1 つ（Chrome と同じ。ADR-219 (13)(d)・ADR-223 (6)）。根・`g`・`a` に書いた `xml:space`・`white-space` は `text` に届かない（Chrome と同じ。ADR-251 (3)） |
-| FR-TX-08 | M | 文字の塗りと線は他の図形と同じ（グラデーションの外接矩形は text 全体）。`paint-order` も効く。寄せる字の線は、細くても本当の太さの外形を塗る（FR-PT-04b の描き方にしない）。寄せない大きな字の線は図形と同じ。字形の位置の寄せ（軸に沿った字形は横 1/4 画素・縦は整数、回した字形は縦横 1/4 画素、描く大きさが 256 px〔合成の斜体は、傾けた長さで測るので 248.35 px〕を超える字形は寄せない。境は ADR-228 (1)〜(3)）と、寄せる字形の曲線の粗さ（弦からのずれが縦横それぞれ 0.2 画素以下。線と合成の太字の、広げた曲線は別の割り方：architecture.md §6.1）は macOS の Chrome と同じにする。Chrome の字形の太らせと、描く大きさ（変形と倍率のあと）が整数で 18 px 以下のときの高さの合わせは、真似ない（高さの合わせは、M5 の照らしで単純な規則が見つからなかった。ADR-228 (5)）。ADR-219 (8)(9)。文字の外接矩形は、送りの箱と字の形の和（ADR-227 (3)）で、装飾の線は入れない（ADR-241）。半透明の塗りと線は 1 字ずつ重ねる（ADR-227 (4)）。tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` も効く（ADR-227 (8)） |
+| FR-TX-08 | M | 文字の塗りと線は他の図形と同じ（グラデーションの外接矩形は text 全体）。`paint-order` も効く。寄せる字の線は、細くても本当の太さの外形を塗る（FR-PT-04b の描き方にしない）。寄せない大きな字の線は図形と同じ。`fill-rule`（字形はいつも非ゼロ）と `shape-rendering` は効かない（Chrome と同じ）。字形の位置の寄せ（軸に沿った字形は横 1/4 画素・縦は整数、回した字形は縦横 1/4 画素、描く大きさが 256 px〔合成の斜体は、傾けた長さで測るので 248.35 px〕を超える字形は寄せない。境は ADR-228 (1)〜(3)）と、寄せる字形の曲線の粗さ（弦からのずれが縦横それぞれ 0.2 画素以下。線と合成の太字の、広げた曲線は別の割り方：architecture.md §6.1）は macOS の Chrome と同じにする。Chrome の字形の太らせと、描く大きさ（変形と倍率のあと）が整数で 18 px 以下のときの高さの合わせは、真似ない（高さの合わせは、M5 の照らしで単純な規則が見つからなかった。ADR-228 (5)）。ADR-219 (8)(9)。文字の外接矩形は、送りの箱と字の形の和（ADR-227 (3)）で、装飾の線は入れない（ADR-241）。半透明の塗りと線は 1 字ずつ重ねる（ADR-227 (4)）。tspan と文字の中の `a` の `opacity`・`filter`・`mask`・`clip-path`・`mix-blend-mode` も効く（ADR-227 (8)） |
 | FR-TX-09 | M | 和文の横書き（かな・漢字・全角の約物。異体字セレクタ（cmap の形式 14）を含む）（M5）。約物の並びを既定で詰める（`text-spacing-trim: space-all` で止め、`trim-start` で文の頭の開き括弧も詰める。ADR-223 (9)・ADR-226）。言語（`lang`・`xml:lang`）の指定がない文は、書体の言語の札は既定（`dflt`）、約物の詰め方は日本語とみる。動かす機械の言語の設定は読まない（Chrome は OS の言語で決めるので、日本語でない機械の Chrome とは約物の形が違いうる。既知の差。ADR-249 (16)） |
 | FR-TX-10 | M | ラテン文字・ギリシャ文字・キリル文字（M5）：OpenType の書体ではカーニング（GPOS のペアと OpenType の `kern`）・合字（GSUB の `liga`・`clig`）・文脈の置き換え（`calt`・`ccmp`・`locl`。`locl` は `lang`・`xml:lang` の言語で切り替える：ADR-223 (10)）・結合の記号の位置（GPOS の mark・mkmk）。AAT だけの書体（Times・Helvetica・Courier・Apple Chancery など。macOS のシステムのフォント 787 書体のうち 165）では `morx` の非文脈・合字・文脈の副表・`kerx`（`ankr`）・Apple の形の `kern`・`trak`（ADR-29）。組版の方式の選び方は HarfBuzz・harfrust と同じにし（architecture.md §7.1。ADR-36）、`trak` は `trak` と `STAT` の両方を持つ書体に当てる（Chrome の `system-ui` と同じ。ADR-219 (12)） |
 | FR-TX-11 | M | 双方向（UAX #9）・ヘブライ文字・アラビア文字（接続の形 `init`・`medi`・`fina`・`isol`・`rlig`、AAT の書体（GeezaPro・Raanana など）では `morx` の並べ替え・挿入を含むすべての副表）。接続のあるほかの文字（シリア文字・ンコ文字など）も、断らずに同じ仕組みで組む。Kura は今 resvg（harfrust）でこれらを描けている（M6。ADR-14・ADR-29・ADR-240 (5)(6)） |
@@ -153,7 +153,7 @@
 | FR-TX-13 | C | インド系の文字の並べ替え・カラーの絵文字（sbix・CBDT・COLR）（ADR-14。sbix は画像のデコードが要るので、あとで ADR-16 の口を使える） |
 | FR-TX-14 | M | 可変フォント（fvar・gvar・avar・HVAR・MVAR）：`wght`・`wdth`・`slnt`・`ital`・`opsz` の軸を CSS の値と文字の大きさに合わせて動かし、`font-variation-settings` を当てる（M5。resvg も Chrome も軸を動かすことを確かめた。ADR-219 (1)）。CFF2 は v1 の外 |
 | FR-TX-15 | M | フォントの形式：TrueType（glyf）・OpenType CFF・TTC。cmap は形式 0・4・6・12・13・14。WOFF・WOFF2・CFF2・ビットマップだけのフォントは v1 の外 |
-| FR-TX-16 | M | `text-rendering` は塗り方を変えず、`optimizeSpeed` は合字だけをやめ、`geometricPrecision` は送りと字形の大きさを変形の倍率に依らせない（Chrome と同じ。ADR-223 (9)・ADR-227 (5)）。`direction`・`unicode-bidi` は、resvg と Chrome が違えば Chrome に寄せ（ADR-219 (13)(d)）、`-webkit-isolate`・`-webkit-isolate-override`・`-webkit-plaintext` はもとの値と同じに扱う（M6。ADR-240 (5)） |
+| FR-TX-16 | M | `text-rendering` は塗り方を変えず、`optimizeSpeed` は合字だけをやめ、`geometricPrecision` は送りと字形の大きさを変形の倍率に依らせず、字の `vector-effect: non-scaling-stroke` も効かなくする（Chrome と同じ。ADR-223 (9)・ADR-227 (5)）。`direction`・`unicode-bidi` は、resvg と Chrome が違えば Chrome に寄せ（ADR-219 (13)(d)）、`-webkit-isolate`・`-webkit-isolate-override`・`-webkit-plaintext` はもとの値と同じに扱う（M6。ADR-240 (5)） |
 | FR-TX-17 | M | 合成：太字・斜体の書体がないときの太らせと傾け、小型の大文字がないときの `small-caps`（0.7 倍に縮め、画面の px で整数に四捨五入した大きさの大文字）（M5。ADR-219 (7)・ADR-223 (9)・ADR-224・ADR-227 (1)・ADR-250 (4)） |
 
 ### 2.8 フォント（FR-FO）
@@ -196,16 +196,16 @@
 | XML の節の数 | 2²¹ | 読む前・読む | `MAX_ELEMENTS`（roxmltree の `nodes_limit`） |
 | 入れ子の深さ | 1,024 | 読む前・読む | Kura は 64（usvg の再帰のため）。再帰しないので広げる。深さに比べた手間は数える |
 | 展開したあとの要素の数（use・marker・複製） | 2²¹ | 木を作る前（`estimate_build`。`Resource::Instances`） | `MAX_ELEMENTS` |
-| 描く節の数（pattern などの描き直しを含む） | 2²² | 描く前 | `MAX_RENDER_NODES` |
+| 描く節の数（pattern などの描き直しを含む。文字は、字形と飾りの線 1 つずつを 1 と数える） | 2²² | 描く前 | `MAX_RENDER_NODES` |
 | キャンバスの 1 辺 | 32,768 画素 | 描く前 | Kura の `max_dim` |
 | キャンバスの画素の数 | 2²⁸ | 描く前 | Kura の `max_pixels` |
 | 同時に生きる一時の画像のバイト数 | 1 GiB | 描く前 | Kura は `max_value_bytes`（4 GiB）を渡す |
-| 見積もりの手間・確保 | 2²⁸・256 MiB | 各見積もり | 見積もり自身の仕事（`Limits` と `RenderLimits` の両方にある）。`estimate_parse` は読む段と同じ道を走らせるので、読む段の上限（`parse_work`・`parse_bytes`）で払い、これは使わない（ADR-70）。`estimate_build` のうち文字を組む分は、木を作る段と同じ関数を走らせるので、手間だけを木を作る手間（`build_work`）で払う。確保は、呼び手がメモリを予約する前に走るので、この 256 MiB の内 |
+| 見積もりの手間・確保 | 2²⁸・256 MiB | 各見積もり | 見積もり自身の仕事（`Limits` と `RenderLimits` の両方にある）。`estimate_parse` は読む段と同じ道を走らせるので、読む段の上限（`parse_work`・`parse_bytes`）で払い、これは使わない（ADR-70）。`estimate_build` のうち文字を組む分は、木を作る段と同じ関数を走らせるので、手間だけを木を作る手間（`build_work`）で払う。`Tree::estimate`・`Plan::estimate_region` のうち文字の分も、計画と同じ関数を走らせるので、手間だけを計画の手間（`plan_work`）で払う。確保は、どちらも、呼び手がメモリを予約する前に走るので、この 256 MiB の内 |
 | 読む段の確保のピーク | 1 GiB | 読む前・読む | |
 | 読む手間 | 2³¹ | 読む前・読む | |
 | 木を作る手間（文字の組版を含む。文字を組む見積もりの手間も、同じ上限で別に払う） | 2³¹ | 木を作る前 | Kura の文字は 1 件 10⁸。自作の組版は字の数の 2 乗の手間を持たない |
 | 木を作る確保のピーク | 4 GiB | 木を作る前 | |
-| 計画の手間・`Plan` が持ち続ける量 | 2³²・1 GiB | 描く前 | 平坦化した点・線の外形・層の計画 |
+| 計画の手間（文字を描く見積もりの手間も、同じ上限で別に払う）・`Plan` が持ち続ける量 | 2³²・1 GiB | 描く前 | 平坦化した点・線の外形・字の型・層の計画 |
 | 描く手間 | 2³³ | 描く前 | Kura は max(2³², 64 × 画素) |
 | フォントの集まりの書体の数・手間・索引のバイト数 | 4,096・2³⁰・64 MiB | `FontSet::new` | Kura のシステムのフォントは 370 ファイル・787 書体 |
 
