@@ -747,6 +747,7 @@ pub fn values_parse(data: &[u8]) -> Check {
                 text,
                 range,
                 crate::values::filter::FilterCx { attr, viewport },
+                crate::values::MathAt::shape(viewport, false),
                 &b,
                 &mut |_| Ok(()),
             )?

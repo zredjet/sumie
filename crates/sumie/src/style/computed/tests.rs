@@ -189,6 +189,120 @@ fn math_functions_in_properties() {
     }
 }
 
+/// 変形・原点・フィルタ・`clip-path` の形・色の中の数学の関数（四角は 50 × 40、表示の領域は 200 × 100、文字は 10px）。
+#[test]
+fn math_functions_in_transforms_shapes_and_colors() {
+    const RECT: &str = "<rect x='20' y='10' width='50' height='40' fill='red' style='PROP'/>";
+    const TURNED: &str = "<rect x='20' y='10' width='50' height='40' fill='red' style='PROP;transform:rotate(30deg)'/>";
+    const BOXED: &str = "<rect x='20' y='10' width='50' height='40' fill='red' style='PROP;transform-box:fill-box'/>";
+    const CASES: &[(&str, &str, &str, &str)] = &[
+        (RECT, "transform", "translate(calc(5px + 10%),calc(10% - 2px))", "translate(25px,8px)"),
+        (RECT, "transform", "translate(min(10px,50%))", "translate(10px)"),
+        (RECT, "transform", "translateX(calc(1em * 2))", "translateX(20px)"),
+        (RECT, "transform", "scale(calc(2),calc(50%))", "scale(2,.5)"),
+        (RECT, "transform", "rotate(calc(90deg / 2))", "rotate(45deg)"),
+        (RECT, "transform", "rotate(calc(1deg * infinity))", "none"),
+        (RECT, "transform", "matrix(calc(1),0,0,1,calc(5),calc(5px / 1px))", "matrix(1,0,0,1,5,5)"),
+        (RECT, "transform", "translateZ(calc(1px * 2)) rotateX(calc(40deg))", "translateZ(2px) rotateX(40deg)"),
+        (RECT, "transform", "perspective(calc(9px * 9)) rotateX(40deg)", "perspective(81px) rotateX(40deg)"),
+        (RECT, "transform", "perspective(calc(-5px)) rotateX(40deg)", "perspective(0) rotateX(40deg)"),
+        (RECT, "transform", "translateZ(calc(1px + 1%))", "-"),
+        (RECT, "transform", "translate(calc(5))", "-"),
+        (RECT, "transform", "rotate(calc(0))", "-"),
+        (RECT, "transform", "scale(calc(50% + 1))", "-"),
+        (RECT, "translate", "calc(5px + 10%) calc(5%)", "25px 5px"),
+        (RECT, "translate", "min(10px,50%)", "10px"),
+        (RECT, "translate", "1px 2px calc(1%)", "-"),
+        (RECT, "translate", "calc(0)", "-"),
+        (RECT, "rotate", "calc(45deg)", "45deg"),
+        (RECT, "rotate", "x calc(45deg)", "x 45deg"),
+        (RECT, "rotate", "calc(0)", "-"),
+        (RECT, "scale", "calc(2) calc(50%)", "2 .5"),
+        (RECT, "scale", "calc(1 + 50%)", "-"),
+        (TURNED, "transform-origin", "calc(10px + 10%) calc(20px)", "30px 20px"),
+        (TURNED, "transform-origin", "right calc(10px + 10%)", "right 20px"),
+        (TURNED, "transform-origin", "min(10px,50%) 0", "10px 0"),
+        (TURNED, "transform-origin", "calc(5px) left", "-"),
+        (TURNED, "transform-origin", "1px 2px calc(3px + 1%)", "-"),
+        // 参照の箱が図形の箱でも、長さと割合の和なら解ける
+        (BOXED, "transform", "translate(calc(5px + 10%),calc(1px - 10%))", "translate(10px,-3px)"),
+        (BOXED, "translate", "calc(5px + 10%) calc(1px - 10%)", "10px -3px"),
+        (RECT, "filter", "blur(calc(1px * 2))", "blur(2px)"),
+        (RECT, "filter", "blur(calc(-2px))", "blur(0)"),
+        (RECT, "filter", "blur(calc(2))", "-"),
+        (RECT, "filter", "blur(calc(1% + 1px))", "-"),
+        (RECT, "filter", "brightness(calc(50%))", "brightness(.5)"),
+        (RECT, "filter", "brightness(calc(-1))", "brightness(0)"),
+        (RECT, "filter", "opacity(calc(1px / 1em))", "opacity(.1)"),
+        (RECT, "filter", "hue-rotate(calc(1turn / 4))", "hue-rotate(90deg)"),
+        (RECT, "filter", "drop-shadow(calc(1em) 3px calc(-2px) blue)", "drop-shadow(10px 3px 0 blue)"),
+        (RECT, "filter", "drop-shadow(3px 3px rgb(0 0 calc(200)))", "drop-shadow(3px 3px rgb(0 0 200))"),
+        (RECT, "clip-path", "inset(calc(10% + 2px))", "inset(6px 7px)"),
+        (RECT, "clip-path", "inset(0 round calc(10% + 1px))", "inset(0 round 6px / 5px)"),
+        (RECT, "clip-path", "circle(calc(-5px))", "circle(0)"),
+        (RECT, "clip-path", "circle(20px at calc(50% - 5px) calc(50% + 5px))", "circle(20px at 20px 25px)"),
+        (RECT, "clip-path", "circle(20px at left calc(10% + 1px) top calc(10% + 1px))", "circle(20px at 6px 5px)"),
+        (RECT, "clip-path", "circle(20px at top calc(10% + 1px) left calc(10% + 1px))", "circle(20px at 6px 5px)"),
+        (RECT, "clip-path", "circle(20px at left calc(10% + 1px))", "circle(20px at 0 5px)"),
+        (RECT, "clip-path", "circle(20px at right calc(10% + 1px) bottom 5px)", "circle(20px at 44px 35px)"),
+        (RECT, "clip-path", "circle(calc(1em + 1px))", "circle(11px)"),
+        (RECT, "clip-path", "ellipse(calc(10% + 5px) calc(10% + 5px))", "ellipse(10px 9px)"),
+        (RECT, "clip-path", "xywh(calc(5px) 5px calc(-5px) 5px)", "xywh(5px 5px 0 5px)"),
+        (RECT, "clip-path", "xywh(calc(10% + 1px) calc(10% + 1px) 50% 50%)", "xywh(6px 5px 50% 50%)"),
+        (RECT, "clip-path", "rect(calc(10% + 1px) auto auto calc(10% + 1px))", "rect(5px auto auto 6px)"),
+        (
+            RECT,
+            "clip-path",
+            "polygon(0 0,calc(100% - 5px) calc(10% + 1px),min(50%,10px) 100%)",
+            "polygon(0 0,45px 5px,10px 40px)",
+        ),
+        (RECT, "fill", "rgb(calc(127.5) 0 0)", "rgb(127.5 0 0)"),
+        (RECT, "fill", "rgb(calc(50%),0%,calc(20%))", "rgb(50%,0%,20%)"),
+        (RECT, "fill", "rgb(calc(50%),0,0)", "-"),
+        (RECT, "fill", "rgb(0 calc(infinity) 0)", "lime"),
+        (RECT, "fill", "rgb(calc(NaN) 5 calc(-5))", "rgb(0 5 0)"),
+        (RECT, "fill", "hsl(calc(120) 50% 50%)", "hsl(120 50% 50%)"),
+        (RECT, "fill", "hsl(calc(1turn / 3) calc(50%) calc(50))", "hsl(120deg 50% 50%)"),
+        (RECT, "fill", "hsl(120,calc(50),calc(50))", "-"),
+        (RECT, "fill", "hwb(calc(120) calc(10%) 10%)", "hwb(120 10% 10%)"),
+        (RECT, "fill", "rgb(0 0 255 / calc(50%))", "rgb(0 0 255 / .5)"),
+        (RECT, "fill", "rgba(0,0,255,calc(2))", "blue"),
+    ];
+    for &(body, prop, math, plain) in CASES {
+        let decl = |v: &str| if v == "-" { String::new() } else { format!("{prop}:{v}") };
+        let want = drawn(&body.replace("PROP", &decl(plain)));
+        assert!(drawn(&body.replace("PROP", &decl(math))) == want, "{prop}:{math} は {plain} と同じはず");
+    }
+}
+
+/// 長さと割合に分けられない式は、書いた要素の基準とほかの基準で使うときだけ断る（黙って違う絵にしない）。
+#[test]
+fn math_that_needs_another_basis_is_refused() {
+    let refused = |body: &str| {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\">{body}</svg>");
+        let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
+        match d.build(&crate::Resources::NONE, &Never) {
+            Err(crate::Error::Unsupported(e)) => matches!(e.feature, crate::error::Feature::NotYet(_)),
+            Err(e) => panic!("{e:?}: {body}"),
+            Ok(_) => false,
+        }
+    };
+    for v in ["transform:translate(min(10px,50%))", "translate:min(10px,50%)"] {
+        assert!(refused(&format!("<rect width='9' height='9' style='transform-box:fill-box;{v}'/>")), "{v}");
+        assert!(!refused(&format!("<rect width='9' height='9' style='{v}'/>")), "{v}");
+        // 受け継いだ値は、ほかの要素の基準で使う
+        let name = v.split(':').next().unwrap();
+        assert!(refused(&format!("<g style='{v}'><rect width='9' height='9' style='{name}:inherit'/></g>")), "{v}");
+        // 使わなければ断らない
+        assert!(!refused(&format!("<g style='{v}'><rect width='9' height='9'/></g>")), "{v}");
+    }
+    let origin = "transform-origin:min(10px,50%) 0;transform:rotate(9deg)";
+    assert!(refused(&format!("<rect width='9' height='9' style='transform-box:fill-box;{origin}'/>")));
+    assert!(!refused(&format!("<rect width='9' height='9' style='{origin}'/>")));
+    // 形の箱は書くときに決まるので、どの式も解ける
+    assert!(!refused("<rect width='9' height='9' style='clip-path:circle(min(10px,50%))'/>"));
+}
+
 /// 数学の関数のある文書の見積もり：いちばん重い形・いちばん深い入れ子を、どの要素でも読み直す文書で足りる（[`built`] が比べる）。
 /// 関数のない文書は、重みも積み上げの分も足さない。
 #[test]
@@ -202,7 +316,21 @@ fn math_functions_fit_the_estimate() {
              <rect style='x:{v};y:{v};width:{v};height:{v};rx:{v};ry:{v}'/></g>"
         );
         built(&one);
-        built(&one.repeat(20));
+        // 変形・原点・フィルタ・形（どの長さも読み直す。長さでない答えの形は、`clip-path` だけが断る）
+        let one = if one.contains("calc(9)") || one.contains("log(") {
+            one
+        } else {
+            format!(
+                "<rect width='9' height='9' style='transform:translate({v}) translate({v},{v}) translate({v});\
+                 translate:{v} {v};transform-origin:{v} {v};filter:blur({v}) drop-shadow({v} {v} {v}) blur({v});\
+                 clip-path:inset({v} {v} {v} {v} round {v} {v} {v} {v} / {v} {v} {v} {v})'/>\
+                 <rect width='9' height='9' style='clip-path:inset({v} round {v} {v} {v} {v})'/>\
+                 <rect width='9' height='9' style='clip-path:circle({v} at left {v} top {v})'/>\
+                 <rect width='9' height='9' style='clip-path:polygon({v} {v},{v} {v},{v} {v},{v} {v})'/>"
+            )
+        };
+        built(&one);
+        built(&one.repeat(if v.len() > 999 { 3 } else { 20 }));
     }
     let build = |body: &str| {
         let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{body}</svg>");

@@ -962,6 +962,10 @@ pub(crate) fn node_weights<'b>(
             .saturating_add(cost::OP_STEP.saturating_mul(7))
             .saturating_add(cost::copy(OPEN_BYTES))
             .saturating_add(edges.saturating_mul(cost::OP_STEP));
+        if moved && g.times > 1 {
+            // 変形の数学の関数：割合の係数を求めるために、値をあと 3 度読む（`style::computed` の `transform`）
+            x = x.saturating_add(move_bytes.saturating_mul(cost::BUILD_BYTE.saturating_mul(g.times).saturating_mul(3)));
+        }
         if grp {
             // 群の表に積む分と、clip・mask の効果を 2 つまで積む分（逆の変形で箱を写す）。clip-path・mask の url を文脈の
             // 計算した値から引き直し（escape を解いて id を引く）、要素の辺と並びの節の辺（url の数は値の 5 バイトに 1 つ
@@ -979,7 +983,7 @@ pub(crate) fn node_weights<'b>(
         // CSS の基本の形の clip-path：値を 2 度読み（要素の文脈と閉じるとき）、パスを書き、外接矩形を求め、clip の節・効果・
         // 形の表に積む（ADR-130）
         if shaped {
-            x = x.saturating_add(shaped_work(g.max_clip_shape));
+            x = x.saturating_add(shaped_work(g.max_clip_shape, g.times));
         }
         // filter の宣言のある要素：並びを解いて効果と CSS の関数のプリミティブを積む（M4 の単位 C）
         // （型紙への道をたどる分・集めるたどりの上限 `all_work` には入れない：どちらも filter の並びを解かない。3 回目のレビュー）
@@ -1359,11 +1363,15 @@ const fn filter_nums(g: &Globals) -> u64 {
 /// CSS の基本の形の clip-path の要素 1 つの手間（値を 2 度読み、パスを書き、外接矩形を求め、節・効果・形の表に積む。`b` は値の
 /// バイト数の最大。積み上げの枠を小さくするため分ける。ADR-130）。
 #[inline(never)]
-fn shaped_work(b: u64) -> u64 {
+fn shaped_work(b: u64, times: u64) -> u64 {
     let sv = shape_verbs(b);
+    // 数学の関数は、形を読むとき・点の長さを確かめるとき・参照の箱が決まって読み直すときの、どれでも計算し直す（位置の長さは 1 度に
+    // 2 回まで）
+    let math = if times > 1 { b.saturating_mul(cost::BUILD_BYTE.saturating_mul(times).saturating_mul(6)) } else { 0 };
     cost::OP_STEP
         .saturating_mul(b.saturating_add(16))
         .saturating_mul(4)
+        .saturating_add(math)
         .saturating_add(sv.saturating_mul(cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT)))
         .saturating_add(cost::copy(sv.saturating_add(shape_coords(b).saturating_mul(8))))
         .saturating_add(cost::copy(PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES)))

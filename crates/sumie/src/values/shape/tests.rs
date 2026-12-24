@@ -5,7 +5,8 @@ use crate::cancel::Never;
 
 fn read(src: &str) -> Option<Shape> {
     let b = crate::budget::Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &Never);
-    read_clip_shape(src.as_bytes(), Span::new(0, src.len()), &b).unwrap()
+    let cx = ShapeCx { math_at: MathAt::shape(true, false), sides: (100.0, 100.0) };
+    read_clip_shape(src.as_bytes(), Span::new(0, src.len()), &cx, &b).unwrap()
 }
 
 /// Chrome 158 が有効にする形と無効にする形（scratchpad の 72 通りの照らし。ADR-130）。読めない有効な形（calc など）は None。
@@ -61,6 +62,12 @@ fn shapes_follow_chrome_validity() {
         "circle( 10px )",
         "circle(0)",
         "inset(0)",
+        "circle(calc(10px + 5%))",
+        "circle(min(10px, 5%))",
+        "circle(calc(-1px))",
+        "circle(calc(1px) at calc(1px) calc(1%))",
+        "xywh(1px 2px calc(-3px) 4px)",
+        "polygon(calc(1px) 0, min(10px, 5%) calc(0px), 10px 10px)",
     ];
     for v in valid {
         assert!(read(v).is_some(), "{v}");
@@ -82,6 +89,10 @@ fn shapes_follow_chrome_validity() {
         "circle(10px) fill-box stroke-box",
         "circle(10px),",
         "circle(10)",
+        "circle(calc(10))",
+        "circle(calc(1deg))",
+        "circle(calc(1px + ))",
+        "inset(calc(0))",
         "",
         "none",
         "url(#a)",
@@ -90,12 +101,7 @@ fn shapes_follow_chrome_validity() {
         assert!(read(v).is_none(), "{v}");
     }
     // Chrome は有効だが、まだ描かない（読まない）形
-    for v in [
-        "circle(calc(10px + 5%))",
-        "circle(min(10px, 5%))",
-        "polygon(round 2px, 0 0, 10px 0, 10px 10px)",
-        "shape(from 0 0, line to 10px 10px)",
-    ] {
+    for v in ["polygon(round 2px, 0 0, 10px 0, 10px 10px)", "shape(from 0 0, line to 10px 10px)"] {
         assert!(read(v).is_none(), "{v}");
     }
 }
