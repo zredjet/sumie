@@ -1,5 +1,5 @@
 //! 右から左とつながる文字の組版（M6 の単位 J）を、組み立てた書体で固定する。期待値は `hb-shape` 15.2.0 の出力（書き方も同じ：
-//! `[字形=もとの字@ずれ+送り|…]`）で、手で回す `every_case_matches_harfbuzz` が全部の例を `hb-shape` と直に比べる。
+//! `[字形=もとの字@ずれ+送り|…]`）で、手で回す `write_answers_of_harfbuzz` が書く。
 //!
 //! 手元の書体では見えない所を通す：使う書体の少ない文字の種類・feature の段の順・ヘブライ文字の合成済みの字・前後の区切り・鏡の字・長い鎖など。
 
@@ -16,13 +16,13 @@ use std::sync::Arc;
 
 use sumie::fuzzing::{ShapeInput, ShapeMethod, shape_run};
 use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
-use sumie_testkit::font_gen::aat::{self, Chain};
+use sumie_testkit::font_gen::aat::{self, Chain, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
 use sumie_testkit::font_gen::ot::{
     Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Script, Spec, Sub, Value,
 };
-use sumie_testkit::font_gen::{Be, FontBuilder};
+use sumie_testkit::font_gen::{Be, FontBuilder, stat};
 
 /// 組む例 1 つ。
 struct Case {
@@ -32,6 +32,8 @@ struct Case {
     script: [u8; 4],
     rtl: bool,
     features: Vec<([u8; 4], u32)>,
+    /// 文字の大きさ（`trak` だけが見る）
+    size: Option<u16>,
 }
 
 impl Case {
@@ -43,6 +45,7 @@ impl Case {
             script: *script,
             rtl,
             features: vec![],
+            size: None,
         }
     }
 
@@ -57,13 +60,18 @@ impl Case {
         self
     }
 
+    fn sized(mut self, size: u16) -> Case {
+        self.size = Some(size);
+        self
+    }
+
     fn input(&self) -> ShapeInput<'_> {
         ShapeInput {
             text: &self.parts[1],
             lang: "",
             features: &self.features,
             variations: &[],
-            point_size: None,
+            point_size: self.size.map(f32::from),
             method: ShapeMethod::Auto,
             rtl: Some(self.rtl),
             script: Some(self.script),
@@ -191,6 +199,7 @@ fn cases() -> Vec<Case> {
     marks(&mut out);
     bare_marks(&mut out);
     lines(&mut out);
+    tracks(&mut out);
     out
 }
 
@@ -500,6 +509,32 @@ fn lines(out: &mut Vec<Case>) {
     }
 }
 
+/// `trak` で字の間を足す、右から左の区切り：足さない字形（記号・合字にした字）と、結んだ記号・箱から置く記号・見えない字の位置。
+fn tracks(out: &mut Vec<Case>) {
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, 80])] };
+    let spaced = |font: FontBuilder| font.table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let chars = "بل\u{64b}\u{650}";
+    let gdef = || classes(&[(1, 1), (2, 1), (3, 3), (4, 3), (5, 2)]);
+    let gsub = || Some(layout(&[b"arab"], &[(b"rlig", &[0])], vec![Lookup { flag: 8, ..ligature(&[2, 1], 5) }]));
+    let stuck = vec![(3, 0, Anchor::new(10, 20)), (4, 0, Anchor::new(15, 25))];
+    let mark = Lookup::new(4, vec![Sub::Marks(1, stuck, vec![(1, vec![at(150, 500)]), (2, vec![at(170, 600)])])]);
+    let gpos = Some(layout(&[b"arab"], &[(b"mark", &[0])], vec![mark]));
+    let kern = vec![(1, KernPairs::Sorted(vec![(1, 2, -50), (2, 1, 30)]))];
+    let fonts = [
+        ("GPOS の記号", Spec { gdef: gdef(), gsub: gsub(), gpos, ..Spec::default() }),
+        ("箱の記号", Spec { gsub: gsub(), ..Spec::default() }),
+        ("箱の記号と分類", Spec { gdef: gdef(), kern, ..Spec::default() }),
+    ];
+    for (name, spec) in fonts {
+        let font = spaced(spec.tables(letters(chars, 4)));
+        for text in ["بلب", "ب\u{64b}بل\u{650}\u{64b}ب", "\u{64b}بل\u{200d}ب\u{200c}\u{650}ل"] {
+            for size in [12, 24] {
+                out.push(Case::new(&format!("字の間 {name} {size}"), &font, b"Arab", true, text).sized(size));
+            }
+        }
+    }
+}
+
 fn answers() -> String {
     format!("{}/tests/data/joined_fonts.txt", env!("CARGO_MANIFEST_DIR"))
 }
@@ -541,6 +576,7 @@ fn write_answers_of_harfbuzz() {
         for (tag, value) in &c.features {
             run.arg(format!("--features={}={value}", str::from_utf8(tag).unwrap()));
         }
+        run.args(c.size.map(|s| format!("--font-ptem={s}")));
         let got = run.arg(&path).stdin(std::process::Stdio::null()).output().unwrap();
         assert!(got.status.success(), "{}：{}", c.name, String::from_utf8_lossy(&got.stderr));
         out += &format!("{}\t{}\n", c.name, str::from_utf8(&got.stdout).unwrap().trim_end());
