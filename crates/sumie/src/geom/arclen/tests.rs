@@ -307,6 +307,13 @@ fn tangents_at_degenerate_points() {
         let (a, b) = ends(d, &flat);
         assert!(near(a, (x, 0.0)) && near(b, (x, 0.0)), "{d} {a:?} {b:?}");
     }
+    // 弦に垂直につぶした半円は、上がって、真ん中で折り返して、下がる
+    let upright = Transform { a: 0.0, ..ID };
+    let v = data("M0 0A50 50 0 0 1 100 0");
+    let (len, _) = ask(&v, &upright, 1.0, &[]).unwrap();
+    let (_, got) = ask(&v, &upright, 1.0, &[0.0, len / 2.0, len]).unwrap();
+    assert!((len - 100.0).abs() < 1e-9 && dist(got[1].unwrap().point, Point::new(0.0, -50.0)) < 1e-9);
+    assert!(near(got[0], (0.0, -1.0)) && near(got[1], (1.0, 0.0)) && near(got[2], (0.0, 1.0)), "{got:?}");
     // 弦が直径に等しい半円は、始めの角が丸めの平方根だけずれる（座標が半径より大きいほど大きい。900 倍まで見る）。つぶしても、端の向きは
     // x の軸に沿う
     for k in 0..2000 {
