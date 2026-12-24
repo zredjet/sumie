@@ -657,7 +657,9 @@ fn vertex(
         // （頂点を通すと縁の近くに巻き数 2 の重なりができ、面積の被覆が縁の画素を濃くする。隣の頂点の点とも交わらない）
         let k = pen.half * cross / (1.0 + dot);
         let room = 0.5 * math::min(seg_len(a, p), seg_len(p, b));
-        if 1.0 + dot > 0.0 && k.is_finite() && k <= room {
+        // 折り返し（180°）では 1 + dot が丸めの残りだけになり、割った値がでたらめな点になるので、下限を付ける（下限の角で
+        // 交わる点は太さの 2 万倍より遠い）
+        if 1.0 + dot > 1e-9 && k.is_finite() && k <= room {
             let s = pen.half / (1.0 + dot);
             return e.point(Point::new(p.x + (n1.x + n2.x) * s, p.y + (n1.y + n2.y) * s));
         }

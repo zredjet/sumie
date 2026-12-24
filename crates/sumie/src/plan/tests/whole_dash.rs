@@ -286,3 +286,28 @@ fn holds(src: &str, what: &str) {
         assert_eq!(out.check, Check::Ok, "{what}");
     }
 }
+
+/// 行って戻る線の始めの折り返し（180°）で、丸めの残りの 1 + cos θ で割った点を使わない：丸い継ぎ目が欠けず、線の外へ
+/// 棘が出ない。
+#[test]
+fn a_reversal_never_divides_by_the_rounding() {
+    for (x, y, dx, dy) in [(4.3f64, 11.2f64, 10.3f64, -3.6f64), (5.1, 15.7, 11.2, -0.5), (14.6, 7.6, -10.3, 3.6)] {
+        let d = format!("M{x} {y}l{dx} {dy}l{} {}z", -dx, -dy);
+        let at = "stroke-width=\"3\" stroke-linejoin=\"round\" stroke-dasharray=\"12 3\"";
+        let px = draw(&path(&d, at, "transform=\"translate(40 40) scale(2.25)\""));
+        let mut seen = 0;
+        for (n, p) in px.chunks(4).enumerate() {
+            let (u, v) = ((n % 120) as f64 + 0.5 - 40.0 - x * 2.25, (n / 120) as f64 + 0.5 - 40.0 - y * 2.25);
+            let l = dx.hypot(dy);
+            let along = ((u * dx + v * dy) / l).clamp(0.0, l * 2.25);
+            if (u - along * dx / l).hypot(v - along * dy / l) > 1.5 * 2.25 + 0.75 {
+                assert_eq!(p[3], 0, "{d} {u} {v}");
+            }
+            if u.hypot(v) < 1.5 * 2.25 - 0.75 {
+                assert_eq!(p[3], 255, "{d} {u} {v}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 15);
+    }
+}
