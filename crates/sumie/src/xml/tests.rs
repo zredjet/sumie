@@ -968,7 +968,8 @@ fn marks_calls_in_attributes() {
         "v\\61r",
         "\\var",
         "1 \\76\\61\\72 ",
-        "a\\(\\var",
+        "\\(,\\var",
+        "&lt;!--var",
         "\\000076\\000061\\000072",
     ] {
         for end in ["", "&#10;"] {
@@ -989,6 +990,9 @@ fn marks_calls_in_attributes() {
         "\\62 ar(--a)",
         "co\\76 ar(--a)",
         "\\5cvar(1)",
+        "a\\(\\var(1)",
+        "\\(var(1)",
+        "\\\\\\(var(1)",
         "\\5909var(1)",
         "\\var",
         "\\76 ar",

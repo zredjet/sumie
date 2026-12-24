@@ -498,7 +498,7 @@ fn attribute_marks_cover_the_css_lexer() {
     use crate::xml::lex::{CALL_VAR, Span, value_calls};
     const PARTS: &[&str] = &[
         "\\", "\n", "\r", " ", "v", "a", "r", "V", "76", "61", "72", "0000", "(", ")", "\"", "'", "/*", "*/", "-", "5",
-        "%", ".", "é", "url(", ";", "var(", "\\76 ", "\\61", "\\72\n",
+        "%", ".", "é", "url(", ";", "var(", "\\76 ", "\\61", "\\72\n", "<!--",
     ];
     let budget = budget();
     let mut state = 1u64;

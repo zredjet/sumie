@@ -123,11 +123,15 @@ pub(crate) const CALL_VAR: u8 = 1;
 ///
 /// 名前は `(` の直前の字の並びの全部を、escape を解いて照らす（`covar(x)` や `C:\Robert\a (1)` では印を付けない：`var()` のない文書の
 /// 見積もりを変えない）。注釈や文字列の中の `var(` には付く。
+///
+/// 1 度に見るのは [`CALL_NAME`] と 1 つの escape の字数までで、値の長さに依らない（呼び手の手間と中止の印に任せる）。
 struct CallMarks {
     calls: u8,
-    /// 前の `(` のあと（値の中の位置）と、そこから先に escape があったか
+    /// ここから先をまだ読んでいない（値の中の位置）
     from: usize,
-    escaped: bool,
+    /// `from` で終わる名前の字（ASCII でない字は 0）と、その字数。字数が [`CALL_NAME`] を超えれば、字は初めの分だけ
+    name: [u8; CALL_NAME],
+    n: usize,
 }
 
 /// 照らす名前の長さの上限（これより長い名前は、どの関数でもない）。
@@ -135,56 +139,57 @@ const CALL_NAME: usize = 16;
 
 impl CallMarks {
     const fn new() -> CallMarks {
-        CallMarks { calls: 0, from: 0, escaped: false }
+        CallMarks { calls: 0, from: 0, name: [0; CALL_NAME], n: 0 }
     }
 
     /// 値 `s` の `at` 番目の字 `c` が `(` か `\` なら見る。
     #[inline]
     fn see(&mut self, s: &[u8], at: usize, c: u8) {
+        // 前の escape の中の字（`\(` と `\\`）は、関数のかっこでも escape の始めでもない
+        if (c == b'(' || c == b'\\') && at >= self.from {
+            self.stop(s, at, c);
+        }
+    }
+
+    /// `at` 番目の、関数のかっこか escape の始め（値の終わりの `\` もここ）。
+    fn stop(&mut self, s: &[u8], at: usize, c: u8) {
+        // 間に escape はないので、終わりの字だけで足りる（それより長ければ、どの関数の名前でもない）
+        let near = at.saturating_sub(CALL_NAME.saturating_add(1)).max(self.from);
+        for &c in s.get(near..at).unwrap_or(&[]) {
+            if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') {
+                self.push(c);
+            } else if !c.is_ascii() {
+                self.push(0);
+            } else {
+                // 名前の外の字
+                self.n = 0;
+            }
+        }
+        self.from = at.saturating_add(1);
+        let tail = s.get(self.from..).unwrap_or(&[]);
         if c == b'(' {
-            // escape がなければ、終わりの字だけで足りる
-            let near = at.saturating_sub(CALL_NAME.saturating_add(1));
-            let from = if self.escaped { self.from } else { self.from.max(near) };
-            let (name, n) = called_name(s.get(from..at).unwrap_or(&[]));
-            if name.get(..n).is_some_and(|x| x.eq_ignore_ascii_case(b"var")) {
+            // `<!--` のあとの名前は、`--` を含まない
+            let name = self.name.get(..self.n).map(|x| x.strip_prefix(b"--").unwrap_or(x));
+            if name.is_some_and(|x| x.eq_ignore_ascii_case(b"var")) {
                 self.calls |= CALL_VAR;
             }
-            self.from = at.saturating_add(1);
-            self.escaped = false;
-        } else if c == b'\\' {
-            self.escaped = true;
+            self.n = 0;
+        } else if matches!(tail.first(), Some(b'\n' | b'\r' | b'\x0c')) {
+            // `\` の後ろが改行なら escape でない（名前の外の字）
+            self.n = 0;
+        } else {
+            let (code, len) = escaped_code(tail);
+            self.push(u8::try_from(code).ok().filter(u8::is_ascii).unwrap_or(0));
+            self.from = self.from.saturating_add(len);
         }
     }
-}
 
-/// `head`（`(` の前まで）の終わりの、CSS の名前の字の並び（escape は解く。ASCII でない字は 0）と、その字数。字数が [`CALL_NAME`] を
-/// 超えれば、字は初めの分だけ。
-fn called_name(head: &[u8]) -> ([u8; CALL_NAME], usize) {
-    let mut name = [0u8; CALL_NAME];
-    let mut n = 0usize;
-    let mut rest = head;
-    while let Some((&c, tail)) = rest.split_first() {
-        rest = tail;
-        // `\` の後ろが改行なら escape でない（名前の外の字）
-        let c = if c == b'\\' && !matches!(tail.first(), Some(b'\n' | b'\r' | b'\x0c')) {
-            let (code, len) = escaped_code(tail);
-            rest = tail.get(len..).unwrap_or(&[]);
-            u8::try_from(code).ok().filter(u8::is_ascii).unwrap_or(0)
-        } else if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') {
-            c
-        } else if !c.is_ascii() {
-            0
-        } else {
-            // 名前の外の字
-            n = 0;
-            continue;
-        };
-        if let Some(x) = name.get_mut(n) {
+    fn push(&mut self, c: u8) {
+        if let Some(x) = self.name.get_mut(self.n) {
             *x = c;
         }
-        n = n.saturating_add(1);
+        self.n = self.n.saturating_add(1);
     }
-    (name, n)
 }
 
 /// `\` の後ろの `s` が表す字と、そのバイト数（16 進は 6 桁までと、あとの空白 1 つ。CRLF は 1 つ）。
