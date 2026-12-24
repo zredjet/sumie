@@ -155,8 +155,11 @@ fn not_yet_features() {
         ))
         .is_ok()
     );
-    // CSS の基本の形は描く（C2b。ADR-130）。まだ読まない形（calc・polygon の round・shape()）と、clipPath の中身の形は断る
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(calc(5px + 1%))\"/>"), Later::Clip);
+    // CSS の基本の形は描く（C2b。ADR-130）。まだ読まない形（polygon の round・shape()）と、clipPath の中身の形は断る
+    assert_eq!(
+        not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: polygon(round 1px, 0 0, 5px 0, 5px 5px)\"/>"),
+        Later::Clip
+    );
     assert_eq!(
         not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: shape(from 0 0, line to 5px 5px)\"/>"),
         Later::Clip
@@ -1376,11 +1379,11 @@ fn unit3_round9() {
     assert_ne!(red_if("(fill: var(--x, oklch(0.5 0.1 120)))"), green);
     assert_eq!(red_if("(fill: var(x))"), green);
     assert_ne!(red_if("(stroke-width: calc(1px + 2px))"), green);
+    assert_ne!(red_if("(filter: blur(calc(1px + 2px)))"), green);
     assert_eq!(red_if("(banana: var(--x))"), green);
     // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない（filter の
     // 関数は M4 の単位 B から引数を確かめるので、壊れた引数は偽：下の並び）
     for cond in [
-        "(filter: blur(calc(1px + 2px)))",
         "(clip-path: circle(banana))",
         "(clip-path: inset())",
         "(background-image: linear-gradient(banana))",
@@ -4891,7 +4894,7 @@ fn patterns_follow_review4() {
     // visit のほかの種類：上書きされた鎖の元の中身なら描き、直接使えば断る
     let m = r##"<mask id="mm" maskUnits="userSpaceOnUse" x="0" y="0" width="10" height="10"><rect width="10" height="10" fill="#fff"/></mask>"##;
     for (el, l) in [
-        (r##"<rect width="5" height="5" style="clip-path: circle(calc(5px + 1%))"/>"##, Later::Clip),
+        (r##"<rect width="5" height="5" style="clip-path: shape(from 0 0, line to 5px 5px)"/>"##, Later::Clip),
         (r##"<rect width="5" height="5" style="offset-path: path('M0 0 L12 12')"/>"##, Later::CssTransform),
         (r##"<rect width="5" height="5" mask="url(#mm) calc(10)"/>"##, Later::Mask),
     ] {

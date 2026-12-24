@@ -30,7 +30,7 @@ use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE, spec_of};
 use crate::style::computed::{
     Axis, Base, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY,
-    G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
+    G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, Metric, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::resources::Resources;
@@ -41,7 +41,7 @@ use crate::tree::{
     JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PaintRec, PathNode, STROKE_FIRST,
     TEMPLATE_CLIP, TEMPLATE_FILTER, TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
 };
-use crate::values::{Color, Length, Values, path};
+use crate::values::{Color, Length, MathAt, Values, path};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, KIND_ELEMENT, NS_NONE, NS_SVG};
 
@@ -2100,7 +2100,7 @@ fn open_filters(
     let cx = FilterCx { attr: decl.origin == ORIGIN_ATTR, viewport: true };
     // 1 度目：並びの長さと url の数（読めない値は filter なし：カスケードが確かめたので来ない）
     let mut urls = 0usize;
-    let Some(len) = filter_list(buf, decl.span, cx, budget, &mut |f| {
+    let Some(len) = filter_list(buf, decl.span, cx, MathAt::shape(true, false), budget, &mut |f| {
         if matches!(f, FilterFn::Url { .. }) {
             urls = urls.saturating_add(1);
         }
@@ -2129,6 +2129,9 @@ fn open_filters(
         outermost: false,
         content_sized: false,
     };
+    let metric = Metric { font: decl.font_size, line: decl.line_height, vertical: decl.vertical, base: &base };
+    let px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &px, basis: None, numbers: false };
     let first = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
     let (vp_known, vp) = item.viewport.map_or((0u8, [0.0; 2]), |(w, h)| (1, [w, h]));
     let effect = |template: u32| Effect {
@@ -2147,7 +2150,7 @@ fn open_filters(
     // 引けた url は、領域が解けなければ飛ばすので、切るかは閉じるときに決まる（ADR-210 (3)(d)）
     let mut moves = 0u8;
     // 2 度目：並びを解いて効果を積む
-    filter_list(buf, decl.span, cx, budget, &mut |f| {
+    filter_list(buf, decl.span, cx, math_at, budget, &mut |f| {
         if let FilterFn::Url { href, escaped } = f {
             if cut {
                 return Ok(());

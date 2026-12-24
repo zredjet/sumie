@@ -110,11 +110,15 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         Kind::Transform if cx.attr => return Ok(Check::of(values::transform_attr(s, range, budget)?.is_some())),
         Kind::Transform => return Ok(Check::of(values::transform_css_valid(s, range, cx.viewport, budget)?)),
         Kind::Translate => {
-            let ok = values::translate_prop(s, range, cx.viewport, &mut |_, _| Some(0.0), budget)?.is_some();
+            let ok = values::translate_prop(s, range, cx.viewport, &|_, _| Some(0.0), budget)?.is_some();
             return Ok(Check::of(ok));
         }
-        Kind::Rotate => return Ok(Check::of(values::rotate_prop(s, range, budget)?.is_some())),
-        Kind::Scale => return Ok(Check::of(values::scale_prop(s, range, budget)?.is_some())),
+        Kind::Rotate => {
+            return Ok(Check::of(values::rotate_prop(s, range, MathAt::shape(cx.viewport, false), budget)?.is_some()));
+        }
+        Kind::Scale => {
+            return Ok(Check::of(values::scale_prop(s, range, MathAt::shape(cx.viewport, false), budget)?.is_some()));
+        }
         // `d` 属性はパスの書き方（SVG 2 では壊れた所までを描くので、形はパスを作る段で確かめる）
         Kind::Path if cx.attr => return Ok(Check::Sure),
         Kind::Font => return Ok(Check::of(font_parts(s, range, cx, budget)?.is_some())),
@@ -152,7 +156,9 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         // filter の url と関数の並び（関数の引数も確かめる。M4 の単位 B）
         Kind::Filter => {
             let fcx = values::filter::FilterCx { attr: cx.attr, viewport: cx.viewport };
-            return Ok(Check::of(values::filter::filter_list(s, range, fcx, budget, &mut |_| Ok(()))?.is_some()));
+            let math_at = MathAt::shape(cx.viewport, false);
+            let n = values::filter::filter_list(s, range, fcx, math_at, budget, &mut |_| Ok(()))?;
+            return Ok(Check::of(n.is_some()));
         }
         Kind::CssBox(rule) => {
             return Ok(match css_box(rule, s, range, cx, budget)? {
@@ -170,13 +176,8 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         }
         _ => {}
     }
-    // 破線・色・clip-path・変形の原点の数学の関数は、まだ読まない
-    let mut v = if matches!(kind, Kind::Dasharray | Kind::Paint | Kind::Color | Kind::ClipPath | Kind::TransformOrigin)
-    {
-        Values::new(s, range, budget)
-    } else {
-        shaped(s, range, cx, budget)
-    };
+    // 破線の数学の関数は、まだ読まない
+    let mut v = if kind == Kind::Dasharray { Values::new(s, range, budget) } else { shaped(s, range, cx, budget) };
     if v.at_end()? {
         return Ok(Check::Bad);
     }
@@ -200,34 +201,7 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
             t.kind == Tk::Ident && list.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
         }
         Kind::UrlOrNone => v.eat_ident(b"none")? || url(&mut v)?,
-        Kind::Dasharray => {
-            if v.eat_ident(b"none")? {
-                true
-            } else {
-                // 数も書ける（SVG 2）
-                let cx = Ctx { unitless: true, ..cx };
-                let mut ok = true;
-                let mut any = false;
-                while !v.at_end()? {
-                    budget.spend(crate::cost::OP_STEP)?;
-                    match len_of(&mut v, cx)? {
-                        Some(l) if l.value >= 0.0 => any = true,
-                        _ => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if v.peek()?.kind == Tk::Comma {
-                        v.next()?;
-                        if v.at_end()? {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                ok && any
-            }
-        }
+        Kind::Dasharray => dash_form(&mut v, cx)?,
         Kind::FontFamily => font_family(&mut v, budget)?,
         Kind::FontSize => font_size(&mut v, cx)?,
         Kind::FontWeight => font_weight(&mut v)?,
@@ -295,49 +269,7 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
                 ok && any
             }
         }
-        Kind::ClipPath => {
-            if v.eat_ident(b"none")? {
-                true
-            } else {
-                // `shape()`（CSS Shapes 2）も受ける（まだ描かないので NotYet。単位 3 の 4 回目のレビュー）
-                const FNS: &[&[u8]] =
-                    &[b"inset", b"circle", b"ellipse", b"polygon", b"path", b"rect", b"xywh", b"shape"];
-                const BOXES: &[&[u8]] = &[
-                    b"fill-box",
-                    b"stroke-box",
-                    b"view-box",
-                    b"margin-box",
-                    b"border-box",
-                    b"padding-box",
-                    b"content-box",
-                ];
-                if url(&mut v)? {
-                    true
-                } else {
-                    // 形の関数と箱の言葉を、それぞれ高々 1 つ（順は問わない）
-                    let (mut shape, mut boxed) = (0u32, 0u32);
-                    let mut ok = true;
-                    while !v.at_end()? {
-                        let t = v.next()?;
-                        match t.kind {
-                            Tk::Function if FNS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) => {
-                                shape = shape.saturating_add(1);
-                                ok &= skip_args(&mut v, cx)?;
-                            }
-                            Tk::Ident if BOXES.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) => {
-                                boxed = boxed.saturating_add(1);
-                            }
-                            _ => ok = false,
-                        }
-                        if !ok || shape > 1 || boxed > 1 {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    ok && shape.saturating_add(boxed) > 0
-                }
-            }
-        }
+        Kind::ClipPath => clip_path_form(&mut v, cx)?,
         Kind::Path => {
             // CSS の `d` は `none` か `path("…")`。文字列は最後までパスとして読めなければ壊れた値（Chrome と同じ。属性の `d`
             // と違い、誤りの前までを描かない。単位 3 の 9 回目のレビュー）
@@ -397,6 +329,68 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         return Ok(Check::Unsure);
     }
     Ok(Check::Sure)
+}
+
+/// `stroke-dasharray` の `none` か、負でない長さと割合の並び（数も書ける。SVG 2）。
+#[inline(never)]
+fn dash_form(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    if v.eat_ident(b"none")? {
+        return Ok(true);
+    }
+    let cx = Ctx { unitless: true, ..cx };
+    let mut any = false;
+    while !v.at_end()? {
+        v.budget().spend(crate::cost::OP_STEP)?;
+        match len_of(v, cx)? {
+            Some(l) if l.value >= 0.0 => any = true,
+            _ => return Ok(false),
+        }
+        if v.peek()?.kind == Tk::Comma {
+            v.next()?;
+            if v.at_end()? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(any)
+}
+
+/// `clip-path` の `none`・url か、形の関数と箱の言葉（それぞれ高々 1 つ）。
+#[inline(never)]
+fn clip_path_form(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    Ok(if v.eat_ident(b"none")? {
+        true
+    } else {
+        // `shape()`（CSS Shapes 2）も受ける（まだ描かないので NotYet。単位 3 の 4 回目のレビュー）
+        const FNS: &[&[u8]] = &[b"inset", b"circle", b"ellipse", b"polygon", b"path", b"rect", b"xywh", b"shape"];
+        const BOXES: &[&[u8]] =
+            &[b"fill-box", b"stroke-box", b"view-box", b"margin-box", b"border-box", b"padding-box", b"content-box"];
+        if url(v)? {
+            true
+        } else {
+            // 形の関数と箱の言葉を、それぞれ高々 1 つ（順は問わない）
+            let (mut shape, mut boxed) = (0u32, 0u32);
+            let mut ok = true;
+            while !v.at_end()? {
+                let t = v.next()?;
+                match t.kind {
+                    Tk::Function if FNS.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)) => {
+                        shape = shape.saturating_add(1);
+                        ok &= skip_args(v, cx)?;
+                    }
+                    Tk::Ident if BOXES.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)) => {
+                        boxed = boxed.saturating_add(1);
+                    }
+                    _ => ok = false,
+                }
+                if !ok || shape > 1 || boxed > 1 {
+                    ok = false;
+                    break;
+                }
+            }
+            ok && shape.saturating_add(boxed) > 0
+        }
+    })
 }
 
 /// CSS の `path("…")` の文字列（`a`）がパスのデータとして最後まで読めるか（escape を解いて読む。命令と座標は書かない）。
@@ -1231,6 +1225,10 @@ fn transform_origin(v: &mut Values<'_, '_>, cx: Ctx, budget: &Budget<'_>) -> Res
         } else if v.eat_ident(b"center")? {
             2
         } else {
+            if n == 2 {
+                // 3 つ目の長さに割合は書けない
+                v.percents_of(None);
+            }
             match len_of(v, cx)? {
                 Some(l) => {
                     if n == 2 {

@@ -550,6 +550,7 @@ fn filter_shape_bounds_mutated_values() {
     let seeds = [
         "blur(2px) drop-shadow(red 1px 2px 3px) url(#a) hue-rotate(1turn)",
         "grayscale(50%) invert(1) opacity(0.5) sepia(2) saturate(3) contrast(2) brightness(150%)",
+        "drop-shadow(calc(1px + 2px) min(1px, 2px)) blur(calc(1px * 2))invert(calc(50%))sepia(abs(-1))",
         "drop-shadow(rgb(1 2 3 / 50%) 1e3px -2em 0) url(\"x(y\") INVERT() Sepia(",
         "\\69 nvert(1) in\\76 ert() /**/opacity(0) url( a(b )",
     ];
@@ -570,6 +571,9 @@ fn filter_shape_bounds_mutated_values() {
         b"url(",
         b"url(\"(\")",
         b"rgba(",
+        b"calc(",
+        b"min(",
+        b"+",
         b")",
         b"(",
         b",",
@@ -601,10 +605,17 @@ fn filter_shape_bounds_mutated_values() {
             let def = start_css(&mut set, &b).unwrap();
             let mut fns = Vec::new();
             let cx = FilterCx { attr, viewport: true };
-            let n = filter_list(&v, crate::xml::lex::Span::new(0, v.len()), cx, &b, &mut |f| {
-                fns.push(f);
-                Ok(())
-            })
+            let n = filter_list(
+                &v,
+                crate::xml::lex::Span::new(0, v.len()),
+                cx,
+                crate::values::MathAt::shape(true, false),
+                &b,
+                &mut |f| {
+                    fns.push(f);
+                    Ok(())
+                },
+            )
             .unwrap();
             let Some(n) = n else { continue };
             read += 1;
