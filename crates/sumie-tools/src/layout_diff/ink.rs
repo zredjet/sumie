@@ -17,6 +17,8 @@ const MARGIN: f64 = 12.0;
 /// 画素の差（不透明度）と、その差を超えてよい画素の数：縁の塗り方の違いと、半画素までのずれは数えない。位置を決める表のない書体の記号は、字形の箱から
 /// 置いた所を書体の単位の整数に丸めるので、1 単位（この大きさで 0.4 px ほど）まで Chrome とずれる。
 const DEEP: u8 = 128;
+/// 乱数の文の、字の横の伸び（`textLength`）の上限。伸ばすと、上の丸めのずれも同じだけ伸びて、半画素を超える。
+const WIDEST: f64 = 2.0;
 const FEW: usize = 24;
 
 const LATIN: &[&str] = &[
@@ -67,6 +69,8 @@ struct Picture {
     paths: String,
     shift: [f64; 2],
     size: [u32; 2],
+    /// いちばん大きい、字の横の伸び
+    widest: f64,
 }
 
 /// 要素に、位置の指定と宣言を 1 つか 2 つ書く。`count` は中の字の数。
@@ -137,7 +141,7 @@ fn picture(fonts: &Fonts, seed: u64, no: usize, families: &[Family]) -> Result<P
         };
         let sample =
             Sample { name: format!("絵 {seed} の {no}"), root, matrix, raw: None, precise: false, aim: None };
-        if let Some(p) = trace(fonts, sample)? {
+        if let Some(p) = trace(fonts, sample)?.filter(|p| p.widest <= WIDEST) {
             return Ok(p);
         }
     }
@@ -147,9 +151,14 @@ fn picture(fonts: &Fonts, seed: u64, no: usize, families: &[Family]) -> Result<P
 fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
     let w = sample.walk()?;
     let [ma, mb, mc, md] = sample.matrix;
-    let (mut paths, mut sides) = (String::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN]);
+    let (mut paths, mut sides, mut widest) = (String::new(), [f64::MAX, f64::MAX, f64::MIN, f64::MIN], 1.0f64);
     ink_text(&fonts.set, &fonts.style, &w, sample.matrix, &mut |g: &InkGlyph<'_>| {
         let [a, b, c, d, e, f] = g.matrix;
+        // `[a, b, c, d]` は、大きさ `size` で回してから、横だけ伸ばしたもの：面積の比は size² × 伸び、縦の行の長さは size
+        let size = b.hypot(d);
+        if size > 0.0 {
+            widest = widest.max((a * d - b * c).abs() / (size * size));
+        }
         // 傾けてから置く
         let (c, d) = (c + g.slant * a, d + g.slant * b);
         for p in g.coords.as_chunks::<2>().0 {
@@ -187,7 +196,7 @@ fn trace(fonts: &Fonts, sample: Sample) -> Result<Option<Picture>, String> {
         return Ok(None);
     }
     let shift = [(MARGIN - sides[0]).round(), (MARGIN - sides[1]).round()];
-    Ok(Some(Picture { sample, paths, shift, size: [wide.ceil() as u32 + 1, high.ceil() as u32 + 1] }))
+    Ok(Some(Picture { sample, paths, shift, size: [wide.ceil() as u32 + 1, high.ceil() as u32 + 1], widest }))
 }
 
 impl Picture {
