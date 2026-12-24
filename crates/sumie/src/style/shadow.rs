@@ -70,6 +70,8 @@ pub(crate) struct Shadow {
     pub(crate) index: Frozen<u32>,
     /// use ごとの中身の影の根（文脈・use の節の順）
     pub(crate) uses: Frozen<UseRoot>,
+    /// カスタムプロパティの値ごとの写し（`style::subst::copies`）があるか：同じ値の指定が、写しの数だけ並ぶ
+    pub(crate) copied: bool,
 }
 
 impl Shadow {
@@ -81,6 +83,7 @@ impl Shadow {
             specs: MVec::new(budget).freeze(),
             index: MVec::new(budget).freeze(),
             uses: MVec::new(budget).freeze(),
+            copied: false,
         }
     }
 
@@ -145,7 +148,8 @@ impl<'b> Sweep<'b> {
         Sweep { active: MVec::new(budget), next: 0 }
     }
 
-    /// 節 `i` に進む（節は文書の順に、飛ばさずに渡す）。出た根と入った根ごとに払う。
+    /// 節 `i` に進む（節は文書の順に、飛ばさずに渡す）。出た根と入った根ごとに払う。写しのある文書では、節を含む根の数に上限が
+    /// ないので、呼び手が文脈ごとに見る分もここで払う。
     pub(crate) fn advance(&mut self, shadow: &Shadow, i: u32) -> Result<(), Error> {
         let roots = shadow.roots.as_slice();
         let budget = self.active.budget();
@@ -165,6 +169,11 @@ impl<'b> Sweep<'b> {
                 self.active.push(self.next as u32)?;
             }
             self.next = self.next.saturating_add(1);
+        }
+        if shadow.copied {
+            for _ in self.active.as_slice() {
+                budget.spend(cost::OP_STEP)?;
+            }
         }
         Ok(())
     }

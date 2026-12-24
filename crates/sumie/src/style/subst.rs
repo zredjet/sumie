@@ -10,6 +10,7 @@
 //!   だけ書く
 //! - 上限：1 つの値は [`SUBST_CHARS`]（超えたら、その値だけ壊れた値。Chrome と同じ境）、写したバイトの合計は
 //!   `Limits::expanded_bytes`（超えたら断る）
+//! - `use` の中身は `use` の場所の値を受け継ぐ：違う値で使うたびに、参照先の部分木を展開し直す（[`copies`]）
 //! - 使うときに壊れた値は `unset`。sumie が読まない書き方に展開された値は、直に書いたときと同じに、次に弱い宣言へ戻る
 //!
 //! 再帰しない（鎖・輪・代わりの値の入れ子は積み上げでたどる）。
@@ -19,7 +20,7 @@ use crate::cost;
 use crate::css::lex::{Kind, Lexer, closer, decode, ident_is};
 use crate::css::select::utf8_pub;
 use crate::error::{Error, Resource};
-use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
+use crate::mem::{Frozen, Interner, MVec, Memo, Plain, lower_bound_try, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cascade::{
     Acc, Board, Custom, DECL_UNSURE, EXPANDED, FontRec, Marks, NestedSize, ORIGIN_ATTR, ORIGIN_RULE, SRC_INPUT,
@@ -27,10 +28,16 @@ use crate::style::cascade::{
     WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, wide_code,
 };
 use crate::style::props::{PropertyId, prop};
-use crate::style::shadow::{ABSENT, ShadowRoot};
+use crate::style::shadow::{ABSENT, ShadowRoot, UseRoot};
 use crate::style::valid::{Ctx, unread_strict, valid, wide};
 use crate::xml::lex::{ScanMeter, Span};
 use crate::xml::{NONE, Node, XmlDoc};
+
+mod copies;
+
+use copies::Plan;
+
+pub(crate) use copies::{UseLink, Uses};
 
 /// 1 つの値（カスタムプロパティの値と、展開したあとの宣言の値）の長さの上限（UTF-16 の単位。つなぎ目の `/**/` は数えない）。
 /// 版に入る。Chrome と同じ境。
@@ -41,7 +48,7 @@ const JOINT: &[u8] = b"/**/";
 
 /// 宣言の読みの結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Found {
+pub(crate) enum Declared {
     /// `var()` がない（プレゼンテーション属性だけ）
     Plain,
     /// 書き方が壊れている（宣言ごと捨てる）
@@ -172,10 +179,10 @@ impl<'b> Vars<'b> {
     /// 名前がカスタムプロパティ（`--` で始まり、続きがある。escape は解く）なら、その番号。
     pub(crate) fn custom_name(&mut self, s: &[u8], name: Span, escaped: bool) -> Result<Option<u32>, Error> {
         self.budget.spend(cost::OP_STEP)?;
-        let custom = |n: &[u8]| n.starts_with(b"--") && n.len() > 2;
+        let dashed = |n: &[u8]| n.starts_with(b"--") && n.len() > 2;
         if !escaped {
             let n = name.of(s);
-            return Ok(if custom(n) { Some(self.names.number(n)?.0) } else { None });
+            return Ok(if dashed(n) { Some(self.names.number(n)?.0) } else { None });
         }
         self.name.clear();
         for c in decode(s, name) {
@@ -183,12 +190,12 @@ impl<'b> Vars<'b> {
             let (utf8, n) = utf8_pub(c);
             self.name.append_slice(utf8.get(..n).unwrap_or(&[]))?;
         }
-        Ok(if custom(self.name.as_slice()) { Some(self.names.number(self.name.as_slice())?.0) } else { None })
+        Ok(if dashed(self.name.as_slice()) { Some(self.names.number(self.name.as_slice())?.0) } else { None })
     }
 
     /// カスタムプロパティ `name`（番号）の宣言。
-    pub(crate) fn custom(&mut self, s: &[u8], src: u8, value: Span, name: u32, pos: u32) -> Result<Found, Error> {
-        self.declare(s, src, value, What::Custom, name, pos)
+    pub(crate) fn custom(&mut self, s: &[u8], src: u8, value: Span, name: u32, pos: u32) -> Result<Declared, Error> {
+        self.enroll(s, src, value, What::Custom, name, pos)
     }
 
     /// `var()` のあるふつうの宣言。
@@ -199,11 +206,11 @@ impl<'b> Vars<'b> {
         value: Span,
         id: PropertyId,
         pos: u32,
-    ) -> Result<Found, Error> {
-        self.declare(s, src, value, What::Property, u32::from(id), pos)
+    ) -> Result<Declared, Error> {
+        self.enroll(s, src, value, What::Property, u32::from(id), pos)
     }
 
-    /// プレゼンテーション属性の値（`var()` がなければ [`Found::Plain`]）。
+    /// プレゼンテーション属性の値（`var()` がなければ [`Declared::Plain`]）。
     pub(crate) fn attribute(
         &mut self,
         s: &[u8],
@@ -211,35 +218,35 @@ impl<'b> Vars<'b> {
         value: Span,
         id: PropertyId,
         pos: u32,
-    ) -> Result<Found, Error> {
+    ) -> Result<Declared, Error> {
         if !has_var(s, value, self.budget)? {
-            return Ok(Found::Plain);
+            return Ok(Declared::Plain);
         }
-        self.declare(s, src, value, What::Attribute, u32::from(id), pos)
+        self.enroll(s, src, value, What::Attribute, u32::from(id), pos)
     }
 
-    fn declare(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<Found, Error> {
+    fn enroll(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<Declared, Error> {
         let mark = if what == What::Custom { CUSTOM_KEY } else { 0 };
         let known = self.seen.get(&[u32::from(src), value.start, value.end, id | mark])?;
         let no = match known {
             Some(no) => no,
             None => {
-                let no = self.read(s, src, value, what, id, pos)?;
+                let no = self.read_decl(s, src, value, what, id, pos)?;
                 self.seen.put(no)?;
                 no
             }
         };
         Ok(match self.decls.get(no as usize) {
-            Some(d) => Found::Decl { no, important: d.flags & HAS_IMPORTANT != 0 },
-            None => Found::Bad,
+            Some(d) => Declared::Decl { no, important: d.flags & HAS_IMPORTANT != 0 },
+            None => Declared::Bad,
         })
     }
 
     /// 宣言を読んで表に入れ、番号を返す（書き方が壊れていれば NONE）。
-    fn read(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<u32, Error> {
+    fn read_decl(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<u32, Error> {
         let from = self.refs.len();
         let whole = if what == What::Custom { wide_code(wide(s, value, self.budget)?) } else { WIDE_NONE };
-        let Some((value, flags)) = self.scan(s, value, what)? else {
+        let Some((value, flags)) = self.scan_value(s, value, what)? else {
             self.refs.truncate(from);
             return Ok(NONE);
         };
@@ -253,7 +260,7 @@ impl<'b> Vars<'b> {
     /// 値の字句を 1 度読んで `var()` を `refs` に足す。値の範囲（前後の空白と、属性の終わりの `!important` を除く）と印を返す。書き方が
     /// 壊れていれば None：壊れた文字列と url、組の合わない閉じ、値と代わりの値の深さ 0 の `;`・`!`、`var()` の名前の誤り、カスタム
     /// プロパティでない値の、ほかの字句と並んだ深さ 0 の `{…}`。終わりで閉じていないかっこは閉じているとみる。
-    fn scan(&mut self, s: &[u8], value: Span, what: What) -> Result<Option<(Span, u8)>, Error> {
+    fn scan_value(&mut self, s: &[u8], value: Span, what: What) -> Result<Option<(Span, u8)>, Error> {
         let budget = self.budget;
         let mut lex = Lexer::over(s, value, budget);
         let mut flags = 0u8;
@@ -299,7 +306,7 @@ impl<'b> Vars<'b> {
                         AT_FALLBACK
                     }
                     (AT_END, Kind::RParen) => {
-                        self.close(t.span.end, end);
+                        self.close_call(t.span.end, end);
                         end = t.span.end;
                         continue;
                     }
@@ -330,7 +337,7 @@ impl<'b> Vars<'b> {
                 if top.is_none_or(|o| o.closer != t.kind as u8) {
                     return Ok(None);
                 }
-                self.close(t.span.end, end);
+                self.close_call(t.span.end, end);
                 end = t.span.end;
                 continue;
             }
@@ -375,7 +382,7 @@ impl<'b> Vars<'b> {
             if o.var != NONE && o.at == AT_NAME {
                 return Ok(None);
             }
-            self.close(value.end, end);
+            self.close_call(value.end, end);
         }
         if bang == 1 || (braces && parts > 1 && what != What::Custom) {
             return Ok(None);
@@ -388,7 +395,7 @@ impl<'b> Vars<'b> {
     }
 
     /// いちばん内のかっこを `at` で閉じる（`end` は、その前の字句の終わり）。
-    fn close(&mut self, at: u32, end: u32) {
+    fn close_call(&mut self, at: u32, end: u32) {
         let next = self.refs.len() as u32;
         if let Some(o) = self.open.pop()
             && let Some(r) = self.refs.get_mut(o.var as usize)
@@ -405,7 +412,7 @@ impl<'b> Vars<'b> {
 /// `var()` のあるふつうの宣言の値の書き方が正しいか（表に入れない。`@supports` の条件が使う）。
 pub(crate) fn well_formed(s: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
-    Ok(Vars::new(budget).scan(s, value, What::Property)?.is_some())
+    Ok(Vars::new(budget).scan_value(s, value, What::Property)?.is_some())
 }
 
 /// 値 `range` に関数 `var` があるか（CSS の字句で見る）。
@@ -429,7 +436,7 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 /// カスタムプロパティの、ある場所での値。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Val {
+struct VarVal {
     span: Span,
     /// 範囲の中の、つなぎ目の注釈のバイト数
     joints: u32,
@@ -441,10 +448,11 @@ struct Val {
     pad: u8,
 }
 
-impl Plain for Val {}
+impl Plain for VarVal {}
 
-impl Val {
-    const NONE: Val = Val { span: Span { start: 0, end: 0 }, joints: 0, src: SRC_INPUT, set: 0, unsure: 0, pad: 0 };
+impl VarVal {
+    const NONE: VarVal =
+        VarVal { span: Span { start: 0, end: 0 }, joints: 0, src: SRC_INPUT, set: 0, unsure: 0, pad: 0 };
 }
 
 /// 要素に入る前の値（出るときに戻す）。
@@ -452,7 +460,7 @@ impl Val {
 #[derive(Debug, Clone, Copy)]
 struct Undo {
     name: u32,
-    val: Val,
+    val: VarVal,
 }
 
 impl Plain for Undo {}
@@ -460,15 +468,17 @@ impl Plain for Undo {}
 /// 中を見ている要素。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-struct Elem {
+struct VarElem {
     node: u32,
     /// 入る前の、戻す記録の長さ
     undo: u32,
     /// CSS の箱のプロパティの効く印（[`Marks::bits`]）
     bits: u32,
+    /// 入る前の組の番号（[`Expander::env`]）
+    env: u32,
 }
 
-impl Plain for Elem {}
+impl Plain for VarElem {}
 
 /// 要素で勝ったカスタムプロパティを解く途中（`order`・`low` は Tarjan の強く結ばれた組の番号）。
 #[repr(C)]
@@ -482,7 +492,7 @@ struct Local {
     low: u32,
     /// `IS_*`
     state: u32,
-    val: Val,
+    val: VarVal,
 }
 
 impl Plain for Local {}
@@ -532,13 +542,13 @@ impl Plain for Outer {}
 /// 展開した値の断片。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
-struct Part {
+struct VarPart {
     span: Span,
     joints: u32,
     src: u32,
 }
 
-impl Plain for Part {}
+impl Plain for VarPart {}
 
 /// 断片の並びをつないだ値の覚え。
 #[repr(C)]
@@ -598,7 +608,7 @@ enum Outcome {
 
 /// カスタムプロパティの値の決まり方。
 enum Solved {
-    Val(Val),
+    Val(VarVal),
     /// 親の値
     Inherit,
     /// 下の層の宣言へ
@@ -613,7 +623,19 @@ enum Step {
     Need(u32),
 }
 
-/// 展開を待つ表の、1 つの節の範囲。
+/// 描くと決まるまで溜めておく警告（`use` で入ったときだけ描く所の、使うときに壊れた宣言）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Hush {
+    /// 表の行（[`Table`] の番号）
+    at: u32,
+    decl: u32,
+}
+
+impl Plain for Hush {}
+
+/// 展開を待つ表。
+#[derive(Clone, Copy)]
 struct Table<'t> {
     specs: &'t [Specified],
     levels: &'t [u32],
@@ -633,7 +655,7 @@ impl<'t> Table<'t> {
         }
     }
 
-    /// `at` 番目の節の、指定の値の範囲と、写しに現れない印。
+    /// `at` 番目の節の、指定の値の範囲と、写しに現れない印（[`ABSENT`] か 0）。
     fn range(&self, at: usize) -> (usize, usize, u32) {
         let a = self.index.get(at).copied().unwrap_or(0);
         let b = self.index.get(at.saturating_add(1)).copied().unwrap_or(0);
@@ -673,52 +695,72 @@ pub(crate) struct ShadowTable<'t, 'b> {
 /// 展開した表。
 pub(crate) struct Expanded<'b> {
     pub(crate) doc: Acc<'b>,
+    /// 影の木の表（影の木の計画のものと、`use` の写し）と、その根（節の昇順）・`use` ごとの影の根（文脈・節の順）
     pub(crate) shadow: Acc<'b>,
+    pub(crate) roots: MVec<'b, ShadowRoot>,
+    pub(crate) uses: MVec<'b, UseRoot>,
+    /// `use` の写しを足したか
+    pub(crate) copied: bool,
     /// 展開した文字の置き場（`SRC_SUBST`）
     pub(crate) text: MVec<'b, u8>,
 }
 
-/// 展開を待つ表 `raw`（文書）と `shadow`（影の木）を解く。影の木の中身は、参照先の書いてある場所で受け継ぐ組から始める。
+/// 展開を待つ表 `raw`（文書）と `shadow`（影の木）を解く。影の木の中身は、参照先の書いてある場所で受け継ぐ組から始める。そのあと、
+/// 違う値で使う `use` の中身を写す。
 pub(crate) fn expand<'b>(
     source: Source<'_>,
     vars: Vars<'b>,
     raw: &mut Acc<'b>,
     shadow: Option<ShadowTable<'_, 'b>>,
+    uses: &Uses<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<Expanded<'b>, Error> {
+    let mut plan = Plan::new(source.doc, source.input, raw, shadow.as_ref().map(|s| s.raw), uses, budget)?;
     let mut x = Expander::new(source, vars, budget)?;
     let mut doc = Acc::new(raw.unsure, raw.nested, budget);
     doc.warns = core::mem::replace(&mut raw.warns, MVec::new(budget));
     let mut content = Acc::new(NONE, NestedSize::EMPTY, budget);
     let table = Table::of(raw);
-    let roots = shadow.as_ref().map_or(&[][..], |s| s.roots);
+    let bases = shadow.as_ref().map_or(&[][..], |s| s.roots);
     let mut next = 0usize;
     for (i, n) in source.doc.nodes.as_slice().iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
         x.leave(n.parent, 0)?;
-        while let Some(r) = roots.get(next).filter(|r| r.node as usize <= i) {
+        while let Some(r) = bases.get(next).filter(|r| r.node as usize <= i) {
             next = next.saturating_add(1);
             if let Some(s) = &shadow {
+                x.quiet = Some(HUSH_CONTENT);
                 x.root(r, s, &mut content)?;
             }
         }
-        x.element(i as u32, n, &table, i, 0, &mut doc)?;
+        let i = i as u32;
+        x.quiet = if plan.is_shown(i) { None } else { Some(HUSH_DOC) };
+        x.element(i, n, table, i as usize, 0, Some(i.saturating_add(1)), &mut doc)?;
+        if plan.wanted {
+            plan.env.push(x.env)?;
+        }
     }
     doc.index.push(doc.specs.len() as u32)?;
+    x.quiet = None;
+    let (roots, uses) = x.copies(&plan, uses, raw, shadow.as_ref(), &mut content)?;
     doc.warns.append_slice(x.warns.as_slice())?;
-    Ok(Expanded { doc, shadow: content, text: x.text })
+    Ok(Expanded { doc, shadow: content, copied: roots.len() > bases.len(), roots, uses, text: x.text })
 }
+
+/// [`Expander::hushed`] の番号：文書の表と、影の木の表。
+const HUSH_DOC: usize = 0;
+const HUSH_CONTENT: usize = 1;
 
 struct Expander<'a, 'b> {
     source: Source<'a>,
     vars: Vars<'b>,
     budget: &'b Budget<'b>,
     /// 名前の番号ごとの、今の場所の値
-    vals: MVec<'b, Val>,
+    vals: MVec<'b, VarVal>,
     /// 戻す記録
     undo: MVec<'b, Undo>,
     /// 中を見ている要素（外から内）
-    elems: MVec<'b, Elem>,
+    elems: MVec<'b, VarElem>,
     /// 名前の番号ごとの、今の要素の [`Local`] の番号 ＋ 1（なければ 0）
     local_of: MVec<'b, u32>,
     locals: MVec<'b, Local>,
@@ -726,7 +768,7 @@ struct Expander<'a, 'b> {
     pending: MVec<'b, u32>,
     frames: MVec<'b, Frame>,
     outer: MVec<'b, Outer>,
-    parts: MVec<'b, Part>,
+    parts: MVec<'b, VarPart>,
     /// 展開した文字の置き場と、その前に書いた断片の並びの覚え
     text: MVec<'b, u8>,
     joined: Memo<'b, Joined>,
@@ -743,6 +785,16 @@ struct Expander<'a, 'b> {
     later: MVec<'b, Wait>,
     /// 使うときに壊れた値の警告（宣言ごとに 1 度）
     warns: MVec<'b, Warn>,
+    /// 警告を溜める所（描く所なら None：すぐに出す）と、溜めた警告（表の行の順）
+    quiet: Option<usize>,
+    hushed: [MVec<'b, Hush>; 2],
+    /// 今の表の行
+    at: u32,
+    /// 今の場所の組の番号（値が変わるたびに変わる。はじめは 0、文書の節 `i` で変われば `i + 1`、ほかは [`Expander::next_env`]）
+    env: u32,
+    next_env: u32,
+    /// 節ごとの、[`Expander::elems`] にある数（写しを作る間だけ）
+    busy: MVec<'b, u32>,
 }
 
 /// 書かない行の印（[`Expander::rows`] の `prop`）。
@@ -752,7 +804,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     fn new(source: Source<'a>, vars: Vars<'b>, budget: &'b Budget<'b>) -> Result<Expander<'a, 'b>, Error> {
         let names = vars.names.len();
         let mut vals = MVec::with_capacity(budget, names)?;
-        vals.resize_to(names, Val::NONE)?;
+        vals.resize_to(names, VarVal::NONE)?;
         let mut local_of = MVec::with_capacity(budget, names)?;
         local_of.resize_to(names, 0u32)?;
         Ok(Expander {
@@ -779,6 +831,12 @@ impl<'a, 'b> Expander<'a, 'b> {
             waits: MVec::new(budget),
             later: MVec::new(budget),
             warns: MVec::new(budget),
+            quiet: None,
+            hushed: [MVec::new(budget), MVec::new(budget)],
+            at: 0,
+            env: 0,
+            next_env: (source.doc.nodes.len() as u32).saturating_add(1),
+            busy: MVec::new(budget),
         })
     }
 
@@ -791,6 +849,10 @@ impl<'a, 'b> Expander<'a, 'b> {
             }
             self.budget.spend(cost::OP_STEP)?;
             self.elems.pop();
+            self.env = e.env;
+            if let Some(x) = self.busy.get_mut(e.node as usize) {
+                *x = x.saturating_sub(1);
+            }
             while self.undo.len() > e.undo as usize {
                 self.budget.spend(cost::OP_STEP)?;
                 let Some(u) = self.undo.pop() else { break };
@@ -813,51 +875,72 @@ impl<'a, 'b> Expander<'a, 'b> {
             self.leave(n.parent, base)?;
             let outer = if self.elems.len() > base { 0 } else { shadow.outer };
             let at = (r.index as usize).saturating_add(k);
-            self.element(r.node.saturating_add(k as u32), n, &table, at, outer, out)?;
+            self.element(r.node.saturating_add(k as u32), n, table, at, outer, None, out)?;
         }
         out.index.push(out.specs.len() as u32)?;
         self.leave(NONE, base)
     }
 
+    /// 節 `i` に入って、勝ったカスタムプロパティ `customs` を今の値にする。値が変われば、組の番号を `env`（なければ新しい番号）に
+    /// する。
+    fn enter(&mut self, i: u32, customs: &[Custom], env: Option<u32>) -> Result<(), Error> {
+        let before = VarElem { node: i, undo: self.undo.len() as u32, bits: 0, env: self.env };
+        self.customs(customs)?;
+        if self.undo.len() > before.undo as usize {
+            self.env = env.unwrap_or(self.next_env);
+            if env.is_none() {
+                self.next_env = self.next_env.saturating_add(1);
+            }
+        }
+        if let Some(x) = self.busy.get_mut(i as usize) {
+            *x = x.saturating_add(1);
+        }
+        self.elems.push(before)
+    }
+
     /// 節 `i`（表の `at` 番目）に入って、指定の値を解く。`outer` は影の根の外の親の箱の印（文書と、影の根の中の親は見ている
     /// 要素から引く）。
+    #[allow(clippy::too_many_arguments, reason = "節の文脈をまとめて渡す")]
     fn element(
         &mut self,
         i: u32,
         n: &Node,
-        table: &Table<'_>,
+        table: Table<'_>,
         at: usize,
         outer: u8,
+        env: Option<u32>,
         out: &mut Acc<'b>,
     ) -> Result<(), Error> {
         let (a, b, absent) = table.range(at);
         out.index.push(out.specs.len() as u32 | absent)?;
-        let undo = self.undo.len() as u32;
         let parent = match self.elems.last() {
             Some(e) if e.node == n.parent && outer == 0 => e.bits as u8,
             _ => outer,
         };
-        self.customs(table.customs(at))?;
-        let mut bits = 0;
-        if b > a {
-            let specs = table.specs.get(a..b).unwrap_or(&[]);
-            let levels = table.levels.get(a..b).unwrap_or(&[]);
-            self.resolve_rows(specs, levels)?;
-            let mut marks = Marks::new(i, n, self.source.input, parent);
-            for s in self.rows.as_slice() {
-                self.budget.spend(cost::OP_STEP)?;
-                if s.prop != DEAD {
-                    let spec = Specified { node: i, ..*s };
-                    marks.add(self.board.shorthands(), &spec, &mut out.unsure, &mut out.nested);
-                    out.specs.push(spec)?;
-                }
-            }
-            if let Some(w) = marks.warning(n) {
-                out.warns.push(w)?;
-            }
-            bits = u32::from(marks.bits);
+        self.at = at as u32;
+        self.enter(i, table.customs(at), env)?;
+        if b <= a {
+            return Ok(());
         }
-        self.elems.push(Elem { node: i, undo, bits })
+        let specs = table.specs.get(a..b).unwrap_or(&[]);
+        let levels = table.levels.get(a..b).unwrap_or(&[]);
+        self.resolve_rows(specs, levels)?;
+        let mut marks = Marks::new(i, n, self.source.input, parent);
+        for s in self.rows.as_slice() {
+            self.budget.spend(cost::OP_STEP)?;
+            if s.prop != DEAD {
+                let spec = Specified { node: i, ..*s };
+                marks.add(self.board.shorthands(), &spec, &mut out.unsure, &mut out.nested);
+                out.specs.push(spec)?;
+            }
+        }
+        if let Some(w) = marks.warning(n) {
+            out.warns.push(w)?;
+        }
+        if let Some(e) = self.elems.last_mut() {
+            e.bits = u32::from(marks.bits);
+        }
+        Ok(())
     }
 
     // ---- カスタムプロパティ ----
@@ -882,7 +965,7 @@ impl<'a, 'b> Expander<'a, 'b> {
                 order: 0,
                 low: 0,
                 state: IS_NEW,
-                val: Val::NONE,
+                val: VarVal::NONE,
             })?;
             if let Some(x) = self.local_of.get_mut(c.name as usize) {
                 *x = self.locals.len() as u32;
@@ -936,7 +1019,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     /// カスタムプロパティ `k`（[`Local`] の番号）と、それが指す名前を解く。輪（強く結ばれた組。自分を指すものも）は全部を壊れた値に
     /// する。壊れた値でも残りの `var()` を見続ける（その先の輪も輪）。
     fn solve(&mut self, k: u32, list: &[Custom], order: &mut u32) -> Result<(), Error> {
-        self.open(k, list, order)?;
+        self.open_name(k, list, order)?;
         while let Some(&f) = self.frames.last() {
             let mut f = f;
             let step = self.walk(&mut f)?;
@@ -944,15 +1027,15 @@ impl<'a, 'b> Expander<'a, 'b> {
                 *x = f;
             }
             if let Step::Need(j) = step {
-                self.open(j, list, order)?;
+                self.open_name(j, list, order)?;
                 continue;
             }
             let Some(&l) = self.locals.get(f.local as usize) else { break };
             let alone = l.low == l.order && self.pending.last() == Some(&f.local);
-            let mut val = Val { unsure: f.unsure, ..Val::NONE };
+            let mut val = VarVal { unsure: f.unsure, ..VarVal::NONE };
             if alone && f.looped == 0 && f.broken == 0 {
                 match self.solved(&f, list.get(l.at as usize))? {
-                    Solved::Val(v) => val = Val { unsure: f.unsure, ..v },
+                    Solved::Val(v) => val = VarVal { unsure: f.unsure, ..v },
                     Solved::Inherit => val = self.inherited(l.name, f.unsure),
                     Solved::RevertLayer => {
                         let at = l.at.saturating_add(1);
@@ -1006,7 +1089,7 @@ impl<'a, 'b> Expander<'a, 'b> {
                 let Some(&j) = self.pending.get(k) else { continue };
                 if let Some(x) = self.locals.get_mut(j as usize) {
                     x.state = IS_DONE;
-                    x.val = Val { unsure, ..val };
+                    x.val = VarVal { unsure, ..val };
                 }
             }
             self.pending.truncate(at);
@@ -1015,13 +1098,13 @@ impl<'a, 'b> Expander<'a, 'b> {
     }
 
     /// 親から受け継ぐ値。
-    fn inherited(&self, name: u32, unsure: u8) -> Val {
-        let v = self.vals.get(name as usize).copied().unwrap_or(Val::NONE);
-        Val { unsure: v.unsure | unsure, ..v }
+    fn inherited(&self, name: u32, unsure: u8) -> VarVal {
+        let v = self.vals.get(name as usize).copied().unwrap_or(VarVal::NONE);
+        VarVal { unsure: v.unsure | unsure, ..v }
     }
 
     /// カスタムプロパティ `k` を解き始める。
-    fn open(&mut self, k: u32, list: &[Custom], order: &mut u32) -> Result<(), Error> {
+    fn open_name(&mut self, k: u32, list: &[Custom], order: &mut u32) -> Result<(), Error> {
         self.budget.spend(cost::OP_STEP)?;
         *order = order.saturating_add(1);
         let Some(l) = self.locals.get_mut(k as usize) else { return Ok(()) };
@@ -1037,20 +1120,20 @@ impl<'a, 'b> Expander<'a, 'b> {
     /// 読み終えたカスタムプロパティの値。
     fn solved(&mut self, f: &Frame, custom: Option<&Custom>) -> Result<Solved, Error> {
         let no = custom.map_or(NONE, |c| c.decl);
-        let Some(&d) = self.vars.decls.get(no as usize) else { return Ok(Solved::Val(Val::NONE)) };
+        let Some(&d) = self.vars.decls.get(no as usize) else { return Ok(Solved::Val(VarVal::NONE)) };
         let (val, w) = if d.wide != WIDE_NONE {
-            (Val::NONE, d.wide)
+            (VarVal::NONE, d.wide)
         } else {
-            let Some(v) = self.join(f.parts as usize)? else {
+            let Some(v) = self.glue(f.parts as usize)? else {
                 self.warn(no)?;
-                return Ok(Solved::Val(Val::NONE));
+                return Ok(Solved::Val(VarVal::NONE));
             };
-            let w = if d.flags & HAS_WIDE != 0 { self.check(v, None, ORIGIN_RULE)?.wide } else { WIDE_NONE };
+            let w = if d.flags & HAS_WIDE != 0 { self.check_value(v, None, ORIGIN_RULE)?.wide } else { WIDE_NONE };
             (v, w)
         };
         Ok(match w {
             WIDE_NONE => Solved::Val(val),
-            WIDE_INITIAL => Solved::Val(Val::NONE),
+            WIDE_INITIAL => Solved::Val(VarVal::NONE),
             WIDE_REVERT_LAYER => Solved::RevertLayer,
             _ => Solved::Inherit,
         })
@@ -1091,7 +1174,7 @@ impl<'a, 'b> Expander<'a, 'b> {
                     continue;
                 }
                 Some((_, l)) => l.val,
-                None => self.vals.get(r.name as usize).copied().unwrap_or(Val::NONE),
+                None => self.vals.get(r.name as usize).copied().unwrap_or(VarVal::NONE),
             };
             f.unsure |= val.unsure;
             if val.set == 0 && r.has_fallback != 0 {
@@ -1108,7 +1191,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             if val.set == 0 {
                 f.broken = 1;
             } else if val.span.start < val.span.end && f.broken == 0 {
-                self.parts.push(Part { span: val.span, joints: val.joints, src: u32::from(val.src) })?;
+                self.parts.push(VarPart { span: val.span, joints: val.joints, src: u32::from(val.src) })?;
             }
             f.pos = r.at.end;
             f.next = r.skip;
@@ -1123,7 +1206,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     /// 自分の字の `to` までを断片にする。
     fn part(&mut self, f: &mut Frame, to: u32) -> Result<(), Error> {
         if f.pos < to && f.broken == 0 {
-            self.parts.push(Part { span: Span { start: f.pos, end: to }, joints: 0, src: u32::from(f.src) })?;
+            self.parts.push(VarPart { span: Span { start: f.pos, end: to }, joints: 0, src: u32::from(f.src) })?;
         }
         f.pos = f.pos.max(to);
         Ok(())
@@ -1141,9 +1224,9 @@ impl<'a, 'b> Expander<'a, 'b> {
     }
 
     /// `from` から後ろの断片をつないだ値（長すぎれば None）。1 つなら、その範囲を指す。
-    fn join(&mut self, from: usize) -> Result<Option<Val>, Error> {
+    fn glue(&mut self, from: usize) -> Result<Option<VarVal>, Error> {
         let parts = self.parts.as_slice().get(from..).unwrap_or(&[]);
-        let val = |span: Span, joints: u32, src: u8| Val { span, joints, src, set: 1, ..Val::NONE };
+        let val = |span: Span, joints: u32, src: u8| VarVal { span, joints, src, set: 1, ..VarVal::NONE };
         let (one, n) = match parts {
             [] => return Ok(Some(val(Span { start: 0, end: 0 }, 0, SRC_INPUT))),
             [p, rest @ ..] => (*p, rest.len().saturating_add(1)),
@@ -1212,7 +1295,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     }
 
     /// 断片 `before` と `p` の間に注釈を挟むか（どちらかの端が空白なら、字句は合わさらない）。
-    fn gap(&self, before: Option<Part>, p: Part) -> bool {
+    fn gap(&self, before: Option<VarPart>, p: VarPart) -> bool {
         let Some(b) = before else { return false };
         let ws = |src: u32, at: u32| {
             self.bytes(src as u8).get(at as usize).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
@@ -1247,7 +1330,7 @@ impl<'a, 'b> Expander<'a, 'b> {
 
     /// 展開した値 `v` を、プロパティ `id` の出どころ `origin` の値として確かめる（`id` がなければ全体の言葉かだけを見る）。同じ範囲と
     /// プロパティは 1 度だけ。
-    fn check(&mut self, v: Val, id: Option<PropertyId>, origin: u8) -> Result<Checked, Error> {
+    fn check_value(&mut self, v: VarVal, id: Option<PropertyId>, origin: u8) -> Result<Checked, Error> {
         let what = id.map_or(NONE, |id| u32::from(id) | u32::from(origin) << 16);
         if let Some(c) = self.checked.get(&[u32::from(v.src), v.span.start, v.span.end, what])? {
             return Ok(c);
@@ -1282,8 +1365,24 @@ impl<'a, 'b> Expander<'a, 'b> {
         Ok(c)
     }
 
-    /// 使うときに壊れた宣言 `no` の警告を 1 度だけ出す。
+    /// 溜めた警告のうち、表の行が `from..to` のものを出す（その所を描くと決まった）。
+    fn unhush(&mut self, which: usize, from: u32, to: u32) -> Result<(), Error> {
+        let row = |x: &Expander<'_, '_>, k: usize| x.hushed.get(which).and_then(|h| h.get(k)).copied();
+        let rows = self.hushed.get(which).map_or(&[][..], |h| h.as_slice());
+        let mut k = lower_bound_try(self.budget, rows, |h| Ok(h.at < from))?;
+        while let Some(h) = row(self, k).filter(|h| h.at < to) {
+            self.budget.spend(cost::OP_STEP)?;
+            self.warn(h.decl)?;
+            k = k.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    /// 使うときに壊れた宣言 `no` の警告を 1 度だけ出す（描くか分からない所なら溜める）。
     fn warn(&mut self, no: u32) -> Result<(), Error> {
+        if let Some(h) = self.quiet.and_then(|q| self.hushed.get_mut(q)) {
+            return h.push(Hush { at: self.at, decl: no });
+        }
         let Some(d) = self.vars.decls.get_mut(no as usize).filter(|d| d.flags & WARNED == 0) else { return Ok(()) };
         d.flags |= WARNED;
         self.warns.push(Warn { pos: d.pos, kind: WarningKind::InvalidValue, pad: 0 })
@@ -1299,7 +1398,7 @@ impl<'a, 'b> Expander<'a, 'b> {
         let mut f = self.frame(no, NONE, false);
         self.walk(&mut f)?;
         *unsure |= u32::from(f.unsure);
-        let val = if f.broken == 0 { self.join(f.parts as usize)? } else { None };
+        let val = if f.broken == 0 { self.glue(f.parts as usize)? } else { None };
         self.parts.truncate(f.parts as usize);
         let spec =
             |value: Span, src: u8, wide: u8| Specified { node: 0, value, prop: id, src, origin, wide, pad: [0; 3] };
@@ -1308,7 +1407,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             self.warn(no)?;
             return Ok(Outcome::Spec(spec(none, SRC_INPUT, WIDE_UNSET), None));
         };
-        let c = self.check(v, Some(id), origin)?;
+        let c = self.check_value(v, Some(id), origin)?;
         if c.result != CHECK_OK {
             self.warn(no)?;
         }

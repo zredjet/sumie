@@ -427,3 +427,257 @@ fn invalid_use_warns_once_per_declaration() {
         assert_eq!(n, 1);
     });
 }
+
+/// 読んで描く（見積もり ≥ 実際も確かめる）。
+fn pixels(body: &str) -> Vec<u8> {
+    use crate::pixmap::PixmapMut;
+    use crate::plan::RenderOptions;
+    let src = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"100\" \
+         height=\"100\">{body}</svg>"
+    );
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let est = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+    let mut w = Watch::default();
+    let t = d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
+    assert!(w.work <= est.work, "手間 {} < {}: {src}", est.work, w.work);
+    assert!(w.peak <= est.peak_bytes, "確保 {} < {}: {src}", est.peak_bytes, w.peak);
+    assert!(!w.over_released);
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let mut px = vec![0u8; 100 * 100 * 4];
+    plan.render(&mut PixmapMut::new(&mut px, 100, 100, 400).unwrap(), &Never).unwrap();
+    px
+}
+
+/// `var()` で書いた文書と、値を直に書いた文書の絵が同じで、何かは描いている。
+fn same(var: &str, plain: &str) {
+    let want = pixels(plain);
+    assert!(want.iter().any(|&x| x != 0), "{plain}");
+    assert!(pixels(var) == want, "{var}");
+}
+
+/// 同じ範囲を、違うプロパティ・違う要素・違う置き場の値が指しても、引いた先を取り違えない（計画 §1.6 の共有の鍵）。
+#[test]
+fn shared_ranges_keep_their_kinds() {
+    let defs = "<defs><marker id=\"m\" markerWidth=\"9\" markerHeight=\"9\" markerUnits=\"userSpaceOnUse\"><rect \
+                width=\"9\" height=\"9\" fill=\"red\"/></marker><linearGradient id=\"g\"><stop \
+                stop-color=\"red\"/><stop offset=\"1\" stop-color=\"blue\"/></linearGradient><clipPath id=\"c\"><path \
+                d=\"M0 0H50V90H0Z\"/></clipPath><mask id=\"k\"><path d=\"M0 0H90V50H0Z\" fill=\"#fff\"/></mask></defs>";
+    let p = "<path id=\"p\" d=\"M10 10H60V60H20Z\"";
+    // 塗りと marker・clip-path と mask が同じ --x を指す（どちらが先でも）
+    for (x, body, plain) in [
+        ("url(#m)", "fill:var(--x);marker-start:var(--x)", "fill:none;marker-start:url(#m)"),
+        ("url(#g)", "marker-start:var(--x);fill:var(--x)", "fill:url(#g)"),
+        ("url(#c)", "clip-path:var(--x);mask:var(--x)", "clip-path:url(#c);mask:url(#c)"),
+        ("url(#k)", "clip-path:var(--x);mask:var(--x)", "clip-path:url(#k);mask:url(#k)"),
+        ("url(#c)", "clip-path:var(--x)", "clip-path:url(#c)"),
+    ] {
+        let q = "<path d=\"M70 10H90V90H70Z\"";
+        same(
+            &format!(
+                "<style>path.p{{{body}}}</style>{defs}<g style=\"--x:{x}\">{p} class=\"p\"/>{q} class=\"p\"/></g>"
+            ),
+            &format!("{defs}<g>{p} style=\"{plain}\"/>{q} style=\"{plain}\"/></g>"),
+        );
+        // --x を規則に書いた形
+        same(
+            &format!("<style>g{{--x:{x}}} path.p{{{body}}}</style>{defs}<g>{p} class=\"p\"/>{q} class=\"p\"/></g>"),
+            &format!("{defs}<g>{p} style=\"{plain}\"/>{q} style=\"{plain}\"/></g>"),
+        );
+    }
+}
+
+/// `d` と破線を展開した値から読む（木を作る段の読みは、同じ範囲を 1 度だけ）。
+#[test]
+fn geometry_and_dashes_expand() {
+    let n = 30;
+    let many = |attr: &str| (0..n).map(|k| format!("<path transform=\"translate({k})\" {attr}/>")).collect::<String>();
+    same(
+        &format!(
+            "<style>path{{d:var(--d);stroke-dasharray:var(--e);stroke:var(--s);fill:none}}</style><g \
+             style=\"--d:path('M10 10H60V60');--e:3,var(--f);--f:2 1;--s:blue\">{}</g>",
+            many("")
+        ),
+        &many("d=\"M10 10H60V60\" stroke-dasharray=\"3 2 1\" stroke=\"blue\" fill=\"none\""),
+    );
+}
+
+/// `use` の中身は `use` の場所の値を受け継ぐ。どの形も、値を直に書いた写しと同じ絵（Chrome 159 で測った形）。
+#[test]
+fn use_content_inherits_custom_properties() {
+    let p = "d=\"M0 0H20V20H0Z\"";
+    let sym = format!("<symbol id=\"s\" overflow=\"visible\"><path {p} style=\"fill:var(--c,gray)\"/></symbol>");
+    let at = |x: u32, y: u32, c: &str| format!("<path transform=\"translate({x} {y})\" {p} fill=\"{c}\"/>");
+    // 部品を違う色で使う（defs・symbol の中。書いてある場所には値がない）
+    same(
+        &format!(
+            "{sym}<use href=\"#s\" style=\"--c:red\"/><use href=\"#s\" x=\"30\" style=\"--c:blue\"/><use href=\"#s\" \
+             x=\"60\"/><g style=\"--c:lime\"><use href=\"#s\" y=\"30\"/><use href=\"#s\" x=\"30\" y=\"30\"/></g>"
+        ),
+        &[at(0, 0, "red"), at(30, 0, "blue"), at(60, 0, "gray"), at(0, 30, "lime"), at(30, 30, "lime")].concat(),
+    );
+    // 入れ子：中の use が値を変える・外の値がそのまま届く
+    same(
+        &format!(
+            "{sym}<defs><g id=\"o\"><use href=\"#s\"/><use href=\"#s\" x=\"30\" style=\"--c:blue\"/><g \
+             style=\"--c:var(--d)\"><use href=\"#s\" x=\"60\"/></g></g></defs><use href=\"#o\" \
+             style=\"--c:red;--d:lime\"/><use href=\"#o\" y=\"40\" style=\"--c:navy;--d:teal\"/>"
+        ),
+        &[
+            at(0, 0, "red"),
+            at(30, 0, "blue"),
+            at(60, 0, "lime"),
+            at(0, 40, "navy"),
+            at(30, 40, "blue"),
+            at(60, 40, "teal"),
+        ]
+        .concat(),
+    );
+    // 参照先の自分の宣言・規則の宣言が勝つ
+    same(
+        &format!(
+            "<style>.k{{--c:teal}}</style><defs><g id=\"a\" style=\"--c:lime\"><path {p} fill=\"var(--c)\"/></g><g \
+             id=\"b\"><path class=\"k\" {p} fill=\"var(--c)\"/></g></defs><g style=\"--c:red\"><use href=\"#a\"/><use \
+             href=\"#b\" x=\"30\"/></g>"
+        ),
+        &[at(0, 0, "lime"), at(30, 0, "teal")].concat(),
+    );
+    // 書いてある場所で描く要素は、書いてある場所の値のまま
+    same(
+        &format!(
+            "<g style=\"--c:red\"><path id=\"a\" {p} fill=\"var(--c)\"/></g><g style=\"--c:blue\"><use href=\"#a\" \
+             x=\"30\"/></g>"
+        ),
+        &[at(0, 0, "red"), at(30, 0, "blue")].concat(),
+    );
+}
+
+/// グラデーション・clipPath・mask・pattern・marker の中身は、参照の場所でなく、書いてある場所の値を使う。その中の `use` も。
+#[test]
+fn referenced_content_uses_its_own_place() {
+    let defs = |c: &str| {
+        format!(
+            "<linearGradient id=\"g\"><stop stop-color=\"{c}\"/></linearGradient><pattern id=\"p\" width=\"1\" \
+             height=\"1\"><use href=\"#s\"/></pattern><marker id=\"m\" markerWidth=\"9\" markerHeight=\"9\" \
+             markerUnits=\"userSpaceOnUse\"><use href=\"#s\"/></marker><symbol id=\"s\"><path d=\"M0 0H20V20H0Z\" \
+             fill=\"{c}\"/></symbol>"
+        )
+    };
+    let body = "<path d=\"M10 10H40V40H10Z\" fill=\"url(#g)\"/><path d=\"M50 10H80V40H50Z\" fill=\"url(#p)\"/><path \
+                d=\"M50 60H80V80\" fill=\"none\" marker-start=\"url(#m)\"/>";
+    same(
+        &format!("<g style=\"--c:red\">{}</g><g style=\"--c:blue\">{body}</g>", defs("var(--c)")),
+        &format!("{}{body}", defs("red")),
+    );
+}
+
+/// 影の木の表（`:root` のある規則の並び）を、`use` の場所の値で展開し直す。
+#[test]
+fn contextual_rules_and_copies() {
+    let p = "d=\"M0 0H20V20H0Z\"";
+    let at = |x: u32, c: &str| format!("<path transform=\"translate({x})\" {p} fill=\"{c}\"/>");
+    for css in [
+        ":root{--c:red} path{fill:var(--c)}",
+        "@layer x,y;@layer y{path{fill:var(--c,red)}}@layer x{path{fill:var(--c,red)}}",
+    ] {
+        same(
+            &format!(
+                "<style>{css}</style><defs><g id=\"i\"><path {p}/></g><g id=\"o\"><use href=\"#i\"/><use href=\"#i\" \
+                 x=\"25\" style=\"--c:lime\"/></g></defs><use href=\"#o\"/><use href=\"#o\" x=\"50\" style=\"--c:blue\"/>"
+            ),
+            &[at(0, "red"), at(25, "lime"), at(50, "blue"), at(75, "lime")].concat(),
+        );
+    }
+}
+
+/// 写しは、値の違う使い方の数だけ。書いてある場所と同じ値・同じ組なら使い回す。
+#[test]
+fn copies_are_shared_by_the_environment() {
+    let roots = |body: &str| with(body, |d| d.styles.shadow.roots.len());
+    let sym = "<symbol id=\"s\"><path fill=\"var(--c)\"/></symbol>";
+    let use_ = "<use href=\"#s\"/>";
+    // 値を根で決めただけ・展開を待つ値のない部品
+    assert_eq!(roots(&format!("<g style=\"--c:red\">{sym}{use_}{use_}</g>")), 0);
+    assert_eq!(roots(&format!("{sym}{use_}<path fill=\"var(--c)\"/>")), 0);
+    assert_eq!(roots("<symbol id=\"s\"><path/></symbol><use href=\"#s\" style=\"--c:red\" fill=\"var(--c)\"/>"), 0);
+    // 使わない defs の中の use からは作らない
+    assert_eq!(roots(&format!("{sym}<defs><g id=\"d\" style=\"--c:red\">{use_}</g></defs>")), 0);
+    assert_eq!(roots(&format!("{sym}<g style=\"--c:red\">{use_}{use_}</g>{use_}")), 1);
+    assert_eq!(roots(&format!("{sym}<g style=\"--c:red\">{use_}</g><g style=\"--c:red\">{use_}</g>")), 2);
+}
+
+/// 根は節の昇順（`Sweep` の前提）、`use` の表は文脈・節の昇順で重ならない。倍々の部品も、値が同じなら写しは段ごとに 1 つ。
+#[test]
+fn doubled_parts_make_one_copy_per_level() {
+    let mut body = String::from("<g id=\"a0\"><path fill=\"var(--c)\"/></g>");
+    for k in 1..=60 {
+        body += &format!("<g id=\"a{k}\"><use href=\"#a{0}\"/><use href=\"#a{0}\"/></g>", k - 1);
+    }
+    let src = format!("<defs>{body}</defs><use href=\"#a60\" style=\"--c:red\"/>");
+    with(&src, |d| {
+        let s = &d.styles.shadow;
+        assert_eq!(s.roots.len(), 61);
+        assert!(s.roots.as_slice().windows(2).all(|w| w[0].node <= w[1].node));
+        assert!(s.uses.as_slice().windows(2).all(|w| (w[0].ctx, w[0].node) < (w[1].ctx, w[1].node)));
+        assert_eq!(s.uses.len(), 121);
+    });
+    // 段ごとに値を変えると、使う数だけ要る：`instances` で断る（1 つも使わなければ読める）
+    let mut body = String::from("<g id=\"a0\"><path fill=\"var(--c)\"/></g>");
+    for k in 1..=30 {
+        let u = |c: u32| format!("<use href=\"#a{}\" style=\"--c:{c}\"/>", k - 1);
+        body += &format!("<g id=\"a{k}\">{}{}</g>", u(1), u(2));
+    }
+    let ns = "xmlns=\"http://www.w3.org/2000/svg\"";
+    let limits = Limits { instances: 1 << 12, ..Limits::DEFAULT };
+    assert_eq!(parse_with(&format!("<svg {ns}><defs>{body}</defs></svg>"), limits), Ok(0));
+    match parse_with(&format!("<svg {ns}><defs>{body}</defs><use href=\"#a30\"/></svg>"), limits) {
+        Err(Error::Limit(l)) => {
+            assert_eq!((l.resource, l.needed, l.allowed), (Resource::Instances, (1 << 12) + 1, 1 << 12));
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+/// `use` の輪は写さずに止まる。輪でない道の写しは、輪のために欠けない。
+#[test]
+fn reference_cycles_terminate() {
+    let p = "<path d=\"M0 0H20V20H0Z\" fill=\"var(--c,gray)\"/>";
+    for body in [
+        // 自分を含む参照先
+        format!("<g id=\"a\" style=\"--c:red\">{p}<use href=\"#a\"/></g><use href=\"#a\" x=\"30\"/>"),
+        // 2 つの輪。1 周ごとに値が伸びる形
+        format!(
+            "<defs><g id=\"a\" style=\"--c:var(--d)x\">{p}<use href=\"#b\"/></g><g id=\"b\" \
+             style=\"--d:var(--c)\">{p}<use href=\"#a\"/></g></defs><use href=\"#a\"/><use href=\"#b\" x=\"30\"/>"
+        ),
+        // 互いに全部を指す
+        {
+            let all =
+                |k: u32| (0..6).map(|j| format!("<use href=\"#c{j}\" style=\"--c:{k}{j}\"/>")).collect::<String>();
+            let gs = (0..6).map(|k| format!("<g id=\"c{k}\">{p}{}</g>", all(k))).collect::<String>();
+            format!("<defs>{gs}</defs><use href=\"#c0\"/>")
+        },
+    ] {
+        with(&body, |d| assert!(d.styles.shadow.roots.len() < 5000, "{body}"));
+    }
+}
+
+/// 使うときに壊れた値の警告は、描く所の分だけ（`<symbol>` の中の、`use` で値を渡す `var()` では出さない）。
+#[test]
+fn warnings_only_where_content_is_drawn() {
+    let bad = |body: &str| {
+        with(body, |d| {
+            d.styles.warnings.as_slice().iter().filter(|w| w.kind == crate::report::WarningKind::InvalidValue).count()
+        })
+    };
+    let sym = "<symbol id=\"s\"><path fill=\"var(--c)\"/><path fill=\"var(--d,red)\"/></symbol>";
+    assert_eq!(bad(sym), 0);
+    assert_eq!(bad(&format!("{sym}<use href=\"#s\" style=\"--c:red\"/>")), 0);
+    assert_eq!(bad(&format!("{sym}<use href=\"#s\"/><use href=\"#s\"/>")), 1);
+    assert_eq!(bad(&format!("{sym}<use href=\"#s\" style=\"--d:foo\"/>")), 2);
+    let root = "<style>:root{--k:red}</style>";
+    assert_eq!(bad(&format!("{root}{sym}<use href=\"#s\" style=\"--c:red\"/>")), 0);
+    assert_eq!(bad(&format!("{root}{sym}<use href=\"#s\"/><use href=\"#s\"/>")), 1);
+    // グラデーションの中身は、defs の中でも書いてある場所で使う
+    assert_eq!(bad("<defs><linearGradient><stop stop-color=\"var(--c)\"/></linearGradient></defs>"), 1);
+}

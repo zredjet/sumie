@@ -10,7 +10,6 @@
 
 use crate::budget::{Budget, chunk_len};
 use crate::cost;
-use crate::css::decl::CALL_VAR;
 use crate::error::{Error, Invalid, InvalidReason};
 use crate::mem::Plain;
 use crate::xml::chars::{decode, is_char, is_name_char, is_name_start, is_space};
@@ -116,6 +115,9 @@ pub(crate) struct Lexer<'a, 'b> {
     /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_VAR`]・[`CALL_ESCAPED`]）
     calls: u8,
 }
+
+/// 値の中に `var(` がある印（`Decl::calls`・`XmlDoc::calls`・`Sheet::calls`）。
+pub(crate) const CALL_VAR: u8 = 1;
 
 /// 値の中に `(` と、`var` の字になる escape（[`escapes_var`]）の両方がある印。[`CALL_VAR`] と同じ所に置く。
 pub(crate) const CALL_ESCAPED: u8 = 0x80;

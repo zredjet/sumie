@@ -23,7 +23,7 @@ use crate::style::props::{
     Kind, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, lookup, lookup_css, prop,
 };
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
-use crate::style::subst::{Found, Vars};
+use crate::style::subst::{Declared, Vars};
 use crate::style::text;
 use crate::style::text_values::TextAttrTable;
 use crate::style::valid::{Ctx, Wide, font_parts, valid, wide};
@@ -58,6 +58,13 @@ pub(crate) struct Specified {
 }
 
 impl Plain for Specified {}
+
+impl Specified {
+    /// `var()` を展開した値か（範囲は、ほかの要素やプロパティの値と同じ所を指しうる）。
+    pub(crate) fn expanded(&self) -> bool {
+        self.pad[2] & EXPANDED != 0
+    }
+}
 
 /// カスケードの結果。
 #[derive(Debug)]
@@ -619,7 +626,7 @@ pub(crate) fn add_shadow(
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
     let (roots, acc) = cascade_shadow(doc, input, sheet, env, keys, kept, styles.text, styles.nested, None, budget)?;
-    finish_shadow(styles, roots, acc, uses, budget)
+    finish_shadow(styles, roots, acc, uses, false, budget)
 }
 
 /// 影の根の鍵ごとの部分木のカスケード（[`add_shadow`]）。`vars` があれば、展開を待つ表を返す。
@@ -658,12 +665,13 @@ pub(crate) fn cascade_shadow<'b>(
     Ok((roots, acc))
 }
 
-/// 解いた影の木の表 `acc` を `styles` に足す。
+/// 解いた影の木の表 `acc` を `styles` に足す（`copied` は `use` の写しを含むか）。
 pub(crate) fn finish_shadow(
     styles: Styles,
     roots: MVec<'_, ShadowRoot>,
     mut acc: Acc<'_>,
     uses: &[UseRoot],
+    copied: bool,
     budget: &Budget<'_>,
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
@@ -679,7 +687,8 @@ pub(crate) fn finish_shadow(
     drop(acc);
     let mut table: MVec<'_, UseRoot> = MVec::with_capacity(budget, uses.len())?;
     table.append_slice(uses)?;
-    let shadow = Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze() };
+    let shadow =
+        Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze(), copied };
     Ok(Styles { unsure, nested, shadow, warnings, ..styles })
 }
 
@@ -1655,14 +1664,14 @@ impl Out<'_, '_> {
             }
             // 戻る先は、sumie が読まない値なら次に弱い候補、`revert-layer` なら下の層でいちばん強い候補。展開を待たない候補で、
             // それまでのどの `revert-layer` から見ても下の層のものに着けば、その先には戻らない
-            let mut floor = if reverts(vars, &s.spec) { s.key().level() } else { u32::MAX };
+            let mut floor = if may_revert(vars, &s.spec) { s.key().level() } else { u32::MAX };
             let mut any = floor != u32::MAX;
             for c in group.iter().rev().skip(1) {
                 budget.spend(cost::OP_STEP)?;
                 self.acc.specs.push(Specified { node: e, ..c.slot.spec })?;
                 self.acc.levels.push(c.level)?;
                 if c.slot.spec.wide == WIDE_PENDING {
-                    if reverts(vars, &c.slot.spec) {
+                    if may_revert(vars, &c.slot.spec) {
                         floor = floor.min(c.level);
                         any = true;
                     }
@@ -1687,7 +1696,7 @@ impl Out<'_, '_> {
                     decl: c.slot.spec.value.start,
                     unsure: u32::from(c.slot.spec.pad[1] & DECL_UNSURE),
                 })?;
-                if !reverts(vars, &c.slot.spec) {
+                if !may_revert(vars, &c.slot.spec) {
                     break;
                 }
                 level = Some(c.level);
@@ -1742,12 +1751,12 @@ impl Out<'_, '_> {
                 && let Some(vars) = self.vars.as_deref_mut()
             {
                 match vars.attribute(buf, src, a.value, id, a.pos)? {
-                    Found::Plain => {}
-                    Found::Bad => {
+                    Declared::Plain => {}
+                    Declared::Bad => {
                         self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                         continue;
                     }
-                    Found::Decl { no, important } => {
+                    Declared::Decl { no, important } => {
                         let tier = if important { TIER_ATTR_IMPORTANT } else { TIER_ATTR };
                         let key = Key { tier, idx: k as u32, ..Key::default() };
                         self.board.offer(id, key, pending(e, id, src, ORIGIN_ATTR, no), None)?;
@@ -1871,14 +1880,14 @@ fn declare(
         (id, vars.property(text, src, d.value, id, pos)?)
     };
     Ok(match found {
-        Found::Decl { no, .. } => DeclInfo { prop, wide: WIDE_PENDING, ok: DECL_VAR, font: no },
+        Declared::Decl { no, .. } => DeclInfo { prop, wide: WIDE_PENDING, ok: DECL_VAR, font: no },
         _ => DeclInfo { prop, wide: 0, ok: DECL_BAD, font: NONE },
     })
 }
 
 /// 展開したら `revert-layer` になりうる宣言か（値の自分の字に `revert-layer` がある。カスタムプロパティの値が `revert-layer` に
 /// なることはないので、ほかの宣言の字からは来ない）。
-fn reverts(vars: &Vars<'_>, spec: &Specified) -> bool {
+fn may_revert(vars: &Vars<'_>, spec: &Specified) -> bool {
     spec.wide == WIDE_PENDING && vars.reverts(spec.value.start)
 }
 

@@ -29,6 +29,7 @@ use crate::style::cascade::{
 };
 use crate::style::props::lookup;
 use crate::style::shadow::{Shadow, ShadowKey, Sweep, UseRoot, lang_attr, subtree_end};
+use crate::style::subst::UseLink;
 use crate::xml::lex::Span;
 use crate::xml::{self, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, Node, XmlDoc};
 
@@ -178,12 +179,12 @@ const INH_KINDS: [u8; 5] = [EDGE_FILL, EDGE_STROKE, EDGE_MARKER_START, EDGE_MARK
 const UNRESOLVED: u32 = u32::MAX - 1;
 
 /// 並べて、同じ値を除く（残した数を返す）。
-fn sort_dedup(budget: &Budget<'_>, v: &mut MVec<'_, u32>) -> Result<usize, Error> {
+fn sort_dedup<T: Plain + Ord>(budget: &Budget<'_>, v: &mut MVec<'_, T>) -> Result<usize, Error> {
     stable_sort(budget, v.as_mut_slice(), |a, b| a < b)?;
     let mut keep = 0usize;
     for k in 0..v.len() {
         budget.spend(cost::OP_STEP)?;
-        let x = v.get(k).copied().unwrap_or(0);
+        let Some(x) = v.get(k).copied() else { break };
         if keep > 0 && v.get(keep.saturating_sub(1)).copied() == Some(x) {
             continue;
         }
@@ -419,27 +420,111 @@ fn slot_bit(slot: usize) -> u8 {
     }
 }
 
-/// 規則の値（置き場の位置）のうち、受け継がない参照（`plain`）のものと受け継ぐ参照（`inherited`）のものを集める
-/// （並べず、重なりも除かない）。
-fn sheet_value_keys<'b>(
+/// 展開した値（[`Specified::expanded`]）の鍵：置き場・範囲・引く種類（同じ範囲を、どの要素のどのプロパティも指しうる。規則の値の「始まりの
+/// 位置が同じなら、同じ宣言の同じプロパティ」は成り立たない）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ValueKey {
+    src: u8,
+    /// 受け継がない参照は 0〜2（clip-path・mask・filter）、受け継ぐ参照は [`WANT_PAINT`]・[`WANT_MARKER`]
+    want: u8,
+    pad: u16,
+    start: u32,
+    end: u32,
+}
+
+impl Plain for ValueKey {}
+
+const WANT_PAINT: u8 = 0;
+const WANT_MARKER: u8 = 1;
+
+impl ValueKey {
+    fn of(s: &Specified, want: u8) -> ValueKey {
+        ValueKey { src: s.src, want, pad: 0, start: s.value.start, end: s.value.end }
+    }
+}
+
+/// 当たる要素で共有する値の鍵（並べて重なりを除いたもの）。規則の値は置き場の位置、展開した値は [`ValueKey`]。番号は、規則の値の
+/// 後ろに展開した値が続く。
+struct SharedValues<'b> {
+    /// 受け継がない参照（clip-path・mask・filter）
+    plain: MVec<'b, u32>,
+    plain_n: usize,
+    expanded: MVec<'b, ValueKey>,
+    /// 受け継ぐ参照（塗り・marker）
+    inherited: MVec<'b, u32>,
+    inherited_n: usize,
+    inh_expanded: MVec<'b, ValueKey>,
+}
+
+impl SharedValues<'_> {
+    /// 受け継がない参照（`slot` は 0 clip-path・1 mask・2 filter）の値の番号（共有しない値なら None）。
+    fn plain_no(&self, s: &Specified, slot: usize, budget: &Budget<'_>) -> Result<Option<usize>, Error> {
+        if s.expanded() {
+            let key = ValueKey::of(s, slot as u8);
+            let k = crate::mem::lower_bound_try(budget, self.expanded.as_slice(), |x| Ok(*x < key))?;
+            return Ok(Some(self.plain_n.saturating_add(k)));
+        }
+        if s.src != SRC_SHEET {
+            return Ok(None);
+        }
+        Ok(Some(crate::mem::lower_bound_try(budget, self.plain.as_slice(), |&k| Ok(k < s.value.start))?))
+    }
+
+    /// 受け継ぐ参照（`k` は [`INH_PROPS`] の番号）の値の番号（共有しない値なら None）。
+    fn inherited_no(&self, s: &Specified, k: usize, budget: &Budget<'_>) -> Result<Option<usize>, Error> {
+        if s.expanded() {
+            let key = ValueKey::of(s, want_of(k));
+            let k = crate::mem::lower_bound_try(budget, self.inh_expanded.as_slice(), |x| Ok(*x < key))?;
+            return Ok(Some(self.inherited_n.saturating_add(k)));
+        }
+        if s.src != SRC_SHEET {
+            return Ok(None);
+        }
+        Ok(Some(crate::mem::lower_bound_try(budget, self.inherited.as_slice(), |&x| Ok(x < s.value.start))?))
+    }
+}
+
+/// 受け継ぐ参照 `k`（[`INH_PROPS`] の番号）の引く種類。
+fn want_of(k: usize) -> u8 {
+    if k < 2 { WANT_PAINT } else { WANT_MARKER }
+}
+
+/// 規則の値と展開した値のうち、受け継がない参照（`plain`）のものと受け継ぐ参照（`inherited`）のものを集める。
+fn shared_values<'b>(
     styles: &Styles,
     n: usize,
     plain: [Option<u16>; 3],
     inherited: &[Option<u16>; 5],
     budget: &'b Budget<'b>,
-) -> Result<(MVec<'b, u32>, MVec<'b, u32>), Error> {
-    let mut sheet_keys: MVec<'_, u32> = MVec::new(budget);
-    let mut inh_keys: MVec<'_, u32> = MVec::new(budget);
+) -> Result<SharedValues<'b>, Error> {
+    let mut out = SharedValues {
+        plain: MVec::new(budget),
+        plain_n: 0,
+        expanded: MVec::new(budget),
+        inherited: MVec::new(budget),
+        inherited_n: 0,
+        inh_expanded: MVec::new(budget),
+    };
     let mut add = |sp: &Specified| -> Result<(), Error> {
         budget.spend(cost::OP_STEP)?;
         let p = Some(sp.prop);
-        if sp.src != SRC_SHEET || sp.wide != WIDE_NONE {
+        let expanded = sp.expanded();
+        if (sp.src != SRC_SHEET && !expanded) || sp.wide != WIDE_NONE {
             return Ok(());
         }
-        if plain.contains(&p) {
-            sheet_keys.push(sp.value.start)?;
-        } else if inherited.contains(&p) {
-            inh_keys.push(sp.value.start)?;
+        if let Some(k) = plain.iter().position(|&x| x == p) {
+            if expanded {
+                out.expanded.push(ValueKey::of(sp, k as u8))?;
+            } else {
+                out.plain.push(sp.value.start)?;
+            }
+        } else if let Some(k) = inherited.iter().position(|&x| x == p) {
+            if expanded {
+                out.inh_expanded.push(ValueKey::of(sp, want_of(k)))?;
+            } else {
+                out.inherited.push(sp.value.start)?;
+            }
         }
         Ok(())
     };
@@ -454,7 +539,15 @@ fn sheet_value_keys<'b>(
     for sp in styles.shadow.specs.as_slice() {
         add(sp)?;
     }
-    Ok((sheet_keys, inh_keys))
+    out.plain_n = sort_dedup(budget, &mut out.plain)?;
+    out.inherited_n = sort_dedup(budget, &mut out.inherited)?;
+    if !out.expanded.is_empty() {
+        sort_dedup(budget, &mut out.expanded)?;
+    }
+    if !out.inh_expanded.is_empty() {
+        sort_dedup(budget, &mut out.inh_expanded)?;
+    }
+    Ok(out)
 }
 
 /// use の参照先（[`build`] の use の `href` の辺と同じ解き方：`href`、なければ `xlink:href`。種類の合う要素）。
@@ -473,6 +566,41 @@ fn use_target(cx: &mut Cx<'_, '_>, notes: &mut MVec<'_, RefNote>, node: &Node) -
     Ok(cx
         .resolve(buf, span, false, src, node.pos, notes)?
         .filter(|&t| target_kind_ok(doc.nodes.as_slice(), input, t, href_targets(b"use"))))
+}
+
+/// `use` の写しの材料（`var()` のある文書だけが使う。`style::subst`）：`use` と参照先（`use` の節の順）と、feImage の参照先
+/// （節の昇順。同じ節が重なりうる）。
+pub(crate) fn use_links<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    ids: &Ids,
+    budget: &'b Budget<'b>,
+) -> Result<(MVec<'b, UseLink>, MVec<'b, u32>), Error> {
+    let mut cx = Cx { doc, input, ids, budget, scratch: MVec::new(budget) };
+    let mut notes: MVec<'_, RefNote> = MVec::new(budget);
+    let mut links: MVec<'b, UseLink> = MVec::new(budget);
+    let mut images: MVec<'b, u32> = MVec::new(budget);
+    for (i, node) in doc.nodes.as_slice().iter().enumerate() {
+        budget.spend(cost::OP_STEP)?;
+        if let Some(target) = use_target(&mut cx, &mut notes, node)? {
+            links.push(UseLink { node: i as u32, target, end: subtree_end(doc, target, budget)? })?;
+        } else if node.kind == KIND_ELEMENT && node.ns == NS_SVG && node.local.of(input) == b"feImage" {
+            let a = match doc.find_attr(input, node, NS_NONE, b"href", budget)? {
+                Some(a) => Some(a),
+                None => doc.find_attr(input, node, NS_XLINK, b"href", budget)?,
+            };
+            let Some(a) = a else { continue };
+            let (buf, span, src) = attr_buf(doc, input, a);
+            notes.clear();
+            if starts_with_hash(span.of(buf), budget)?
+                && let Some(t) = cx.resolve(buf, span, false, src, node.pos, &mut notes)?
+            {
+                images.push(t)?;
+            }
+        }
+    }
+    stable_sort(budget, images.as_mut_slice(), |a, b| a < b)?;
+    Ok((links, images))
 }
 
 /// 言語の属性とその値の代表。
@@ -784,9 +912,9 @@ pub(crate) fn build(
     // 規則の並びの値（置き場の位置）を集めて並べる：規則の値の並びの節の番号は、ここでの位置
     // 受け継ぐ参照（塗り・marker）の規則の値も、値ごとに 1 度だけ引く（引いた先を覚える。読まなかった参照も値ごとに 1 度。
     // 要素の数 × 値の長さに膨らまない。文書の 4 回目のレビュー）
-    let (mut sheet_keys, mut inh_keys) = sheet_value_keys(styles, n, [clip, mask, filter], &inh_ids, budget)?;
-    let keep = sort_dedup(budget, &mut sheet_keys)?;
-    let inh_n = sort_dedup(budget, &mut inh_keys)?;
+    let shared = shared_values(styles, n, [clip, mask, filter], &inh_ids, budget)?;
+    let keep = shared.plain_n.saturating_add(shared.expanded.len());
+    let inh_n = shared.inherited_n.saturating_add(shared.inh_expanded.len());
     let mut inh_cache: MVec<'_, u32> = MVec::with_capacity(budget, inh_n)?;
     inh_cache.resize_to(inh_n, UNRESOLVED)?;
     let mut lists: MVec<'_, ListRec> = MVec::with_capacity(budget, keep)?;
@@ -938,8 +1066,7 @@ pub(crate) fn build(
                 held: &mut held,
                 sheet,
                 styles,
-                inh_keys: &inh_keys,
-                sheet_keys: &sheet_keys,
+                shared: &shared,
                 inh_ids,
                 ref_ids: [clip, mask, filter],
                 n,
@@ -954,20 +1081,7 @@ pub(crate) fn build(
     }
     start.push(edges.len() as u32)?;
     // 要素の辺を作るだけの入れ物は、輪の取り除きと数えの前に捨てる（確保の山を小さくする。文書の 6 回目のレビュー）
-    drop((
-        cx,
-        inh,
-        inh_cache,
-        own_lists,
-        switch_chosen,
-        switch_chosen_use,
-        sheet_keys,
-        inh_keys,
-        sweep,
-        sstate,
-        cache,
-        edge_keys,
-    ));
+    drop((cx, inh, inh_cache, own_lists, switch_chosen, switch_chosen_use, shared, sweep, sstate, cache, edge_keys));
     let split = restore_held(doc, input, &mut start, &mut edges, held.as_slice(), budget)?;
     drop(held);
     let parts = Parts {
@@ -1096,8 +1210,7 @@ struct NodeWork<'s, 'a, 'b> {
     held: &'s mut MVec<'b, HeldEdge>,
     sheet: &'a Sheet,
     styles: &'a Styles,
-    inh_keys: &'s MVec<'b, u32>,
-    sheet_keys: &'s MVec<'b, u32>,
+    shared: &'s SharedValues<'b>,
     inh_ids: [Option<u16>; 5],
     /// clip-path・mask・filter
     ref_ids: [Option<u16>; 3],
@@ -1133,8 +1246,7 @@ fn node_specs(
         held,
         sheet,
         styles,
-        inh_keys,
-        sheet_keys,
+        shared: values,
         inh_ids,
         ref_ids: [clip, mask, filter],
         n,
@@ -1189,8 +1301,8 @@ fn node_specs(
         for s in specs {
             budget.spend(cost::OP_STEP)?;
             let buf = bufs.of(s.src);
-            // 節ごとに 1 度だけ引く値（属性と style 属性。規則の値は値ごとに覚えている）
-            let once = shared && s.src != SRC_SHEET && s.wide == WIDE_NONE;
+            // 節ごとに 1 度だけ引く値（属性と style 属性。規則の値と展開した値は値ごとに覚えている）
+            let once = shared && s.src != SRC_SHEET && !s.expanded() && s.wide == WIDE_NONE;
             let cached = if once { find_hit(cache, s, budget)? } else { None };
             if let Some(k) = inh_ids.iter().position(|&x| x == Some(s.prop)) {
                 // 受け継ぐ参照：inherit・unset は親のまま、initial は なし、値なら最初の url を引く
@@ -1200,11 +1312,7 @@ fn node_specs(
                     _ if cached.is_some() => cached.unwrap_or(NONE),
                     _ => {
                         let want: &[&[u8]] = if k < 2 { PAINT_SERVERS } else { &[b"marker"] };
-                        let slot = if s.src == SRC_SHEET {
-                            Some(crate::mem::lower_bound_try(budget, inh_keys.as_slice(), |&x| Ok(x < s.value.start))?)
-                        } else {
-                            None
-                        };
+                        let slot = values.inherited_no(s, k, budget)?;
                         match slot.and_then(|j| inh_cache.get(j).copied()).filter(|&t| t != UNRESOLVED) {
                             Some(t) => t,
                             None => {
@@ -1267,13 +1375,13 @@ fn node_specs(
                 WIDE_INHERIT => parent_lists.t.get(slot).copied().unwrap_or(NONE),
                 WIDE_NONE if cached.is_some() => cached.unwrap_or(NONE),
                 WIDE_NONE => {
-                    // 規則の値は当たる要素で共有する。属性と style 属性の値は要素ごと
-                    let id = if s.src == SRC_SHEET {
-                        crate::mem::lower_bound_try(budget, sheet_keys.as_slice(), |&k| Ok(k < s.value.start))?
-                    } else {
-                        let id = lists.len();
-                        lists.push(ListRec { start: 0, len: 0, pos: 0, resolved: 0, pad: [0; 3] })?;
-                        id
+                    // 規則の値と展開した値は当たる要素で共有する。属性と style 属性の値は要素ごと
+                    let id = match values.plain_no(s, slot, budget)? {
+                        Some(id) => id,
+                        None => {
+                            lists.push(ListRec { start: 0, len: 0, pos: 0, resolved: 0, pad: [0; 3] })?;
+                            lists.len().saturating_sub(1)
+                        }
                     };
                     if lists.get(id).is_some_and(|l| l.resolved == 0) {
                         let at = ledges.len();

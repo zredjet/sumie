@@ -384,17 +384,21 @@ fn var_styles(
         // `@layer` の順だけのための影の木では、外の親の箱は文書の照合で済んでいるとみる（`Scope::Merged`）
         outer: if plan.as_ref().is_some_and(|p| p.2.is_some()) { 0 } else { u8::MAX },
     });
-    let out = subst::expand(source, vars, &mut raw, table, budget)?;
-    drop(raw);
+    let (links, images) = refs::use_links(doc, svg, ids, budget)?;
+    let uses = subst::Uses {
+        links: links.as_slice(),
+        images: images.as_slice(),
+        base: plan.as_ref().map_or(&[][..], |p| p.1.as_slice()),
+        limit: limits.instances,
+    };
+    let out = subst::expand(source, vars, &mut raw, table, &uses, budget)?;
+    drop((raw, shadow, plan, links, images));
     let subst = subst::exact(out.text, budget)?;
     let styles = finish_styles(out.doc, subst, doc, svg, text, budget)?;
-    match (plan, shadow) {
-        (Some((_, uses, _)), Some((roots, raw))) => {
-            drop(raw);
-            finish_shadow(styles, roots, out.shadow, uses.as_slice(), budget)
-        }
-        _ => Ok(styles),
+    if out.roots.is_empty() {
+        return Ok(styles);
     }
+    finish_shadow(styles, out.roots, out.shadow, out.uses.as_slice(), out.copied, budget)
 }
 
 /// 根の要素の文字の大きさ（px）。計算した値と同じ求め方（`style::computed::compute`。言葉・em・%・rem は既定の文字の大きさ、

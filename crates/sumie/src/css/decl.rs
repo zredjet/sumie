@@ -34,8 +34,7 @@ pub(crate) struct Decl {
 
 impl crate::mem::Plain for Decl {}
 
-/// 値の中に `var(` がある印（[`Decl::calls`]・`XmlDoc::calls`・`Sheet::calls`）。
-pub(crate) const CALL_VAR: u8 = 1;
+pub(crate) use crate::xml::lex::CALL_VAR;
 
 /// 宣言の並びから知らせるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

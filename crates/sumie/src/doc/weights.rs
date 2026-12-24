@@ -333,20 +333,36 @@ const DECL_DASH: u8 = 2;
 /// `clip-path`（CSS の基本の形になりうるかを見る）
 const DECL_CLIP: u8 = 3;
 
-/// 規則の並びの宣言（重なりを除いて 1 度だけ数える）。
+/// 当たる要素で共有する宣言（規則の並びの値と、展開した値。重なりを除いて 1 度だけ数える）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct SheetDecl {
     start: u32,
     end: u32,
     kind: u8,
-    pad: [u8; 7],
+    src: u8,
+    /// CSS の値か（プレゼンテーション属性の `d` なら 0）
+    css: u8,
+    pad: [u8; 5],
     /// `d` の命令の数と、線の箱の曲線・弧の手間の上限
     verbs: u64,
     curve_work: u64,
 }
 
 impl Plain for SheetDecl {}
+
+impl SheetDecl {
+    /// 同じ宣言かを決める鍵。
+    fn key(&self) -> (u8, u32, u32, u8) {
+        (self.src, self.start, self.end, self.kind)
+    }
+}
+
+/// 値を、当たる要素と文脈で共有する（宣言ごとに 1 度だけ数える）か：規則の並びの値と、`var()` を展開した値（どの置き場でも）。
+/// `use` の写しのある文書では、属性と `style` 属性の値も写しの数だけ並ぶので、どの値も。
+fn shared(styles: &Styles, s: &Specified) -> bool {
+    s.src == SRC_SHEET || s.expanded() || styles.shadow.copied
+}
 
 /// 宣言 1 つを全体の量に足す（`d` なら命令の数と曲線・弧の数の上限を返す）。
 fn decl(
@@ -648,7 +664,7 @@ fn global_pass<'b>(
             };
             // 規則の並びの宣言は当たる要素で共有するので、宣言ごとに 1 度だけ数える（並べて重なりを除いてから。単位 3 の
             // レビュー）
-            if s.src == SRC_SHEET {
+            if shared(styles, s) {
                 if kind == DECL_D || kind == DECL_DASH {
                     g.sheet_keys_raw = g.sheet_keys_raw.saturating_add(1);
                 }
@@ -656,7 +672,9 @@ fn global_pass<'b>(
                     start: s.value.start,
                     end: s.value.end,
                     kind,
-                    pad: [0; 7],
+                    src: s.src,
+                    css: u8::from(s.origin != ORIGIN_ATTR),
+                    pad: [0; 5],
                     verbs: 0,
                     curve_work: 0,
                 })?;
@@ -681,15 +699,16 @@ fn global_pass<'b>(
     }
     drop(depth);
     // 規則の並びの宣言を 1 度ずつ
-    stable_sort(budget, sheet_decls.as_mut_slice(), |a, b| (a.start, a.kind) < (b.start, b.kind))?;
+    stable_sort(budget, sheet_decls.as_mut_slice(), |a, b| a.key() < b.key())?;
     let mut keep = 0usize;
     for k in 0..sheet_decls.len() {
         budget.spend(cost::OP_STEP)?;
         let Some(mut x) = sheet_decls.get(k).copied() else { break };
-        if keep > 0 && sheet_decls.get(keep.saturating_sub(1)).is_some_and(|y| (y.start, y.kind) == (x.start, x.kind)) {
+        if keep > 0 && sheet_decls.get(keep.saturating_sub(1)).is_some_and(|y| y.key() == x.key()) {
             continue;
         }
-        let n = decl(&mut g, &mut max_d, sheet, Span { start: x.start, end: x.end }, true, x.kind, budget)?;
+        let n =
+            decl(&mut g, &mut max_d, bufs.of(x.src), Span { start: x.start, end: x.end }, x.css != 0, x.kind, budget)?;
         (x.verbs, x.curve_work) = (n.verbs, n.curve_work);
         if x.kind == DECL_D || x.kind == DECL_DASH {
             g.sheet_keys_kept = g.sheet_keys_kept.saturating_add(1);
@@ -873,14 +892,14 @@ pub(crate) fn node_weights<'b>(
                 if Some(s.prop) == d_id {
                     c_d = Some(if s.wide != WIDE_NONE {
                         max_d
-                    } else if s.src == SRC_SHEET {
-                        let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| {
-                            Ok((x.start, x.kind) < (s.value.start, DECL_D))
-                        })?;
-                        sheet_decls
-                            .get(j)
-                            .filter(|x| x.start == s.value.start && x.kind == DECL_D)
-                            .map_or(max_d, |x| PathCount { verbs: x.verbs, coords: 0, curve_work: x.curve_work })
+                    } else if shared(styles, s) {
+                        let key = (s.src, s.value.start, s.value.end, DECL_D);
+                        let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| Ok(x.key() < key))?;
+                        sheet_decls.get(j).filter(|x| x.key() == key).map_or(max_d, |x| PathCount {
+                            verbs: x.verbs,
+                            coords: 0,
+                            curve_work: x.curve_work,
+                        })
                     } else {
                         d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?
                     });
