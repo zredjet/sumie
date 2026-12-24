@@ -711,6 +711,19 @@ impl PropIds {
             ],
         }
     }
+
+    /// 要素の変形を拾わないもの：文字の中の要素（`tspan` など）は変形を持たないので、値を読む手間と積み上げの枠が要らない。
+    pub(crate) fn without_transforms(self) -> PropIds {
+        let [_, _, _, path, offset] = self.css_transform;
+        PropIds {
+            transform: None,
+            transform_box: None,
+            transform_origin: None,
+            css_transform: [None, None, None, path, offset],
+            origin_parts: [None; 3],
+            ..self
+        }
+    }
 }
 
 /// 要素の指定の値のうち、計算に使うもの（並びを 1 度だけ流して拾う。払いながら。文書の 1 回目のレビュー）。

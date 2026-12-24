@@ -130,7 +130,7 @@ pub(crate) struct FlowIds {
 
 impl FlowIds {
     pub(crate) fn new() -> FlowIds {
-        FlowIds { props: PropIds::new(), text: TextIds::new() }
+        FlowIds { props: PropIds::new().without_transforms(), text: TextIds::new() }
     }
 }
 
@@ -496,6 +496,12 @@ impl<'b> FlowWalk<'_, '_, 'b> {
     fn rotations(&mut self, attr: u32, max: u32) -> Result<NumRange, Error> {
         let d = self.d;
         let Some(s) = attr_at(&d.xml, d.input, attr) else { return Ok(NumRange::default()) };
+        let mut left = s.len();
+        while left > 0 {
+            let now = left.min(4096);
+            self.budget.spend((now as u64).saturating_mul(cost::ROTATE_BYTE))?;
+            left = left.saturating_sub(now);
+        }
         let from = self.out.nums.len();
         let nums = &mut self.out.nums;
         let ok = number_list_f32(s, Span::new(0, s.len()), self.budget, &mut |x| {
