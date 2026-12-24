@@ -8,14 +8,18 @@
 //! - 文字の節の境で組みが切れるか（[`seam_sample`]）：カーニングの効く 2 字の文
 //! - 本物の組み（[`shaped_sample`]）：書体の並びと言葉（[`crate::layout_voices`]）に、組みに効く宣言・言語と、位置の指定を混ぜる
 //!
-//! 書体は `tests/fonts/`（Chrome には `@font-face` で埋め込む）で、`--fonts system` なら macOS のシステムの書体（手元だけ。3 つ目の文だけ）。
+//! 書体は `tests/fonts/`（Chrome には `@font-face` で埋め込む）で、`--fonts system` なら macOS のシステムの書体（手元だけ。3 つ目の文と、`trak` を
+//! ねらう文（[`track_line`]）だけ）。
 //! `--svg` は、書いてある SVG の `text` を同じように照らす。
 //!
 //! 比べ方：DOM は、字の始めを 1/64 px の下へ、終わりを上へ丸めて返すので、同じ丸めをしてから比べる。残りの差が [`NEAR`] を超えたら、
-//! 分かっている理由（[`Reason`]）があるかを見て、なければ誤りにする。理由つきの差が画面で [`WIDE`] 以上なら、理由の元を抜いた文を測り直して
-//! （[`without`]）、ほかの違いが隠れていないことを確かめる。乱数の文では、理由つきの文がふだんより多すぎても誤りにする（[`USUAL`]）。
-//! DOM に出ない値（倍率・字の大きさ・かけらの幅・字形の原点）は、決めた式と、DOM と比べた送りの箱に合うかを見る（[`uneven`]）。合成の量と、
-//! まとまりの中の 2 つ目からの字形の原点は見ない（単体の試験だけ）。
+//! 分かっている理由（[`Reason`]）があるかを見て、なければ誤りにする。理由つきの差が画面で 1 px 以上なら、理由の元を抜いた文を測り直して
+//! （[`retest`]）、ほかの違いが隠れていないことを確かめ、確かめられなければ誤りにする。乱数の文では、理由つきの文がふだんより多すぎても誤りにする
+//! （[`USUAL`]）。[`ENOUGH`] 文からは、よく似た丸めの間違い方を見分けられる文が 1 つもないときも。DOM に出ない値（倍率・字の大きさ・かけらの幅・
+//! 字形の原点）は、決めた式と、DOM と比べた送りの箱に合うかを見る（[`uneven`]）。合成と、まとまりの中の 2 つ目からの字形の原点は、`--ink` の絵
+//! （[`ink`]）で見る。
+//!
+//! `font-size-adjust` の `from-font` などを子の要素が受け継ぐ形は、要素ごとに解き直すので、Chrome と違う（受け継ぎは、読む側の仕事）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -35,6 +39,11 @@ use crate::layout_voices::{EMBEDDED, SYSTEM, Voice, declaration, language, line}
 use crate::oracle::{Chrome, SYSTEM_FONT_DIRS, font_files};
 
 mod ink;
+mod retest;
+#[cfg(test)]
+mod tests;
+
+use retest::{Dug, Next, Retry, dig, step};
 
 /// 合ったとみなす差（ユーザー単位か画面の px の大きい方で、DOM の丸めを除いたもの）。
 const NEAR: f64 = 0.004;
@@ -159,6 +168,8 @@ struct Elem {
     families: Option<String>,
     language: Option<String>,
     css: Vec<(String, String)>,
+    /// 数でない位置と `textLength`（割合や `em` など）の、書いてあるまま
+    attrs: Vec<(String, String)>,
     kids: Vec<Kid>,
 }
 
@@ -180,9 +191,9 @@ const ANCHORS: [&str; 3] = ["start", "middle", "end"];
 struct Sample {
     name: String,
     root: Elem,
-    /// [`Elem`] で持てない `text`（割合や `em` の位置など）の、書いてあるまま（あれば、`root` は見ない）
-    raw: Option<String>,
     matrix: [f64; 4],
+    /// 変形の書き方（なければ `matrix(…)`）
+    transform: Option<String>,
     /// `text-rendering: geometricPrecision` を外の要素に書くか
     precise: bool,
     /// [`aimed_line`] の、見分けたい間違い方の番号と、見分けられる文が見つかったか
@@ -369,6 +380,19 @@ fn element(r: &mut ChaCha, depth: u32, mut mix: Mix) -> Elem {
     e
 }
 
+/// `matrix(…)` のほかの書き方の変形：回転・斜め・拡大と、それらを重ねて倍率が 1 のすぐ近くになるもの。
+fn transform_list(r: &mut ChaCha) -> String {
+    let turn = if r.chance(1, 2) { r.range(1, 360) as f64 } else { number(r, -180.0, 180.0) };
+    let [by, back] = *r.pick(&[[10.0, 0.1], [0.5, 2.0], [4.0, 0.25], [1.25, 0.8], [3.0, 0.5]]).unwrap();
+    match r.below(6) {
+        0 | 1 => format!("rotate({turn})"),
+        2 => format!("scale({by}) scale({back})"),
+        3 => format!("translate(10 20) rotate({turn} 50 60) scale({by})"),
+        4 => format!("scale({by}) rotate({turn}) scale({back})"),
+        _ => format!("{}({})", r.pick(&["skewX", "skewY"]).unwrap(), number(r, -60.0, 60.0)),
+    }
+}
+
 /// 変形：恒等・拡大・縦横で違う拡大・でたらめ・4〜8 桁で書いた回転（倍率が 1 のすぐ近くになる）。
 fn transform(r: &mut ChaCha) -> [f64; 4] {
     let plus = |r: &mut ChaCha| ((0.2 + r.unit_f64() * 4.0) * 100.0).round() / 100.0;
@@ -475,7 +499,7 @@ fn aimed_line(fonts: &Fonts, r: &mut ChaCha, name: String, way: u64) -> Result<S
         name,
         root: Elem::default(),
         matrix: [1.0, 0.0, 0.0, 1.0],
-        raw: None,
+        transform: None,
         precise: false,
         aim: Some((way, false)),
     };
@@ -665,7 +689,7 @@ fn sample(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
         let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
         let matrix = if singular.abs() > 0.01 { matrix } else { [1.0, 0.0, 0.0, 1.0] };
         root.cut_shaping();
-        return Ok(Sample { name, root, matrix, raw: None, precise: false, aim: None });
+        return Ok(Sample { name, root, matrix, transform: None, precise: false, aim: None });
     }
     loop {
         let mix = Mix {
@@ -686,10 +710,12 @@ fn sample(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
         };
         let mut root = element(r, 0, mix);
         root.cut_shaping();
-        let matrix = transform(r);
+        // 20 文に 1 つは、変形を `matrix(…)` のほかの書き方で
+        let written = (no % 20 == 17).then(|| transform_list(r));
+        let matrix = written.as_ref().map_or_else(|| transform(r), |v| linear(v, &|v| v).unwrap());
         let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
         let precise = r.chance(1, 8);
-        let s = Sample { name: name.clone(), root, matrix, raw: None, precise, aim: None };
+        let s = Sample { name: name.clone(), root, matrix, transform: written, precise, aim: None };
         if singular.abs() > 0.01 && !s.walk()?.chars.is_empty() {
             return Ok(s);
         }
@@ -706,6 +732,46 @@ impl Elem {
         let off = [("font-kerning", "none"), ("font-variant-ligatures", "none"), ("text-spacing-trim", "space-all")];
         self.css.splice(0..0, off.map(|(name, value)| (name.into(), value.into())));
     }
+}
+
+/// `system-ui` の `trak` をねらう文：軸が既定の値のままなので（`opsz` の既定は 28）、許す量なしに比べられる。量を 1 字ごとに 1/65,536 px へ切ると
+/// どこかの字の端が 1/64 px の目盛りをまたぐように、言葉と大きさを選ぶ。
+fn track_line(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
+    let mut key = [0x7au8; 32];
+    key[..8].copy_from_slice(&seed.to_le_bytes());
+    key[8..16].copy_from_slice(&(no as u64).to_le_bytes());
+    let r = &mut ChaCha::chacha8(key);
+    let mut out = Sample {
+        name: format!("間 {seed} の {no}"),
+        root: Elem::default(),
+        matrix: [1.0, 0.0, 0.0, 1.0],
+        transform: None,
+        precise: false,
+        aim: Some((1, false)),
+    };
+    for _ in 0..40 {
+        let line: String = (0..r.range(40, 80)).map(|_| char::from(*r.pick(b"nou mheaxsATV.").unwrap())).collect();
+        out.root = Elem { kids: vec![Kid::Text(line.trim().into())], ..Elem::default() };
+        (out.root.families, out.root.size) = (Some("system-ui".into()), Some(number(r, 6.0, 40.0)));
+        (out.root.lists[0], out.root.lists[1]) = (vec![10.0], vec![50.0]);
+        out.root.declare("font-variation-settings", "'opsz' 28");
+        let scale = *r.pick(&[1.0, 1.0, 2.0, 0.5]).unwrap();
+        out.matrix = [scale, 0.0, 0.0, scale];
+        let cells = lay(fonts, &out.walk()?, out.matrix)?;
+        // 書体の送りとカーニングは 1/65,536 px の倍数なので、端数は `trak` の分だけ（字の数だけ積もる）
+        let step = |c: &TextCell| c.to * c.scale * 65536.0;
+        let part = cells.first().map_or(0.0, |c| step(c).rem_euclid(1.0));
+        let seen = |cut: f64| {
+            let ticks = |c: &TextCell, by: f64| ((step(c) - by) / 1024.0).ceil();
+            cells.iter().zip(1..).any(|(c, n)| ticks(c, 0.0) != ticks(c, cut * f64::from(n)))
+        };
+        // 0 の側へも、下へも
+        if (0.01..0.99).contains(&part) && seen(part) && seen(part - 1.0) {
+            out.aim = Some((1, true));
+            return Ok(out);
+        }
+    }
+    Ok(out)
 }
 
 /// 本物の組みで照らす文：カーニング・合字・約物の詰めを切らず、`voices` の書体と言葉に、位置の指定と組みに効く宣言を混ぜる。
@@ -735,10 +801,14 @@ fn shaped_sample(seed: u64, no: usize, voices: &'static [Voice]) -> Result<Sampl
         let root = element(r, 0, mix);
         let matrix = if r.chance(1, 2) { [1.0, 0.0, 0.0, 1.0] } else { transform(r) };
         let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
-        let s =
-            Sample {
-                name: format!("組 {seed} の {no}"), root, matrix, raw: None, precise: r.chance(1, 12), aim: None
-            };
+        let s = Sample {
+            name: format!("組 {seed} の {no}"),
+            root,
+            matrix,
+            transform: None,
+            precise: r.chance(1, 12),
+            aim: None,
+        };
         // 太さ 450〜550 の STIX は、Chrome が名前つきの段で描く（既知の差。ADR-239）
         let svg = s.svg();
         let named = svg.contains("STIX") && svg.contains("font-weight:550");
@@ -793,7 +863,8 @@ fn seam_sample(seed: u64, no: usize) -> Sample {
         name: format!("境 {seed} の {no}"),
         root: Elem { size: Some(40.0), face: Some(0), keeps, kids, ..Elem::default() },
         matrix: transform(r),
-        raw: None,
+        transform: None,
+
         precise: r.chance(1, 8),
         aim: None,
     }
@@ -802,7 +873,11 @@ fn seam_sample(seed: u64, no: usize) -> Sample {
 /// 要素を SVG に書く。
 fn write_elem(e: &Elem, tag: &str, out: &mut String) {
     let _ = write!(out, "<{tag}");
-    let css: String = e.css.iter().map(|(name, value)| format!("{name}:{value};")).collect();
+    let one = |(name, value): &(String, String)| match name.as_str() {
+        "" => format!("{value};"),
+        _ => format!("{name}:{value};"),
+    };
+    let css: String = e.css.iter().map(one).collect();
     let keeps = match e.keeps {
         Some(0) => {
             out.push_str(" xml:space=\"preserve\"");
@@ -825,9 +900,12 @@ fn write_elem(e: &Elem, tag: &str, out: &mut String) {
     }
     if let Some(v) = e.length {
         let _ = write!(out, " textLength=\"{v}\"");
-        if e.glyphs {
-            out.push_str(" lengthAdjust=\"spacingAndGlyphs\"");
-        }
+    }
+    for (name, v) in &e.attrs {
+        let _ = write!(out, " {name}=\"{v}\"");
+    }
+    if e.glyphs && (e.length.is_some() || e.attrs.iter().any(|a| a.0 == "textLength")) {
+        out.push_str(" lengthAdjust=\"spacingAndGlyphs\"");
     }
     for (name, v) in [("font-size", e.size), ("letter-spacing", e.letter), ("word-spacing", e.word)] {
         if let Some(v) = v {
@@ -870,15 +948,15 @@ fn write_elem(e: &Elem, tag: &str, out: &mut String) {
 impl Sample {
     fn svg(&self) -> String {
         let [a, b, c, d] = self.matrix;
-        let mut out = format!("<g transform=\"matrix({a} {b} {c} {d} 0 0)\"");
+        let mut out = match &self.transform {
+            Some(v) => format!("<g transform=\"{v}\""),
+            None => format!("<g transform=\"matrix({a} {b} {c} {d} 0 0)\""),
+        };
         if self.precise {
             out.push_str(" text-rendering=\"geometricPrecision\"");
         }
         out.push('>');
-        match &self.raw {
-            Some(raw) => out.push_str(raw),
-            None => write_elem(&self.root, "text", &mut out),
-        }
+        write_elem(&self.root, "text", &mut out);
         out.push_str("</g>");
         out
     }
@@ -893,18 +971,22 @@ impl Sample {
     }
 }
 
-/// 変形の並びの線形の部分（`matrix`・`translate`・`scale` だけ。DOM の位置はユーザー単位なので、平行移動は効かない）。
-fn linear(v: &str) -> Option<[f64; 4]> {
+/// 変形の並びの線形の部分（DOM の位置はユーザー単位なので、平行移動は効かない）。数は `read` で読み替える。
+fn linear(v: &str, read: &dyn Fn(f64) -> f64) -> Option<[f64; 4]> {
     let mut at = [1.0, 0.0, 0.0, 1.0];
     for one in v.split(')').map(str::trim).filter(|v| !v.is_empty()) {
         let (name, args) = one.split_once('(')?;
-        let args = args.split([',', ' ']).filter(|v| !v.is_empty()).map(|v| v.parse().ok());
+        let args = args.split([',', ' ']).filter(|v| !v.is_empty()).map(|v| v.parse().ok().map(read));
         let args = args.collect::<Option<Vec<f64>>>()?;
-        let [a, b, c, d] = match (name.trim(), &args[..]) {
+        let turned = |v: f64| [v.to_radians().cos(), v.to_radians().sin(), -v.to_radians().sin(), v.to_radians().cos()];
+        let [a, b, c, d] = match (name.trim_start_matches(',').trim(), &args[..]) {
             ("matrix", &[a, b, c, d, _, _]) => [a, b, c, d],
             ("translate", _) => continue,
             ("scale", &[x]) => [x, 0.0, 0.0, x],
             ("scale", &[x, y]) => [x, 0.0, 0.0, y],
+            ("rotate", &[v] | &[v, _, _]) => turned(v),
+            ("skewX", &[v]) => [1.0, 0.0, v.to_radians().tan(), 1.0],
+            ("skewY", &[v]) => [1.0, v.to_radians().tan(), 0.0, 1.0],
             _ => return None,
         };
         at = [at[0] * a + at[2] * b, at[1] * a + at[3] * b, at[0] * c + at[2] * d, at[1] * c + at[3] * d];
@@ -913,50 +995,51 @@ fn linear(v: &str) -> Option<[f64; 4]> {
 }
 
 /// 書いてある SVG の `text` を読む。位置・大きさ・間・寄せ・書体・空白の書き方は [`Elem`] の欄に、ほかの宣言はそのまま持つ。親の `g` は
-/// `matrix(…)` と `text-rendering` だけを読む（`--list` の印字をそのまま読める）。
+/// `transform` と `text-rendering` だけを読む（`--list` の印字をそのまま読める）。数でない値は、書いてあるまま写す。
 fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
-    fn elem(n: Node<'_, '_>) -> Result<Elem, String> {
+    fn elem(n: Node<'_, '_>) -> Elem {
         let mut e = Elem::default();
-        let one = |v: &str| v.trim_end_matches("px").parse::<f64>().map_err(|_| format!("数 {v}"));
-        let mut put = |k: &str, v: &str| -> Result<(), String> {
-            match (k, one(v)) {
-                ("textLength", v) => e.length = Some(v?),
-                ("lengthAdjust", _) => e.glyphs = v == "spacingAndGlyphs",
-                ("font-size", Ok(v)) => e.size = Some(v),
-                ("letter-spacing", Ok(v)) => e.letter = Some(v),
-                ("word-spacing", Ok(v)) => e.word = Some(v),
-                ("text-anchor", _) => e.anchor = ANCHORS.iter().position(|a| *a == v).map(|a| a as u8),
-                ("font-family", _) => e.families = Some(v.replace('"', "'")),
-                ("lang", _) => e.language = Some(v.into()),
-                ("space" | "white-space", _) => {
-                    e.keeps = Some(SPACES.iter().position(|s| *s == v).unwrap_or(COLLAPSE));
-                }
-                _ => match LISTS.iter().position(|l| *l == k) {
-                    Some(list) => {
-                        let all = v.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|v| !v.is_empty());
-                        e.lists[list] = all.map(one).collect::<Result<_, _>>()?;
-                    }
-                    None => e.css.push((k.into(), v.replace('"', "'"))),
-                },
+        let one = |v: &str| v.trim_end_matches("px").parse::<f64>().map_err(drop);
+        let mut put = |k: &str, v: &str| match (k, one(v)) {
+            ("textLength", Ok(v)) => e.length = Some(v),
+            ("textLength", _) => e.attrs.push((k.into(), v.into())),
+            ("lengthAdjust", _) => e.glyphs = v == "spacingAndGlyphs",
+            ("font-size", Ok(v)) => e.size = Some(v),
+            ("letter-spacing", Ok(v)) => e.letter = Some(v),
+            ("word-spacing", Ok(v)) => e.word = Some(v),
+            ("text-anchor", _) => e.anchor = ANCHORS.iter().position(|a| *a == v).map(|a| a as u8),
+            ("font-family", _) => e.families = Some(v.replace('"', "'")),
+            ("lang", _) => e.language = Some(v.into()),
+            ("space" | "white-space", _) => {
+                e.keeps = Some(SPACES.iter().position(|s| *s == v).unwrap_or(COLLAPSE));
             }
-            Ok(())
+            _ => match LISTS.iter().position(|l| *l == k) {
+                Some(list) => {
+                    let all = v.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|v| !v.is_empty());
+                    match all.map(one).collect::<Result<_, _>>() {
+                        Ok(all) => e.lists[list] = all,
+                        Err(()) => e.attrs.push((k.into(), v.replace('"', "'"))),
+                    }
+                }
+                None => e.css.push((k.into(), v.replace('"', "'"))),
+            },
         };
         for a in n.attributes().filter(|a| !matches!(a.name(), "style" | "id" | "class")) {
-            put(a.name(), a.value())?;
+            put(a.name(), a.value());
         }
         for d in n.attribute("style").unwrap_or_default().split(';').filter(|d| !d.trim().is_empty()) {
-            let (k, v) = d.split_once(':').ok_or("style が読めない")?;
-            put(k.trim(), v.trim())?;
+            let (k, v) = d.split_once(':').unwrap_or(("", d));
+            put(k.trim(), v.trim());
         }
         for k in n.children() {
             if k.is_text() {
                 // どちらの書き方でも、改行とタブは空白になる
                 e.kids.push(Kid::Text(k.text().unwrap_or("").replace(['\t', '\n', '\r'], " ")));
             } else if k.is_element() {
-                e.kids.push(Kid::Elem(Box::new(elem(k)?)));
+                e.kids.push(Kid::Elem(Box::new(elem(k))));
             }
         }
-        Ok(e)
+        e
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{name}：{e}"))?;
@@ -974,14 +1057,11 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
         let group = node.parent().filter(|g| named(g, "g"));
         let precise = group.and_then(|g| g.attribute("text-rendering")) == Some("geometricPrecision");
         let mut matrix = [1.0, 0.0, 0.0, 1.0];
-        if let Some(v) = group.and_then(|g| g.attribute("transform")) {
-            matrix = linear(v).ok_or_else(|| format!("{name}：変形 {v}"))?;
+        let transform = group.and_then(|g| g.attribute("transform")).map(String::from);
+        if let Some(v) = &transform {
+            matrix = linear(v, &|v| v).ok_or_else(|| format!("{name}：変形 {v}"))?;
         }
-        let (root, raw) = match elem(node) {
-            Ok(root) => (root, None),
-            Err(_) => (Elem::default(), Some(text[node.range()].to_string())),
-        };
-        Ok(Sample { name, root, raw, matrix, precise, aim: None })
+        Ok(Sample { name, root: elem(node), matrix, transform, precise, aim: None })
     };
     let list = doc.descendants().filter(|n| named(n, "text")).enumerate().map(one).collect::<Result<Vec<_>, _>>()?;
     if list.is_empty() { Err(format!("{name}：text がない")) } else { Ok(list) }
@@ -1044,24 +1124,27 @@ enum Reason {
     Neighbor,
 }
 
-/// 理由つきの文の、ふだんの数：埋め込む書体の 25,200 文と、システムの書体の 14,400 文（どちらも種 1〜12）での数。ない理由は 0。規則が壊れると、違いが
+/// 理由つきの文の、ふだんの数：埋め込む書体の 25,200 文と、システムの書体の 15,120 文（どちらも種 1〜12）での数。ない理由は 0。規則が壊れると、違いが
 /// これらの理由に紛れて増えることがあるので、[`most`] を超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
 const USUAL: [(Reason, f64, f64); 12] = [
-    (Reason::Matrix, 184.0, 62.0),
-    (Reason::Edge, 2.0, 0.0),
+    (Reason::Matrix, 177.0, 60.0),
+    (Reason::Edge, 7.0, 0.0),
     (Reason::Shifted, 70.0, 0.0),
     (Reason::Pulled, 18.0, 0.0),
     (Reason::Renumbered, 4.0, 0.0),
-    (Reason::Varied, 497.0, 119.0),
-    (Reason::Halved, 14.0, 1238.0),
-    (Reason::Veiled, 1.0, 11.0),
-    (Reason::Fallback, 0.0, 34.0),
-    (Reason::Colored, 387.0, 0.0),
+    (Reason::Varied, 497.0, 120.0),
+    (Reason::Halved, 14.0, 1236.0),
+    (Reason::Veiled, 3.0, 11.0),
+    (Reason::Fallback, 0.0, 37.0),
+    (Reason::Colored, 381.0, 0.0),
     (Reason::Adjusted, 199.0, 1.0),
     (Reason::Neighbor, 3.0, 0.0),
 ];
 /// [`USUAL`] を数えた文の数。
-const COUNTED: [f64; 2] = [25_200.0, 14_400.0];
+const COUNTED: [f64; 2] = [25_200.0, 15_120.0];
+
+/// 丸めの間違い方の全部に、見分けられる文があることを求める、文の数（`--count`）の下限。
+const ENOUGH: usize = 20 * WAYS as usize;
 
 /// 割合 `rate` の違いが `count` 文に出てよい数：平均に、ばらつき（平方根）の 4 倍と 2 を足したもの。
 fn most(rate: f64, count: usize) -> usize {
@@ -1083,9 +1166,15 @@ fn chrome_number(v: f64) -> f64 {
     f64::from(whole + sum).copysign(v)
 }
 
-/// Chrome の読んだ変形と同じ倍率の変形：数を [`chrome_number`] で読み、倍率も単精度にする（ちょうど 1 になるかどうかが、これで決まる）。
-fn chrome_matrix(m: [f64; 4]) -> [f64; 4] {
-    let norm = m.map(chrome_number).iter().map(|v| v * v).sum::<f64>();
+/// 数を [`chrome_number`] で読んだ変形。
+fn heard(s: &Sample) -> [f64; 4] {
+    let list = s.transform.as_ref().and_then(|v| linear(v, &chrome_number));
+    list.unwrap_or_else(|| s.matrix.map(chrome_number))
+}
+
+/// Chrome の読んだ変形と同じ倍率の変形：[`heard`] の倍率も単精度にする（ちょうど 1 になるかどうかが、これで決まる）。
+fn chrome_matrix(s: &Sample) -> [f64; 4] {
+    let norm = heard(s).iter().map(|v| v * v).sum::<f64>();
     let scale = f64::from((norm / 2.0).sqrt() as f32);
     [scale, 0.0, 0.0, scale]
 }
@@ -1096,8 +1185,9 @@ fn over(v: f64, slack: f64) -> f64 {
     if v.is_nan() { f64::INFINITY } else { v.max(0.0) }
 }
 
-/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`first` はかけらの頭の字、`alone` は 1 字だけのかけら。
-fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool) -> f64 {
+/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`first` はかけらの頭の字、`alone` は 1 字だけのかけら、`across` は、送りの長さで動かない
+/// もの（回転と、回していない字の縦の位置）だけを見る。
+fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool, across: bool) -> f64 {
     let s = c.scale;
     let floor = |v: f64| (f64::from((v * s) as f32) * 64.0).floor() / 64.0 / s;
     let ceil = |v: f64| (f64::from((v * s) as f32) * 64.0).ceil() / 64.0 / s;
@@ -1116,15 +1206,13 @@ fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool) -> f64 {
     let slack = [if head { 0.0 } else { c.stretch * tick }, if head { 0.0 } else { tick }];
     let (p, q) = (point(from), point(to));
     let turn = (c.rotate - d.rotation).rem_euclid(360.0);
-    [
-        over(turn.min(360.0 - turn), 0.0),
-        over(p[0] - d.start[0], slack[0]),
-        over(p[1] - d.start[1], slack[1]),
-        over(q[0] - d.end[0], c.stretch * tick),
-        over(q[1] - d.end[1], tick),
-    ]
-    .into_iter()
-    .fold(0.0, f64::max)
+    let turn = over(turn.min(360.0 - turn), 0.0);
+    let level = over(p[1] - d.start[1], slack[1]).max(over(q[1] - d.end[1], tick));
+    if across {
+        return if c.rotate == 0.0 { turn.max(level) } else { turn };
+    }
+    let along = over(p[0] - d.start[0], slack[0]).max(over(q[0] - d.end[0], c.stretch * tick));
+    turn.max(level).max(along)
 }
 
 /// 比べ方。
@@ -1137,6 +1225,8 @@ enum Look {
     Skip,
     /// この番号より前の字だけを比べる
     Before(u32),
+    /// 送りの長さで動かないものだけを比べる
+    Across,
 }
 
 /// [`Reason::Renumbered`] の起きるまとまり：残りのすぐ後ろで区切りが替わるかけらの、残りから終わりまで。
@@ -1209,7 +1299,12 @@ fn worst(cells: &[TextCell], w: &Walked, d: &DomText, look: Look, ticks: f64) ->
             let (x, d) = (&part(&cells[no], &heads, i), &d.chars[unit]);
             let (first, alone) = (x.head && x.chars[0] as usize == i, x.piece_chars == 1);
             // 見えない U+200C だけのまとまりが、DOM では、回さずに、かけらの終わりか次のかけらの頭にあることがある（合字の後ろ・節の境の残りの後ろ）
-            if w.chars[i] == '\u{200c}' && x.rotate != 0.0 && d.rotation == 0.0 && d.start == d.end {
+            if w.chars[i] == '\u{200c}'
+                && look != Look::Across
+                && x.rotate != 0.0
+                && d.rotation == 0.0
+                && d.start == d.end
+            {
                 let end = [x.origin[0] + x.stretch * x.width, x.origin[1]];
                 let next = cells[no + 1..].iter().find(|c| c.head).map_or(end, |c| c.origin);
                 let far = |at: [f64; 2], k: usize| over(at[k] - d.start[k], wide[no] / 64.0 / x.scale);
@@ -1218,8 +1313,8 @@ fn worst(cells: &[TextCell], w: &Walked, d: &DomText, look: Look, ticks: f64) ->
             let v = match look {
                 Look::Skip if skip[no] => 0.0,
                 Look::Before(end) if i as u32 >= end => 0.0,
-                Look::Loose => gap(x, d, first, true).min(gap(x, d, first, false)),
-                _ => gap(x, d, first, alone),
+                Look::Loose => gap(x, d, first, true, false).min(gap(x, d, first, false, false)),
+                _ => gap(x, d, first, alone, look == Look::Across),
             };
             over(v, ticks * wide[no] / 64.0 / x.scale)
         });
@@ -1313,7 +1408,7 @@ fn relieve(fonts: &Fonts, mut s: Sample) -> Result<Sample, String> {
     loop {
         let w = s.walk()?;
         let mut cells = lay(fonts, &w, s.matrix)?;
-        cells.extend(lay(fonts, &w, chrome_matrix(s.matrix))?);
+        cells.extend(lay(fonts, &w, chrome_matrix(&s))?);
         cells.retain(|c| c.tail);
         if cells.is_empty() {
             return Ok(s);
@@ -1384,47 +1479,6 @@ fn each(e: &mut Elem, change: &dyn Fn(&mut Elem)) {
     }
 }
 
-/// 理由つきの違いでも、画面でこれ以上（px）なら、理由の元を抜いて測り直す：ほかの誤りが、理由に隠れていないことを見る。
-const WIDE: f64 = 1.0;
-
-/// `reason` の起きる元を抜いた文。測り直さなくてよい（差が小さいか、理由を別の形で確かめてある）か、抜けない文なら、ない。
-fn without(fonts: &Fonts, s: &Sample, d: &DomText, reason: Reason, v: f64) -> Result<Option<Sample>, String> {
-    let wide = v * matrix_scale(s.matrix) >= WIDE;
-    let mut out = Sample { name: format!("{}（{reason:?} の元を抜いた形）", s.name), ..s.clone() };
-    if s.raw.is_some() {
-        return Ok(None);
-    }
-    match reason {
-        Reason::Shifted | Reason::Pulled | Reason::Renumbered => return relieve(fonts, out).map(Some),
-        Reason::Veiled => {
-            each(&mut out.root, &|e| {
-                for k in &mut e.kids {
-                    if let Kid::Text(t) = k {
-                        t.retain(|c| !matches!(c, '\u{200b}' | '\u{200c}'));
-                    }
-                }
-            });
-        }
-        Reason::Foreign => {
-            let w = s.walk()?;
-            let marks = foreign(&w);
-            drop_chars(&mut out.root, &w, (0..w.chars.len() as u32).filter(|&i| marks[i as usize]));
-        }
-        Reason::Adjusted if wide => each(&mut out.root, &|e| e.css.retain(|c| c.0 != "font-size-adjust")),
-        // 許す量は、`textLength` の長さの比と伸びで広がる
-        Reason::Varied | Reason::Colored | Reason::Halved if wide => each(&mut out.root, &|e| e.length = None),
-        Reason::Fallback if wide => {
-            let w = s.walk()?;
-            let mut cells = lay(fonts, &w, s.matrix)?;
-            let (ours, theirs) = font_names_of(fonts, &cells, d);
-            cells.retain(|c| ours.difference(&theirs).any(|n| *n == fonts.names[c.face as usize]));
-            drop_cells(&mut out.root, &w, &cells);
-        }
-        _ => return Ok(None),
-    }
-    Ok((out.svg() != s.svg()).then_some(out))
-}
-
 /// 文 1 つの答え合わせ。
 enum Verdict {
     /// 合った（いちばん大きい差と、外接の箱）
@@ -1462,7 +1516,8 @@ fn widened(cells: &[TextCell]) -> f64 {
 /// 送りと大きさの丸め方の違い（[`Reason::Varied`]・[`Reason::Colored`]・[`Reason::Adjusted`]）でずれてよい量。その字がなければ 0。
 fn rounded(fonts: &Fonts, cells: &[TextCell]) -> f64 {
     let varied = cells.iter().filter(|c| c.varied).map(|c| c.unit * f64::from(c.glyphs) / 2.0);
-    let colored = cells.iter().filter(|c| fonts.colored(c)).map(|c| (c.to - c.from).abs() / 64.0 / c.px);
+    let cut = |px: f64| (px - (px * 64.0).floor() / 64.0) / px;
+    let colored = cells.iter().filter(|c| fonts.colored(c) && c.px > 0.0).map(|c| (c.to - c.from).abs() * cut(c.px));
     // 書体の寸法の終わりの桁で、大きさの切り捨てが 0.01 px 変わる
     let adjusted = cells.iter().filter(|c| c.grow != 1.0 && !c.small).map(|c| (c.to - c.from).abs() / 100.0 / c.px);
     let sum = varied.sum::<f64>() + colored.sum::<f64>() + adjusted.sum::<f64>();
@@ -1470,10 +1525,15 @@ fn rounded(fonts: &Fonts, cells: &[TextCell]) -> f64 {
     if sum > 0.0 { (sum + ticks) * widest(cells) } else { 0.0 }
 }
 
-/// カーニングの半単位（[`Reason::Halved`]）でずれてよい量。`kern`・`kerx` を持つ書体の字も、横にずらした字もなければ 0。回した字では、始まりと
-/// 向きの両方が動く。
-fn halved(fonts: &Fonts, cells: &[TextCell]) -> f64 {
-    let moved = || cells.iter().filter(|c| c.offset[0] != 0.0 || fonts.paired[c.face as usize]);
+/// カーニングの半単位（[`Reason::Halved`]）でずれてよい量。`kern`・`kerx` を持つ書体の、カーニングを切っていない字も、横にずらした字もなければ 0。
+/// 回した字では、始まりと向きの両方が動く。
+fn halved(fonts: &Fonts, cells: &[TextCell], w: &Walked) -> f64 {
+    let kerned = |c: &TextCell| {
+        let set = &w.spans[w.owners[c.chars[0] as usize] as usize].set;
+        // 2 は `none`。機能の札は、`font-kerning` より強い
+        fonts.paired[c.face as usize] && (set.values.kerning != 2 || set.features.iter().any(|f| f.0 == *b"kern"))
+    };
+    let moved = || cells.iter().filter(|c| c.offset[0] != 0.0 || kerned(c));
     let half = |c: &TextCell| if c.rotate == 0.0 { c.unit / 2.0 } else { c.unit };
     let ticks = moved().filter(|c| c.head).take(3).map(|c| 1.0 / 64.0 / c.scale).sum::<f64>();
     (moved().map(half).fold(0.0, f64::max) + ticks) * widest(cells)
@@ -1563,9 +1623,9 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     let (v, at) = worst(&cells, w, d, Look::Strict, 0.0);
     // Chrome の位置は単精度なので（400 px で 3e-5）、`textLength` で伸ばすと、その倍率だけ誤差も広がる
     let near = NEAR.max(widened(&cells));
-    let read = lay(chrome_matrix(s.matrix))?;
+    let read = lay(chrome_matrix(s))?;
     if v < near {
-        let found = [&cells, &read].map(|cells| sides(cells, w, d, rounded(fonts, cells) + halved(fonts, cells)));
+        let found = [&cells, &read].map(|cells| sides(cells, w, d, rounded(fonts, cells) + halved(fonts, cells, w)));
         return Ok(Verdict::Near(v, if matches!(found[0], Sides::Outside(_)) { found[1] } else { found[0] }));
     }
     // 並べ直しに使う倍率は道具が求めるので、ライブラリの倍率の式が違えば、ここで誤りにする
@@ -1574,7 +1634,7 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
         return Ok(Verdict::Bad(v, at));
     }
     // 変形の数を Chrome の読み方で読んでも、倍率が 1 かどうかも、字の大きさも変わらないなら、読み方のせいにはできない
-    let moved = s.matrix.iter().any(|&v| chrome_number(v) != f64::from(v as f32));
+    let moved = heard(s).map(|v| v as f32) != s.matrix.map(|v| v as f32);
     let other = |a: &TextCell, b: &TextCell| a.px != b.px || (a.scale == 1.0) != (b.scale == 1.0);
     let moved = moved || cells.len() != read.len() || cells.iter().zip(&read).any(|(a, b)| other(a, b));
     // 外の `spacingAndGlyphs` は、内側の要素の中の差も、長さの比で広げる（`spacing` は広げない）
@@ -1585,15 +1645,14 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     if chrome_read < near {
         return Ok(Verdict::Known(Reason::Matrix, v));
     }
-    let half = halved(fonts, &cells) * spread;
-    if half > 0.0 && v < near + half {
+    let half = halved(fonts, &cells, w) * spread;
+    // どちらの丸めも、送りの長さだけを変える
+    let level = |cells: &[TextCell]| worst(cells, w, d, Look::Across, 0.0).0 < near;
+    if half > 0.0 && (v < near + half && level(&cells) || chrome_read < near + half && level(&read)) {
         return Ok(Verdict::Known(Reason::Halved, v));
     }
-    if chrome_read < near + half {
-        return Ok(Verdict::Known(Reason::Matrix, v));
-    }
     let slack = rounded(fonts, &cells) * spread + half;
-    if slack > half && v < near + slack {
+    if slack > half && v < near + slack && level(&cells) {
         let reason = match () {
             () if cells.iter().any(|c| fonts.colored(c)) => Reason::Colored,
             () if cells.iter().any(|c| c.varied) => Reason::Varied,
@@ -1608,7 +1667,7 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
         set.values.adjust.0 != 0
             && fonts.kinds.get(c.face as usize).is_some_and(|k| k.1 || !first(k) || bold || c.varied)
     };
-    if cells.iter().any(adjusted) {
+    if cells.iter().any(adjusted) && level(&cells) {
         return Ok(Verdict::Known(Reason::Adjusted, v));
     }
     let lower = |i: usize| w.chars[i].is_lowercase() && w.spans[w.owners[i] as usize].set.caps != 0;
@@ -1649,7 +1708,7 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     if let Some(reason @ (Reason::Shifted | Reason::Renumbered)) = known {
         return Ok(Verdict::Known(reason, v));
     }
-    for matrix in [s.matrix, chrome_matrix(s.matrix)] {
+    for matrix in [s.matrix, chrome_matrix(s)] {
         if near_with_edges(fonts, w, d, matrix, near)? {
             return Ok(Verdict::Known(Reason::Edge, v));
         }
@@ -1761,6 +1820,9 @@ fn smaller(e: &Elem) -> Vec<Elem> {
     for i in 0..e.css.len() {
         put(&|m| drop(m.css.remove(i)));
     }
+    for i in 0..e.attrs.len() {
+        put(&|m| drop(m.attrs.remove(i)));
+    }
     for i in (0..5).filter(|&i| !e.lists[i].is_empty()) {
         put(&|m| m.lists[i].clear());
         put(&|m| m.lists[i].truncate(m.lists[i].len() - 1));
@@ -1783,7 +1845,7 @@ fn shrink(chrome: &Chrome, fonts: &Fonts, mut s: Sample, dir: &Path) -> Result<S
     for _ in 0..60 {
         let now = s.svg();
         let mut list: Vec<Sample> = smaller(&s.root).into_iter().map(|root| Sample { root, ..s.clone() }).collect();
-        list.push(Sample { matrix: [1.0, 0.0, 0.0, 1.0], ..s.clone() });
+        list.push(Sample { matrix: [1.0, 0.0, 0.0, 1.0], transform: None, ..s.clone() });
         list.push(Sample { precise: false, ..s.clone() });
         list.retain(|c| c.svg().len() < now.len() && c.walk().is_ok_and(|w| !w.chars.is_empty()));
         list.sort_by_key(|c| c.svg().len());
@@ -1873,6 +1935,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for no in 0..count {
                 samples.push(shaped_sample(seed, no, SYSTEM)?);
             }
+            for no in 0..count / 20 {
+                samples.push(track_line(&fonts, seed, no)?);
+            }
         }
         None => {
             for no in 0..count {
@@ -1889,12 +1954,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let chrome = Chrome::find()?;
     let all: Vec<&Sample> = samples.iter().collect();
     let texts = measure_all(&chrome, &all, PER, &fonts, &put)?;
-    // 理由ごとの、文の数・いちばん大きい差・その文
+    // 理由ごとの、文の数・いちばん大きい差（画面の px）・その文
     let mut known: BTreeMap<Reason, (usize, f64, String)> = BTreeMap::new();
     // 書体の違い（sumie と Chrome の名前）ごとの、文の数と初めの文
     let mut swaps: BTreeMap<String, (usize, String)> = BTreeMap::new();
     let mut explain = |r: Reason, v: f64, s: &Sample| {
-        let e = known.entry(r).or_default();
+        let (e, v) = (known.entry(r).or_default(), v * matrix_scale(s.matrix));
         e.0 += 1;
         if v > e.1 {
             (e.1, e.2) = ((v * 1e4).round() / 1e4, s.name.clone());
@@ -1909,7 +1974,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut chars = 0usize;
     let mut small = [0usize; 2];
     // 理由の元を抜いて測り直す文と、抜いた理由
-    let mut todo: Vec<(Sample, Vec<Reason>)> = Vec::new();
+    let (mut todo, mut stuck) = (Vec::new(), Vec::new());
     for (s, d) in samples.iter().zip(&texts) {
         let (verdict, w) = (judge(&fonts, s, d)?, s.walk()?);
         chars += w.chars.len();
@@ -1937,7 +2002,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let key = format!("{} → {}", only(&ours, &theirs), only(&theirs, &ours));
                     swaps.entry(key).or_insert_with(|| (0, s.name.clone())).0 += 1;
                 }
-                todo.extend(without(&fonts, s, d, r, v)?.map(|s| (s, vec![r])));
+                let first = Retry { s: s.clone(), done: Vec::new(), bare: false };
+                match step(&fonts, &first, d, r, v)? {
+                    Next::Fine => {}
+                    Next::Again(next) => todo.push(*next),
+                    Next::Stuck => stuck.push((s.clone(), d.clone(), v, 0)),
+                }
             }
             Verdict::Bad(v, _) => bad.push((s, v)),
         }
@@ -1966,42 +2036,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     let key = format!("{} → {}", only(&ours, &theirs), only(&theirs, &ours));
                     swaps.entry(key).or_insert_with(|| (0, s.name.clone())).0 += 1;
                 }
-                todo.extend(without(&fonts, s, &d, r, v)?.map(|s| (s, vec![r])));
+                let first = Retry { s: s.clone(), done: Vec::new(), bare: false };
+                match step(&fonts, &first, &d, r, v)? {
+                    Next::Fine => {}
+                    Next::Again(next) => todo.push(*next),
+                    Next::Stuck => stuck.push((s.clone(), d, v, 0)),
+                }
             }
             Verdict::Bad(v, at) => left.push((s.clone(), d, v, at)),
         }
     }
     // 元を抜いた文は、その理由のせいにできないので、合うか、ほかの理由があるはず。ほかの理由も、元を抜いて確かめる
-    let (mut again, mut hidden) = (0usize, 0usize);
-    while !todo.is_empty() {
-        todo.retain(|(s, _)| s.walk().is_ok_and(|w| !w.chars.is_empty()));
-        again += todo.len();
-        let list_of: Vec<&Sample> = todo.iter().map(|t| &t.0).collect();
-        let texts = measure_all(&chrome, &list_of, 1, &fonts, &work.join("relieved"))?;
-        for ((s, mut done), d) in std::mem::take(&mut todo).into_iter().zip(texts) {
-            let (v, at) = match judge(&fonts, &s, &d)? {
-                Verdict::Bad(v, at) => (v, at),
-                Verdict::Near(_, Sides::Outside(v)) => (v, 0),
-                Verdict::Near(..) => continue,
-                Verdict::Known(r, v) => match without(&fonts, &s, &d, r, v)? {
-                    Some(next) if !done.contains(&r) => {
-                        done.push(r);
-                        todo.push((next, done));
-                        continue;
-                    }
-                    // 長さの指定がなければ、許す量は広がらない
-                    None if matches!(r, Reason::Halved | Reason::Varied | Reason::Colored) => continue,
-                    None if !done.contains(&r) || v * matrix_scale(s.matrix) < WIDE => continue,
-                    _ => (v, 0),
-                },
-            };
-            hidden += 1;
-            left.push((s, d, v, at));
-        }
-    }
+    let dug = dig(&fonts, todo, &mut |list| measure_all(&chrome, list, 1, &fonts, &work.join("relieved")))?;
+    let Dug { again, bare, left: more } = dug;
+    let hidden = more.len() + stuck.len();
+    left.extend(more);
+    left.extend(stuck);
     left.sort_by_key(|b| b.0.svg().len());
     println!(
-        "{}：文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・理由の元を抜いて測り直した {again}（合わない {hidden}）・合わない {}。縮めた大文字の入る文は {}（そのうち合った {}）。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
+        "{}：文 {}・字 {}：合った {}（いちばん大きい差 {near:.5}）・理由つき {known:?}・理由の元を抜いて測り直した {again}（字を n にした {bare}・合わない {hidden}）・合わない {}。縮めた大文字の入る文は {}（そのうち合った {}）。箱の左右は、同じ {same}・字の形で広い {wider}・はみ出す {outside}",
         chrome.version,
         samples.len(),
         chars,
@@ -2028,23 +2081,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let (mut many, mut blind) = (0usize, 0usize);
     if arg(args, "--svg").is_none() {
-        for (reason, embedded, installed) in USUAL {
-            let rate = if system { installed / COUNTED[1] } else { embedded / COUNTED[0] };
-            let (found, most) = (known.get(&reason).map_or(0, |k| k.0), most(rate, samples.len()));
+        for (reason, &(found, ..)) in &known {
+            let usual = USUAL.iter().find(|u| u.0 == *reason).map_or([0.0; 2], |u| [u.1, u.2]);
+            let most = most(usual[usize::from(system)] / COUNTED[usize::from(system)], samples.len());
             if found > most {
                 many += 1;
                 println!("-- 理由 {reason:?} の文が {found}：ふだんの上限 {most} を超える");
             }
         }
     }
-    if arg(args, "--svg").is_none() && !system {
+    if arg(args, "--svg").is_none() {
         // 丸めの間違い方ごとの、見分けられる文の数。どれかが 0 なら、その間違いは見えていない
-        let mut aims = [0usize; WAYS as usize];
+        let mut aims = vec![0usize; if system { 1 } else { WAYS as usize }];
         for (way, hit) in samples.iter().filter_map(|s| s.aim) {
             aims[way as usize - 1] += usize::from(hit);
         }
         println!("丸め方の違いが見える文（間違い方ごと）：{aims:?}");
-        if count >= 20 * aims.len() {
+        if count >= ENOUGH {
             blind = aims.iter().filter(|&&n| n == 0).count();
         }
     }

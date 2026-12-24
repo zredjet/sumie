@@ -165,7 +165,7 @@ fn picture(fonts: &Fonts, seed: u64, no: usize, families: &[Family]) -> Result<P
             _ => [s, 0.0, 0.4 * s, s],
         };
         let sample =
-            Sample { name: format!("絵 {seed} の {no}"), root, matrix, raw: None, precise: false, aim: None };
+            Sample { name: format!("絵 {seed} の {no}"), root, matrix, transform: None, precise: false, aim: None };
         if let Some(p) = trace(fonts, sample)?.filter(|p| p.widest <= WIDEST) {
             return Ok(p);
         }
