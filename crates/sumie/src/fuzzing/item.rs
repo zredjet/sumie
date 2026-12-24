@@ -13,7 +13,7 @@ use crate::font::sfnt::{Table, Tag};
 use crate::font::spec::{AxisValue, Slope, cjk_lang};
 use crate::font::var::Variations;
 use crate::font::{FaceNo, GlyphId};
-use crate::mem::{MVec, Plain};
+use crate::mem::{MVec, Plain, stable_sort};
 use crate::text::book::StyleBook;
 use crate::text::caps::{CapsWay, CasedText};
 use crate::text::input::{
@@ -29,7 +29,7 @@ use crate::text::space::stand_in;
 use crate::text::trim::{Ink, Punct, PunctShapes, trimmed};
 use crate::unicode::case::{CaseLang, upper};
 use crate::unicode::cluster::clusters;
-use crate::unicode::norm::{compose, decompose_step, nfd};
+use crate::unicode::norm::{compose, decompose, decompose_step, nfd};
 use crate::unicode::{Break, Category, Conjunct, Script, props};
 
 /// 値の組 1 つと、その字（`text` の中の続き 1 つ）。
@@ -129,6 +129,8 @@ pub struct ItemOutcome {
     pub changed: usize,
     pub beside: usize,
     pub thai: usize,
+    /// 結合の記号の順を、別の書き方と比べた記号の数（早く抜けたまとまりは数えない）
+    pub marks: usize,
     /// 数えた確保の山・合計・回数（照らしのために作った分を含む）
     pub counted_peak: u64,
     pub charged_total: u64,
@@ -620,6 +622,7 @@ pub fn shape_items_with(
         changed: 0,
         beside: 0,
         thai: 0,
+        marks: 0,
         counted_peak: 0,
         charged_total: 0,
         charges: 0,
@@ -1672,14 +1675,48 @@ impl<'b> OneCluster<'_, '_, 'b> {
             }
         }
         nfd(budget, here.iter().filter(|g| !added(g)).map(|g| g.c).filter(counted), &mut b)?;
+        // 長く続く記号は並べ替えないので、正準の順なら塞がれる記号も合わさる。前へ出した記号も、同じクラスの後ろの記号の合成を塞がない（どちらも
+        // `hb-shape` 15.2.0）。正準で同じクラスの記号とは違う所に並ぶ 3 字もあり、分けた「ำ」の輪は、記号の並びを切る。どれかがあれば、分け直すと
+        // 入れ替わることがあるので、順を見ない
+        let long = longest_run(budget, original.as_slice())? > MARK_LIMIT;
+        let leads = matches!(&item.script.tag(), b"Arab" | b"Syrc")
+            && !pretend_ways(item.face).aat
+            && a.as_slice().iter().any(|&c| naive_lead(c));
+        let apart = a.as_slice().iter().any(|c| matches!(c, '\u{f39}' | '\u{fc6}' | '\u{1a60}'));
+        let ring = has_ring(item.face, original.as_slice());
+        if long || leads || apart || ring {
+            stable_sort(budget, a.as_mut_slice(), |a, b| a < b)?;
+            stable_sort(budget, b.as_mut_slice(), |a, b| a < b)?;
+        }
         if !same_letters(a.as_slice(), b.as_slice()) {
             return Ok(Err("正規化のあとの字が、もとの字と正準に同じでない"));
         }
+        if missing != Missing::Base
+            && let Some(what) = self.check_marks(original.as_slice(), here, missing, &mut out.marks)?
+        {
+            return Ok(Err(what));
+        }
         // 分けた「ำ」の輪は、すぐ前に続く上の記号より前にある
         let above = |c: char| matches!(u32::from(c), 0xe31 | 0xe34..=0xe37 | 0xe47..=0xe4e | 0xeb1 | 0xeb4..=0xeb7 | 0xebb | 0xec8..=0xece);
+        let at = |g: &NormChar| sources.as_slice().iter().position(|&s| s == g.source);
         for (mark, ring) in here.iter().zip(here.iter().skip(1)) {
-            if matches!(ring.c, '\u{e4d}' | '\u{ecd}') && !written(ring) && above(mark.c) {
+            // 「ำ」との間に下の記号があったものは、並べ替えで輪のすぐ前に来ることがある
+            let run = at(mark).zip(at(ring)).and_then(|(from, to)| original.as_slice().get(from..to));
+            let next = run.is_some_and(|run| !run.is_empty() && run.iter().all(|&c| above(c)));
+            if matches!(ring.c, '\u{e4d}' | '\u{ecd}') && !written(ring) && above(mark.c) && next {
                 return Ok(Err("分けた「ำ」の輪が、上の記号の後ろにある"));
+            }
+        }
+        // 輪は、上の記号のほかは飛び越えない：輪と「า」の間にあるのは、上の記号だけ（まとまりの全部を合成した形で見た字は、どれも頭の字の番号を
+        // 持つので、もとの字が「ำ」のものだけを見る）
+        let of_am = |g: &NormChar| {
+            at(g).and_then(|k| original.as_slice().get(k)).is_some_and(|c| matches!(c, '\u{e33}' | '\u{eb3}'))
+        };
+        for (k, ring) in here.iter().enumerate().filter(|(_, g)| matches!(g.c, '\u{e4d}' | '\u{ecd}') && of_am(g)) {
+            let after = || here.iter().skip(k).skip(1);
+            let own = |g: &&NormChar| g.source == ring.source && matches!(g.c, '\u{e32}' | '\u{eb2}');
+            if after().any(|g| own(&g)) && after().take_while(|g| !own(g)).any(|g| !above(g.c)) {
+                return Ok(Err("分けた「ำ」の輪が、上の記号のほかの字を飛び越えている"));
             }
         }
         // 合わせ直さない区切りの字は、もとの字を分けていく途中のどれか
@@ -1704,7 +1741,7 @@ impl<'b> OneCluster<'_, '_, 'b> {
         for (a, b) in here
             .iter()
             .zip(here.iter().skip(1))
-            .filter(|_| item.joins && item.script != Script::HANG && missing != Missing::Base)
+            .filter(|_| item.joins && item.script != Script::HANG && missing != Missing::Base && !long)
         {
             if let Some(c) = compose(a.c, b.c)
                 && !added(a)
@@ -1733,6 +1770,159 @@ impl<'b> OneCluster<'_, '_, 'b> {
         }
         Ok(Ok(heads.last().copied().or(before)))
     }
+
+    /// 結合の記号の順と、U+034F の印の確かめ：分け切ったもとの字を、別の書き方（[`naive_marks`]）で並べて、`here` に残った記号の順と比べる。
+    /// 書体にない字のうち、書体の選びが全部を持つと答えたもの（全部を合成した形で見るので、並べる組が変わる）と、分けて出るもの（分けきれない）が
+    /// あるとき・動く字や消える字があるとき・分けた「ำ」の輪があるとき（並びを切る）は見ない。ハングルの区切りは、字を分け切らないので、長い並びと、
+    /// 分けると記号だけになるクラス 0 の字（チベット文字の 3 つ）があれば見ない。
+    fn check_marks(
+        &self,
+        original: &[char],
+        here: &[NormChar],
+        missing: Missing,
+        seen: &mut usize,
+    ) -> Result<Option<&'static str>, Error> {
+        let budget = self.budget;
+        let mut want: MVec<'b, u64> = MVec::new(budget);
+        let hangul = self.item.script == Script::HANG;
+        let deep = |c: &char| matches!(c, '\u{f73}' | '\u{f75}' | '\u{f81}');
+        if has_ring(self.item.face, original)
+            || hangul && (longest_run(budget, original)? > MARK_LIMIT || original.iter().any(deep))
+        {
+            return Ok(None);
+        }
+        let tag = if pretend_ways(self.item.face).aat { *b"Zyyy" } else { self.item.script.tag() };
+        for &whole in original {
+            let parts = decompose(whole);
+            let parts = parts.as_slice();
+            for &c in parts {
+                let moves = matches!(c, '\u{302e}' | '\u{302f}') || is_selector(c);
+                let apart = missing == Missing::Nothing || parts != [whole];
+                if moves || apart && !self.set.has(budget, self.item.face, c)? {
+                    return Ok(None);
+                }
+                want.push(u64::from(c))?;
+            }
+        }
+        naive_marks(budget, tag, want.as_mut_slice())?;
+        let mut left = want.as_slice().iter().map(|&w| naive_mark(w).0).filter(|&c| props(c).ccc() != 0);
+        for g in here.iter().filter(|g| props(g.c).ccc() != 0) {
+            if !decompose(g.c).as_slice().iter().all(|&c| left.any(|w| w == c)) {
+                return Ok(Some("記号の順が、別の書き方と違う"));
+            }
+            *seen = seen.saturating_add(1);
+        }
+        let holds = |k: usize| {
+            let rank = |k: Option<usize>| k.and_then(|k| want.as_slice().get(k)).map_or(0, |&w| naive_mark(w).1);
+            let (before, after) = (rank(k.checked_sub(1)), rank(k.checked_add(1)));
+            after != 0 && before > after
+        };
+        let joiners = want.as_slice().iter().enumerate().filter(|(_, w)| naive_mark(**w).0 == '\u{34f}');
+        let marked = here.iter().filter(|g| g.c == '\u{34f}').map(|g| g.flags & norm_flags::HOLDS != 0);
+        let same = marked.eq(joiners.map(|(k, _)| holds(k)));
+        Ok((!same && !hangul).then_some("並べ替えを止める U+034F の印が、別の書き方と違う"))
+    }
+}
+
+/// 並べ替える記号の並びの、長さの上限（`text::normalize::MARK_RUN` の写し）。
+const MARK_LIMIT: usize = 32;
+
+/// 異体字セレクタ（モンゴル文字の 4 つを除く）。
+fn is_selector(c: char) -> bool {
+    matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// 「ำ」（タイ文字・ラオ文字）を、輪と「า」に分けて組む書体か。
+fn has_ring(face: FaceNo, text: &[char]) -> bool {
+    !pretend_ways(face).aat && text.iter().any(|c| matches!(c, '\u{e33}' | '\u{eb3}'))
+}
+
+/// 分け切った `text` の中で、続く記号のいちばん長い並び。異体字セレクタは、記号と組になって消えることがあるので、ないものとして数える（多めになる）。
+fn longest_run(budget: &Budget<'_>, text: &[char]) -> Result<usize, Error> {
+    let (mut run, mut longest) = (0usize, 0);
+    for &c in text.iter().filter(|&&c| !is_selector(c)) {
+        budget.spend(cost::UNICODE_PROPS)?;
+        for &c in decompose(c).as_slice() {
+            run = if props(c).ccc() == 0 { 0 } else { run.saturating_add(1) };
+            longest = longest.max(run);
+        }
+    }
+    Ok(longest)
+}
+
+/// 前へ出す記号か（`text::normalize::leads_marks` の別の書き方）。
+fn naive_lead(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x654 | 0x655 | 0x658 | 0x6dc | 0x6e3 | 0x6e7 | 0x6e8 | 0x8ca | 0x8cb | 0x8cd | 0x8ce | 0x8cf | 0x8d3 | 0x8f3
+    )
+}
+
+/// [`naive_marks`] の答えの 1 つ：字と、並べる順位（0 は並べない字）。
+fn naive_mark(w: u64) -> (char, u64) {
+    let c = u32::try_from(w & 0x1f_ffff).ok().and_then(char::from_u32).unwrap_or(' ');
+    (c, w >> 32 & 0xffff)
+}
+
+/// 記号の順の別の書き方：クラスの順の表から順位を決め、並びごとに、前へ出すかを先に決めて 1 度で並べる（[`MARK_LIMIT`] を超える並びは、書いた順の
+/// まま）。`text` は字で、答えは [`naive_mark`] で読む。
+fn naive_marks(budget: &Budget<'_>, script: [u8; 4], text: &mut [u64]) -> Result<(), Error> {
+    const HEBREW: [u8; 16] = [24, 25, 21, 23, 19, 11, 12, 13, 15, 16, 17, 18, 10, 14, 20, 22];
+    // U+0FC6 は、正準では下の記号（220）だが、前へ出す記号を止めず、ヘブライ文字の入れ替えにも当たらない
+    let class = |w: u64| if naive_mark(w).0 == '\u{fc6}' { u8::MAX } else { props(naive_mark(w).0).ccc() };
+    for w in text.iter_mut() {
+        let class = class(*w);
+        let rank = match HEBREW.iter().position(|&k| k == class) {
+            Some(at) => (at as u64).saturating_mul(10).saturating_add(100),
+            None if class == 33 => 265,
+            None if class == 103 => 30,
+            None if class == 84 => 40,
+            None if class == 91 => 50,
+            // チベット文字：U+0F39 は 129 の前、132 は 130 の前。U+0FC6 と、タイ・タム文字の U+1A60 は終わり
+            None if naive_mark(*w).0 == '\u{f39}' => 1285,
+            None if class == 132 => 1295,
+            None if class == u8::MAX || naive_mark(*w).0 == '\u{1a60}' => 2_550,
+            None => u64::from(class).saturating_mul(10),
+        };
+        *w |= rank << 32;
+    }
+    for run in text.split_mut(|&w| class(w) == 0).filter(|r| (1..=MARK_LIMIT).contains(&r.len())) {
+        // 前へ出さない記号が出てからは、出さない
+        let (mut below, mut above) = (matches!(&script, b"Arab" | b"Syrc"), matches!(&script, b"Arab" | b"Syrc"));
+        for w in run.iter_mut() {
+            let leads = naive_lead(naive_mark(*w).0);
+            let place: u64 = match class(*w) {
+                220 => {
+                    below = below && leads;
+                    if below { 0 } else { 2 }
+                }
+                230 => {
+                    above = above && leads;
+                    if above { 1 } else { 2 }
+                }
+                _ => 2,
+            };
+            if place < 2 {
+                *w = *w & 0x1f_ffff | [250u64, 260].get(usize::try_from(place).unwrap_or(0)).map_or(0, |r| r << 32);
+            }
+            *w |= place << 48;
+        }
+        stable_sort(budget, run, |a, b| a >> 32 < b >> 32)?;
+        if script == *b"Hebr" {
+            let at = (2..run.len()).find(|&k| {
+                let is = |back: usize, of: &[u8]| {
+                    k.checked_sub(back).and_then(|k| run.get(k)).is_some_and(|&w| of.contains(&class(w)))
+                };
+                is(2, &[17, 18]) && is(1, &[10, 14]) && is(0, &[22, 220])
+            });
+            if let Some(at) = at
+                && let Some([a, b]) = at.checked_sub(1).and_then(|k| run.get_mut(k..=at))
+            {
+                core::mem::swap(a, b);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 字ごとの、位置を一緒に受ける続きの番号（まとまり 1 つ。`texts` は字と、もとの字の番号）を、前から 1 字ずつ見て出す。`before` は前のまとまりの
@@ -1835,7 +2025,9 @@ fn check_glyph(
             return Ok(Some("行の区切りの字の描き方が違う"));
         }
     }
-    Ok(match g.flags {
+    // 並べ替えを止める印は [`OneCluster::check_marks`] が見る。付くのは U+034F だけ
+    let flags = if g.c == '\u{34f}' { g.flags & !norm_flags::HOLDS } else { g.flags };
+    Ok(match flags {
         0 => {
             // 異体字の組の字形は、書体の形 14 の表が決める
             let sequence = || {

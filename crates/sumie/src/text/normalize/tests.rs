@@ -4,10 +4,11 @@
 use sumie_testkit::font_gen::item::{char_font, char_font_with};
 use sumie_testkit::font_gen::{FontBuilder, Os2, Selector, cmap14, sbix};
 
-use super::norm_flags::{HIDDEN, MISSING, STAND_IN};
+use super::norm_flags::{HIDDEN, HOLDS, MISSING, STAND_IN};
 use super::*;
 use crate::text::tests::{budget, font_set};
 use crate::text::tests::{digest, every_char};
+use crate::unicode::norm::decompose;
 
 fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
     parts_with(font, text, missing, PLAIN)
@@ -18,7 +19,8 @@ const PLAIN: Ways = Ways { aat: false, thai: true };
 
 /// 文の区切り（ハングルか声点があれば、ハングルの区切り）。
 fn item_of(text: &str) -> ItemWays {
-    ItemWays { hangul: text.chars().any(|c| is_hangul(c) || is_tone(c)), thai: true, opens: true, joins: true }
+    let hangul = text.chars().any(|c| is_hangul(c) || is_tone(c));
+    ItemWays { hangul, thai: true, opens: true, joins: true, marks: MarkRule::Plain, hebrew_forms: false }
 }
 
 fn parts_with(font: FontBuilder, text: &str, missing: Missing, ways: Ways) -> Vec<NormChar> {
@@ -31,10 +33,15 @@ fn parts_with(font: FontBuilder, text: &str, missing: Missing, ways: Ways) -> Ve
     out.as_slice().to_vec()
 }
 
-/// 答えを「字＝字形の番号」の並びで書く（字形の番号は書体の字の順に 1 から。`!` は書体にない・`~` は幅 0・`_` は代わりの幅）。
+/// 答えを「字＝字形の番号」の並びで書く（字形の番号は書体の字の順に 1 から。`!` は書体にない・`~` は幅 0・`_` は代わりの幅・
+/// `*` は並べ替えを止める）。
 fn show(out: &[NormChar]) -> String {
     let mark = |f: u16| {
-        [(MISSING, '!'), (HIDDEN, '~'), (STAND_IN, '_')].iter().filter(|m| f & m.0 != 0).map(|m| m.1).collect()
+        [(MISSING, '!'), (HIDDEN, '~'), (STAND_IN, '_'), (HOLDS, '*')]
+            .iter()
+            .filter(|m| f & m.0 != 0)
+            .map(|m| m.1)
+            .collect()
     };
     let c = |c: char| if c.is_ascii_graphic() { c.to_string() } else { format!("{:X}", u32::from(c)) };
     let one = |n: &NormChar| {
@@ -348,7 +355,8 @@ fn hangul_items_do_not_compose() {
     let run = |held: &str, text: &str, aat: bool, hangul: bool| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
         let mut n = Normalizer::new(&b, &set);
-        n.use_item(FaceNo(0), Ways { aat, thai: true }, ItemWays { hangul, thai: false, opens: true, joins: true });
+        let item = ItemWays { hangul, thai: false, ..item_of("") };
+        n.use_item(FaceNo(0), Ways { aat, thai: true }, item);
         let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
         let mut out = MVec::new(&b);
         n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
@@ -717,5 +725,301 @@ fn work_of_small_clusters() {
         n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
         b.work() - before
     });
-    assert_eq!(got, [689, 484, 1_272, 1_723, 957, 1_643, 1_348, 1_317]);
+    assert_eq!(got, [693, 488, 1_304, 1_747, 973, 1_671, 1_364, 1_337]);
+}
+
+/// 記号の並びの試験の、文の答え（`held` の字を持つ書体で）。
+fn marks_of(held: &str, item: ItemWays, aat: bool, texts: impl Iterator<Item = String>) -> Vec<Vec<NormChar>> {
+    let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
+    let mut n = Normalizer::new(&b, &set);
+    n.use_item(FaceNo(0), Ways { aat, thai: true }, item);
+    let one = |text: String| {
+        let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::new(&b);
+        n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
+        // 字が増えたり減ったりせず、番号も字と一緒に動く（合わせた字と分けた字のほか）
+        for p in out.as_slice() {
+            let c = chars[p.source as usize].c;
+            assert!(p.c == c || decompose(c).as_slice() != [c] || decompose(p.c).as_slice().contains(&c), "{text}");
+        }
+        out.as_slice().to_vec()
+    };
+    texts.map(one).collect()
+}
+
+fn with_marks(marks: MarkRule) -> ItemWays {
+    ItemWays { marks, ..item_of("") }
+}
+
+/// 分けられない結合の記号。
+fn every_mark() -> impl Iterator<Item = char> {
+    every_char().filter(|&c| props(c).ccc() != 0 && decompose(c).as_slice() == [c])
+}
+
+fn hebrew_marks() -> Vec<char> {
+    every_mark().filter(|c| ('\u{591}'..'\u{5c8}').contains(c)).collect()
+}
+
+fn arabic_marks() -> Vec<char> {
+    let arabic = |c: &char| ('\u{610}'..'\u{6ee}').contains(c) || ('\u{8ca}'..'\u{900}').contains(c);
+    every_mark().filter(arabic).collect()
+}
+
+/// `marks` から `n` 個の並びの全部（先頭が一番遅く変わる）。
+fn every_run(marks: &[char], n: u32) -> impl Iterator<Item = String> {
+    let m = marks.len();
+    (0..m.pow(n)).map(move |k| (0..n).rev().map(|d| marks[k / m.pow(d) % m]).collect())
+}
+
+/// 記号の並びの全部で、`hb-shape` 15.2.0 と同じ順（印は、その出力の字の並び）。
+#[test]
+fn marks_are_ordered_like_harfbuzz() {
+    let order = |base: char, marks: &[char], n: u32, rule: MarkRule, aat: bool| {
+        let held: String = marks.iter().copied().chain([base]).collect();
+        let out = marks_of(&held, with_marks(rule), aat, every_run(marks, n).map(|r| format!("{base}{r}")));
+        let words: Vec<u32> = out.iter().flatten().map(|p| u32::from(p.c)).collect();
+        assert!(out.iter().flatten().all(|p| p.flags == 0));
+        (words.len(), digest(words))
+    };
+    let (hebrew, arabic) = (hebrew_marks(), arabic_marks());
+    assert_eq!((hebrew.len(), arabic.len()), (51, 105));
+    let pairs = (7803, 6_696_013_402_613_436_608);
+    assert_eq!(order('ש', &hebrew, 2, MarkRule::Hebrew, false), pairs);
+    assert_eq!(order('ש', &hebrew, 2, MarkRule::Hebrew, true), pairs);
+    // クラスごとに 1 つずつの、3 つの並び
+    let mut classes: Vec<char> = Vec::new();
+    for &c in &hebrew {
+        if classes.iter().all(|&k| props(k).ccc() != props(c).ccc()) {
+            classes.push(c);
+        }
+    }
+    assert_eq!(classes.len(), 20);
+    assert_eq!(order('ש', &classes, 3, MarkRule::Hebrew, false), (32_000, 2_575_387_546_995_503_833));
+    let plain = (32_000, 17_487_716_355_305_101_281);
+    assert_eq!(order('ש', &classes, 3, MarkRule::Hebrew, true), plain);
+    assert_eq!(order('ש', &classes, 3, MarkRule::Plain, false), plain);
+    assert_eq!(order('ب', &arabic, 2, MarkRule::Arabic, false), (33_075, 7_601_980_037_251_098_065));
+    assert_eq!(order('ب', &arabic, 2, MarkRule::Arabic, true), (33_075, 18_111_383_753_714_946_769));
+    // 前へ出す記号と、クラス 220・230・ほかの記号の、4 つの並び
+    let some = |c: &char| "\u{654}\u{655}\u{658}\u{6dc}\u{6e3}\u{651}\u{64e}\u{656}\u{653}\u{670}\u{8f0}".contains(*c);
+    let some: Vec<char> = arabic.iter().copied().filter(some).collect();
+    assert_eq!(order('ب', &some, 4, MarkRule::Arabic, false), (73_205, 5_174_509_342_602_915_123));
+}
+
+/// 全部の結合の記号の、順の段。印は、記号 2 つの全部の組（995,006）を `hb-shape` 15.2.0 に組ませ、入れ替わるかだけから求めた段の番号
+/// （0 から。57 段の順で、全部の組が説明できた）。
+#[test]
+fn every_mark_has_the_rank_of_harfbuzz() {
+    let marks: Vec<char> = every_mark().collect();
+    let mut classes: Vec<u8> = marks.iter().map(|&c| mark_class(c)).collect();
+    classes.sort_unstable();
+    classes.dedup();
+    assert_eq!((marks.len(), classes.len()), (998, 57));
+    let rank = |c: char| classes.binary_search(&mark_class(c)).unwrap() as u32;
+    assert_eq!(digest(marks.iter().flat_map(|&c| [u32::from(c), rank(c)])), 6_358_311_695_056_541_278);
+    assert!(every_char().all(|c| (mark_class(c) == 0) == (props(c).ccc() == 0)));
+    // 前へ出す記号のクラスは、正準で 220 か 230
+    let led = |class: u8| marks.iter().filter(|&&c| leads_marks(c) && props(c).ccc() == class).count();
+    assert_eq!((led(220), led(230)), (4, 10));
+}
+
+/// 読んで分かる例（どれも `hb-shape` 15.2.0）。
+#[test]
+fn orders_of_marks() {
+    let show = |rule: MarkRule, text: &str| {
+        show(&marks_of(text, with_marks(rule), false, [text.to_owned()].into_iter())[0])
+            .split(' ')
+            .map(|s| s.split_once('=').unwrap())
+            .map(|(c, g)| format!("{c}{}", g.trim_matches(|c: char| c.is_ascii_digit())))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (rule, text, want) in [
+        // シャッダは母音の前。上のハムザは、その前
+        (MarkRule::Arabic, "ب\u{64e}\u{651}", "628 651 64E"),
+        (MarkRule::Arabic, "ب\u{64e}\u{651}\u{654}", "628 654 651 64E"),
+        (MarkRule::Arabic, "ب\u{64e}\u{654}\u{655}", "628 655 654 64E"),
+        (MarkRule::Plain, "ب\u{64e}\u{651}\u{654}", "628 651 64E 654"),
+        // 同じクラスの、前へ出さない記号の後ろのものは動かない
+        (MarkRule::Arabic, "ب\u{64e}\u{653}\u{654}", "628 64E 653 654"),
+        // ダゲシュは母音の前
+        (MarkRule::Hebrew, "ש\u{5b8}\u{5bc}\u{5c1}", "5E9 5C1 5BC 5B8"),
+        // パタハ・シュワー・メテグは、メテグが前
+        (MarkRule::Hebrew, "ש\u{5b7}\u{5b0}\u{5bd}", "5E9 5B7 5BD 5B0"),
+        (MarkRule::Plain, "ש\u{5b7}\u{5b0}\u{5bd}", "5E9 5B7 5B0 5BD"),
+        // U+034F は並べ替えを止める。止めなくても同じ順なら、印は付かない
+        (MarkRule::Arabic, "ب\u{64e}\u{34f}\u{651}", "628 64E 34F~* 651"),
+        (MarkRule::Arabic, "ب\u{651}\u{34f}\u{64e}", "628 651 34F~ 64E"),
+        (MarkRule::Arabic, "ب\u{64e}\u{34f}\u{654}", "628 64E 34F~* 654"),
+        (MarkRule::Plain, "ب\u{64e}\u{34f}\u{654}", "628 64E 34F~ 654"),
+        // 前へ出した下の記号（クラスの付け替えのあと）は、クブツより大きく、メテグとは同じ
+        (MarkRule::Arabic, "ب\u{655}\u{34f}\u{5bb}", "628 655 34F~* 5BB"),
+        (MarkRule::Arabic, "ب\u{655}\u{34f}\u{5bd}", "628 655 34F~ 5BD"),
+        // チベット文字：下の母音が、上の母音の前。ツァ・プルが、どちらよりも前
+        (MarkRule::Plain, "ལ\u{f7a}\u{f74}", "F63 F74 F7A"),
+        (MarkRule::Plain, "ཕ\u{f74}\u{f39}", "F55 F39 F74"),
+        (MarkRule::Plain, "ཀ\u{fc6}\u{f74}\u{f71}\u{345}", "F40 F71 F74 345 FC6"),
+        // テルグ文字の長さの印は、ビラーマの前
+        (MarkRule::Plain, "క\u{c4d}\u{c56}\u{c55}", "C15 C55 C56 C4D"),
+        // 印は、並べたあとのすぐ前の記号で決まる
+        (MarkRule::Plain, "a\u{301}\u{323}\u{34f}\u{323}", "a 323 301 34F~* 323"),
+        (MarkRule::Plain, "a\u{34f}\u{323}", "a 34F~ 323"),
+        (MarkRule::Plain, "a\u{301}\u{34f}", "a 301 34F~"),
+        (MarkRule::Plain, "a\u{301}\u{34f}\u{34f}\u{323}", "a 301 34F~ 34F~ 323"),
+    ] {
+        assert_eq!(show(rule, text), want, "{text}");
+    }
+    // 合成で前の記号が消えても、印は残る
+    let out = marks_of(
+        "aá\u{301}\u{34f}\u{323}",
+        with_marks(MarkRule::Plain),
+        false,
+        ["a\u{301}\u{34f}\u{323}".to_owned()].into_iter(),
+    );
+    assert_eq!(
+        out[0].iter().map(|p| (p.c, p.flags)).collect::<Vec<_>>(),
+        [('á', 0), ('\u{34f}', HIDDEN | HOLDS), ('\u{323}', 0)]
+    );
+}
+
+/// 前へ出した記号にも、合成は塞がれる（`hb-shape` 15.2.0）。
+#[test]
+fn led_marks_and_composition() {
+    for (held, text, want) in [
+        ("ا\u{655}\u{654}\u{653}\u{625}\u{623}\u{622}\u{64e}", "ا\u{64e}\u{655}", "625=5 64E=8"),
+        ("ا\u{655}\u{654}\u{653}\u{623}\u{622}\u{64e}", "ا\u{654}\u{655}", "623=5 655=2"),
+        ("ا\u{655}\u{654}\u{653}\u{623}\u{622}\u{64e}", "ا\u{64e}\u{653}", "622=6 64E=7"),
+        ("ا\u{656}\u{655}\u{625}", "ا\u{656}\u{655}", "627=1 656=2 655=3"),
+    ] {
+        let gid = |c: char| held.chars().position(|h| h == c).unwrap() + 1;
+        let got = &marks_of(held, with_marks(MarkRule::Arabic), false, [text.to_owned()].into_iter())[0];
+        let got: Vec<_> = got.iter().map(|p| format!("{:X}={}", u32::from(p.c), gid(p.c))).collect();
+        assert_eq!(got.join(" "), want, "{text}");
+    }
+}
+
+/// U+034F をはさんだ記号の組の全部で、書体の規則が U+034F を飛ばすかが `hb-shape` 15.2.0 と同じ。
+#[test]
+fn grapheme_joiners_hold_like_harfbuzz() {
+    let holds = |base: char, marks: &[char], rule: MarkRule| {
+        let held: String = marks.iter().copied().chain([base, '\u{34f}']).collect();
+        let texts = marks.iter().flat_map(|x| marks.iter().map(move |y| format!("{base}{x}\u{34f}{y}")));
+        let out = marks_of(&held, with_marks(rule), false, texts);
+        let words: Vec<u32> = out.iter().map(|o| u32::from(o[2].flags & HOLDS != 0)).collect();
+        (words.iter().sum::<u32>(), digest(words))
+    };
+    let (hebrew, arabic) = (hebrew_marks(), arabic_marks());
+    assert_eq!(holds('ש', &hebrew, MarkRule::Hebrew), (1046, 7_776_366_924_336_482_493));
+    assert_eq!(holds('ب', &arabic, MarkRule::Arabic), (3556, 445_932_080_196_720_077));
+    assert_eq!(holds('a', &arabic, MarkRule::Plain), (2898, 17_134_062_092_598_447_467));
+}
+
+/// ヘブライ文字の字と記号の組の全部で、合わさる字が `hb-shape` 15.2.0 と同じ（`GPOS` のない書体）。
+#[test]
+fn hebrew_presentation_forms() {
+    let letters: Vec<char> = ('\u{5d0}'..='\u{5f2}')
+        .filter(|&c| !matches!(c, '\u{5eb}'..='\u{5ee}'))
+        .chain(('\u{fb1d}'..='\u{fb4f}').filter(|&c| props(c).script().tag() == *b"Hebr"))
+        .collect();
+    let marks = hebrew_marks();
+    let held: String = letters.iter().chain(&marks).collect();
+    let texts = || letters.iter().flat_map(|a| marks.iter().map(move |b| format!("{a}{b}")));
+    let on = ItemWays { hebrew_forms: true, ..with_marks(MarkRule::Hebrew) };
+    let mut words = Vec::new();
+    for o in marks_of(&held, on, false, texts()) {
+        words.extend(o.iter().map(|p| u32::from(p.c)));
+        words.push(u32::from('|'));
+    }
+    assert_eq!((letters.len(), words.len()), (77, 11_745));
+    assert_eq!(digest(words), 3_822_862_089_862_805_535);
+    // 頼まれたときの、OpenType の書体だけ
+    let two = |item: ItemWays, aat: bool| marks_of(&held, item, aat, ["ש\u{5c1}".to_owned()].into_iter())[0].len();
+    assert_eq!((two(on, false), two(on, true), two(with_marks(MarkRule::Hebrew), false)), (1, 2, 2));
+    // 書体が持つものだけ
+    let part = |held: &str, text: &str| show(&marks_of(held, on, false, [text.to_owned()].into_iter())[0]);
+    assert_eq!(part("ש\u{5c1}\u{5bc}\u{fb2a}", "ש\u{5bc}\u{5c1}"), "FB2A=4 5BC=3");
+    assert_eq!(part("ש\u{5c1}\u{5bc}\u{fb2a}\u{fb2c}", "ש\u{5bc}\u{5c1}"), "FB2C=5");
+    assert_eq!(part("ש\u{5c1}\u{5bc}\u{fb49}", "ש\u{5bc}\u{5c1}"), "FB49=4 5C1=2");
+}
+
+/// ヘブライ文字の合成済みの字の表は、字と記号の全部の組で 36 個。どれも割り当てのある字で、正準に同じ。
+#[test]
+fn hebrew_forms_are_equivalent() {
+    let (mut seen, marks) = (0, every_mark().collect::<Vec<_>>());
+    for a in ('\u{590}'..='\u{5ff}').chain('\u{fb1d}'..='\u{fb4f}') {
+        for &b in &marks {
+            let Some(c) = hebrew_form(a, b) else { continue };
+            seen += 1;
+            let mut parts = decompose(a).as_slice().to_vec();
+            parts.push(b);
+            parts.sort_by_key(|&c| props(c).ccc());
+            assert_eq!(decompose(c).as_slice(), parts, "{a:?} {b:?}");
+        }
+    }
+    assert_eq!(seen, 36);
+}
+
+/// 全部を合成した形で見る字（途中の形を書体が持たない）でも、残った記号は同じ順に並ぶ。
+#[test]
+fn marks_of_a_whole_cluster_are_ordered() {
+    let text = "e\u{302}\u{301}\u{64e}\u{34f}\u{64e}\u{651}";
+    let got = parts(char_font("A", "Regular", 400, "\u{1ebf}\u{64e}\u{651}"), text, Missing::Nothing);
+    assert_eq!(show(&got), "1EBF=1 64E=2 34F=0~* 651=3 64E=2");
+}
+
+/// 記号の並びの手間を、数のまま照らす（払いの抜けを見つけるため）。
+#[test]
+fn work_of_marks() {
+    let got = [
+        (MarkRule::Plain, "ب\u{64e}\u{651}\u{654}"),
+        (MarkRule::Arabic, "ب\u{64e}\u{651}\u{654}"),
+        (MarkRule::Arabic, "ب\u{64e}\u{651}\u{654}\u{655}"),
+        (MarkRule::Hebrew, "ש\u{5b7}\u{5b0}\u{5bd}"),
+        (MarkRule::Plain, "a\u{301}\u{34f}\u{323}"),
+    ]
+    .map(|(marks, text)| {
+        let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, text)]));
+        let mut n = Normalizer::new(&b, &set);
+        n.use_item(FaceNo(0), PLAIN, with_marks(marks));
+        let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
+        let mut out = MVec::with_capacity(&b, 8).unwrap();
+        let before = b.work();
+        n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
+        b.work() - before
+    });
+    assert_eq!(got, [1688, 1696, 2180, 1691, 1658]);
+}
+
+/// 32 個を超えて続く記号は、並べ替えない（`hb-shape` 15.2.0。直しも、U+034F をはさんだ別の並びごと）。
+#[test]
+fn long_runs_keep_their_order() {
+    let run = |n: usize| ['\u{64e}', '\u{651}', '\u{654}'].into_iter().cycle().take(n).collect::<String>();
+    let held = "ب\u{64e}\u{651}\u{654}\u{34f}";
+    for n in [31, 32, 33, 34, 64, 65] {
+        for aat in [false, true] {
+            let text = ["ب", &run(n), "\u{34f}", &run(6)].concat();
+            let got = &marks_of(held, with_marks(MarkRule::Arabic), aat, [text.clone()].into_iter())[0];
+            let got: String = got.iter().map(|p| p.c).collect();
+            let sorted = |n: usize| -> String {
+                let count = |c: char| run(n).chars().filter(|&r| r == c).collect::<String>();
+                let order = if aat { ['\u{651}', '\u{64e}', '\u{654}'] } else { ['\u{654}', '\u{651}', '\u{64e}'] };
+                order.map(count).concat()
+            };
+            let first = if n <= 32 { sorted(n) } else { run(n) };
+            assert_eq!(got, format!("ب{first}\u{34f}{}", sorted(6)), "{n} {aat}");
+        }
+    }
+}
+
+/// 文字の種類ごとの直し。
+#[test]
+fn mark_rules_of_scripts() {
+    for s in Script::all() {
+        let want = match &s.tag() {
+            b"Hebr" => MarkRule::Hebrew,
+            b"Arab" | b"Syrc" => MarkRule::Arabic,
+            _ => MarkRule::Plain,
+        };
+        assert_eq!(MarkRule::of(s), want);
+    }
 }

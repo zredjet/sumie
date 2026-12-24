@@ -19,7 +19,7 @@
 use super::book::{StyleBook, StyleNumbers};
 use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle, single};
-use super::normalize::{ItemWays, NON_JOINER, NormChar, Normalizer, Ways};
+use super::normalize::{ItemWays, MarkRule, NON_JOINER, NormChar, Normalizer, Ways};
 use super::script::{ScriptRun, script_runs};
 use super::shaped::marks;
 use crate::budget::Budget;
@@ -271,7 +271,9 @@ impl<'b> TextItems<'b> {
         out: &mut MVec<'_, NormChar>,
     ) -> Result<Beside, Error> {
         let (hangul, thai) = (item.script == Script::HANG, item.script.tag() == *b"Thai");
-        normalizer.use_item(item.face, ways, ItemWays { hangul, thai, opens: item.opens, joins: item.joins });
+        let (opens, joins, marks) = (item.opens, item.joins, MarkRule::of(item.script));
+        let own = ItemWays { hangul, thai, opens, joins, marks, hebrew_forms: false };
+        normalizer.use_item(item.face, ways, own);
         let all = self.clusters.as_slice();
         let end = |k: Option<u32>| {
             let k = k.and_then(|k| usize::try_from(k).ok());

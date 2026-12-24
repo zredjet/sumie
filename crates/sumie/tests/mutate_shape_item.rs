@@ -17,8 +17,8 @@ use sumie::fuzzing::{Check, FontQuery, FontSlope, ItemOutcome, ItemSpan, ItemVal
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
-use sumie_testkit::font_gen::SelectSlope;
-use sumie_testkit::font_gen::item::{ItemCase, ItemCaseSpan, char_font, item_case, item_seeds};
+use sumie_testkit::font_gen::item::{ItemCase, ItemCaseSpan, char_font, char_font_with, item_case, item_seeds};
+use sumie_testkit::font_gen::{SelectSlope, Selector, cmap14};
 use sumie_testkit::stack::on_small_stack;
 
 fn font_set(files: &[Vec<u8>]) -> FontSet {
@@ -112,7 +112,7 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 fn items_match_the_plain_reading_1() {
     assert_eq!(
         plain_reading(0x5eed_0a11),
-        ([59_526, 49_287, 23_491, 63_449, 3_439, 1_602, 925, 2_272, 19], 106_375_884)
+        ([59_526, 49_287, 23_491, 63_449, 3_439, 1_602, 925, 2_272, 19], 106_559_315)
     );
 }
 
@@ -120,7 +120,7 @@ fn items_match_the_plain_reading_1() {
 fn items_match_the_plain_reading_2() {
     assert_eq!(
         plain_reading(0x5eed_0a21),
-        ([60_041, 49_519, 23_649, 63_924, 3_327, 1_716, 939, 2_254, 21], 106_388_489)
+        ([60_041, 49_519, 23_649, 63_924, 3_327, 1_716, 939, 2_254, 21], 106_574_915)
     );
 }
 
@@ -128,7 +128,7 @@ fn items_match_the_plain_reading_2() {
 fn items_match_the_plain_reading_3() {
     assert_eq!(
         plain_reading(0x5eed_0a31),
-        ([60_611, 49_838, 23_870, 64_878, 3_445, 1_547, 965, 2_431, 29], 107_689_662)
+        ([60_611, 49_838, 23_870, 64_878, 3_445, 1_547, 965, 2_431, 29], 107_882_111)
     );
 }
 
@@ -216,6 +216,152 @@ fn mutated_fonts(seed: u64) {
         chars += check_case(&format!("{k} 件目"), &set, &case).chars;
     }
     assert!(faces > n / 2 && chars > 10 * n, "{faces} {chars}");
+}
+
+/// アラビア・ヘブライ・シリア・ラテン・チベットの文字の、結合の記号の並び（書体は、文の字の大半と、合成済みの字の一部を持つ）で、記号の順と
+/// U+034F の印が、別の書き方と同じ。
+#[test]
+fn runs_of_marks_match_the_plain_reading() {
+    let mut rng = ChaCha::from_u64(0x5eed_0a41);
+    let sets = [
+        (
+            "بايو",
+            "\u{64b}\u{64e}\u{650}\u{651}\u{652}\u{653}\u{654}\u{655}\u{656}\u{657}\u{658}\u{65c}\u{670}\u{6dc}\u{6e3}\u{6ed}\u{8d3}\u{8f0}",
+            "أإآئؤ",
+        ),
+        (
+            "שאוכ",
+            "\u{5b0}\u{5b1}\u{5b4}\u{5b6}\u{5b7}\u{5b8}\u{5b9}\u{5bb}\u{5bc}\u{5bd}\u{5bf}\u{5c1}\u{5c2}\u{591}\u{592}\u{59a}\u{5ae}",
+            "\u{fb2a}\u{fb31}",
+        ),
+        ("ܒܕܐ", "\u{711}\u{730}\u{731}\u{735}\u{73c}\u{654}\u{655}\u{64e}\u{651}", ""),
+        (
+            "aeop",
+            "\u{301}\u{302}\u{308}\u{323}\u{327}\u{31b}\u{338}\u{345}\u{e38}\u{e3a}\u{5bc}\u{64e}\u{651}",
+            "áạậệợ",
+        ),
+        (
+            "ལཀక",
+            "\u{f71}\u{f72}\u{f74}\u{f39}\u{f7a}\u{f80}\u{fc6}\u{c55}\u{c56}\u{c4d}\u{1a60}\u{e38}\u{e3a}\u{64e}\u{5b0}",
+            "",
+        ),
+    ];
+    let (_, plain) = long_case("a", 1);
+    let (mut glyphs, mut changed, mut compared) = (0, 0, 0);
+    for k in 0..1_500 {
+        let (letters, marks, composed) = rng.pick(&sets).copied().unwrap();
+        let of = |s: &str| s.chars().collect::<Vec<char>>();
+        let (letters, marks) = (of(letters), of(marks));
+        let mut text = Vec::new();
+        for _ in 0..rng.range(1, 6) {
+            text.push(*rng.pick(&letters).unwrap());
+            for _ in 0..rng.range(0, 7) {
+                text.push(if rng.chance(1, 8) { '\u{34f}' } else { *rng.pick(&marks).unwrap() });
+            }
+        }
+        // 4 つ目の書体は、AAT のつもりで組む
+        let names = ["Alpha", "Beta", "Gamma", "Delta"];
+        let held = |rng: &mut ChaCha, name: &'static str| {
+            let most = rng.chance(3, 4);
+            let own = letters.iter().chain(&marks).filter(|_| most || rng.chance(3, 4)).collect::<String>();
+            let more: String = composed.chars().filter(|_| rng.chance(1, 2)).collect();
+            char_font(name, "Regular", 400, &format!("{own}\u{34f}{more}")).build()
+        };
+        let files: Vec<_> = names.iter().map(|n| held(&mut rng, n)).collect();
+        let families = vec![(*rng.pick(&names).unwrap(), false), ("Alpha", false)];
+        let span = ItemCaseSpan { families, language: "", caps: 0, text, ..plain.spans[0].clone() };
+        let out = check_case(&format!("{k} 件目"), &font_set(&files), &ItemCase { spans: vec![span], ..plain.clone() });
+        glyphs += out.glyphs;
+        changed += out.changed;
+        compared += out.marks;
+    }
+    // 終わりは、記号の順を本当に比べた数（比べずに抜けていないか）
+    assert_eq!((glyphs, changed, compared), (25_912, 3_131, 17_704));
+}
+
+/// 並べ替えの上限（32 個）を超えて続く記号と、ハングルの区切りの中のチベット文字の記号：確かめの口が、正しい答えを誤りと言わない。長い並びでは、
+/// 正準の順なら塞がれる記号も合わさる（`hb-shape` 15.2.0 も、`é` と `ḷ` にする）。
+#[test]
+fn long_runs_and_deep_marks_are_not_mistaken() {
+    let marks = "\u{305}\u{323}\u{301}\u{304}\u{334}\u{64e}\u{651}\u{654}\u{653}\u{5b7}\u{5b0}\u{5bd}\u{315}\u{327}\u{f71}\u{f72}\u{f74}\u{f39}";
+    let held = format!("elé\u{1e37}\u{1e39}باآשལ가\u{1100}\u{1161}\u{34f}{marks}");
+    let long = |head: &str, unit: &str, n: usize, tail: &str| {
+        let run: String = unit.chars().cycle().take(n).collect();
+        format!("{head}{run}{tail}")
+    };
+    let names = ["Alpha", "Beta", "Gamma", "Delta"];
+    let files: Vec<_> = names.iter().map(|n| char_font(n, "Regular", 400, &held).build()).collect();
+    let (_, plain) = long_case("a", 1);
+    // 答えの字の数は `hb-shape` 15.2.0 と同じ（終わりの記号が、始まりの字に合わさるか）。「가」の行だけは、`morx` の書体（Delta）の本家は 6：音節を字母に
+    // 分ける（うちは、書体が持てば分けない）
+    for (text, glyphs) in [
+        ("e\u{305}\u{323}\u{301}".to_owned(), 4),
+        (long("e", "\u{305}\u{323}", 31, "\u{301}"), 33),
+        (long("e", "\u{305}\u{323}", 32, "\u{301}"), 33),
+        (long("l", "\u{304}\u{334}", 34, "\u{323}"), 35),
+        (long("ا", "\u{64e}\u{651}\u{654}", 40, "\u{653}"), 41),
+        (long("ש", "\u{5bd}\u{5b0}\u{5b7}", 40, ""), 41),
+        ("가\u{315}\u{f73}\u{327}".to_owned(), 5),
+        ("ལ\u{f74}\u{f72}\u{f39}\u{34f}\u{f71}".to_owned(), 6),
+    ] {
+        for name in ["Alpha", "Delta"] {
+            let span = ItemCaseSpan {
+                families: vec![(name, false)],
+                language: "",
+                caps: 0,
+                text: text.chars().collect(),
+                ..plain.spans[0].clone()
+            };
+            let case = ItemCase { spans: vec![span], ..plain.clone() };
+            assert_eq!(check_case(&text, &font_set(&files), &case).glyphs, glyphs, "{name} {text:?}");
+        }
+    }
+    // レビューで、正しい答えを誤りと言った形：前へ出す記号とヘブライ文字の入れ替えが、U+0FC6 に当たらない・分けた「ำ」の輪が記号の並びを切る
+    // （輪は、下の記号は飛び越えない）・まとまりを合成した形で見たときの、もとから書いてある輪
+    // （字の並びは `hb-shape` 15.2.0 と同じ）
+    let held = "باשกກञ\u{301}\u{34f}\u{e4d}\u{e32}\u{e48}\u{e38}\u{ecd}\u{eb2}\u{ec8}\u{fc6}\u{8cd}\u{8d3}\u{648}\u{64e}\u{5b4}\u{5b8}e\u{305}\u{323}é\u{a960}\u{c48}";
+    let files: Vec<_> = names.iter().map(|n| char_font(n, "Regular", 400, held).build()).collect();
+    // 書体が「U+0305 か U+0323 ＋ U+FE00」の組を持つと、セレクタが消えて、33 個以上の並びになる
+    let selector = Selector { selector: 0xfe00, defaults: vec![], glyphs: vec![(0x305, 2), (0x323, 2)] };
+    let table = || vec![(0, 5, cmap14(std::slice::from_ref(&selector)))];
+    let pairs: Vec<_> = names.iter().map(|n| char_font_with(n, "Regular", 400, held, 0x40, table()).build()).collect();
+    let part = "\u{305}\u{323}".repeat(10);
+    for (text, set) in [
+        ("ب\u{8cd}\u{fc6}\u{8d3}".to_owned(), &files),
+        ("ا\u{648}\u{fc6}\u{64e}\u{8d3}".to_owned(), &files),
+        ("ש\u{5b4}\u{fc6}\u{5b8}".to_owned(), &files),
+        ("ก\u{301}\u{34f}\u{e48}\u{e33}".to_owned(), &files),
+        ("ก\u{301}\u{e48}\u{e33}".to_owned(), &files),
+        ("ກ\u{301}\u{ec8}\u{eb3}".to_owned(), &files),
+        ("ก\u{e48}\u{e33}ກ\u{ec8}\u{eb3}".to_owned(), &files),
+        ("ก\u{e38}\u{e48}\u{e33}".to_owned(), &files),
+        ("\u{a960}\u{c46}\u{c56}\u{e4d}".to_owned(), &files),
+        ("ก\u{e48}\u{e38}\u{e33}".to_owned(), &files),
+        ("ก\u{e48}\u{e38}\u{e48}\u{e33}".to_owned(), &files),
+        (format!("e{part}\u{305}\u{fe00}{part}\u{301}"), &pairs),
+    ] {
+        for name in ["Alpha", "Delta"] {
+            let span = ItemCaseSpan {
+                families: vec![(name, false)],
+                language: "",
+                caps: 0,
+                text: text.chars().collect(),
+                ..plain.spans[0].clone()
+            };
+            let case = ItemCase { spans: vec![span], ..plain.clone() };
+            check_case(&text, &font_set(set), &case);
+        }
+    }
+    // 値の中身が同じ 2 つの組で、33 個を超える並びになる、ファズの入力（レビューで見つかった）
+    let mut data = vec![1u8, 0, 0, 98];
+    data.extend([1; 26]);
+    data.extend([0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 5, 21, 13, 9]);
+    data.extend([9, 13].iter().cycle().take(19));
+    data.extend([9, 0, 23]);
+    data.extend([9, 13].iter().cycle().take(23));
+    let case = item_case(&data);
+    assert_eq!(case.spans.iter().map(|s| s.text.len()).sum::<usize>(), 46);
+    check_case("ファズの入力", &font_set(&case.files), &case);
 }
 
 fn seeds_dir() -> String {

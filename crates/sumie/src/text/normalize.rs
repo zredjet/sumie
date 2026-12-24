@@ -4,9 +4,9 @@
 //!
 //! 1. 記号の付かない字は、書体が持てばそのまま。持たなければ、持つ所まで 1 段ずつ正準に分解する。記号の付いた字とその記号は、書体が持つ
 //!    限り深く分解する（記号の中に異体字セレクタがあれば、付かない字と同じ）
-//! 2. 分けた字と結合の記号を正準の順に並べ、書体が持つ合成済みの字に合わせる。合わせるのは、一度に組む続きの 2 字目から後ろに結合の記号が
-//!    あるときだけ（[`TextItem::joins`](super::item::TextItem::joins)。Chrome 159 の実測で、`hb-shape` はいつも合わせる）。それで足りない
-//!    字があれば、まとまりの全部を合成した形（NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
+//! 2. 分けた字と結合の記号を並べ（下の「記号の順」）、書体が持つ合成済みの字に合わせる。合わせるのは、一度に組む続きの 2 字目から後ろに
+//!    結合の記号があるときだけ（[`TextItem::joins`](super::item::TextItem::joins)。Chrome 159 の実測で、`hb-shape` はいつも合わせる）。それで
+//!    足りない字があれば、まとまりの全部を合成した形（NFC）でも試す（書体の選びが、その形で持つ書体も「持つ」とみるため）
 //! 3. OpenType の書体では、2 つの文字の種類だけ別の決まりがある（`hb-shape` 15.2.0 の実測。AAT の書体では、書体の `morx` に任せる）。
 //!    ハングルの音節は、1 字にできなければ、途中の形を作らず字母のまま組む（[`Normalizer::hangul`]）。音節に付かない声点には、書体が持てば
 //!    点線の丸を添え（[`Normalizer::lone_tone`]。文に書いてある丸の後ろでも。ここは Chrome 159 で、`hb-shape` は添えない）、文字の種類がハングルの区切りでは、2 の合成をしない（`=` ＋ U+0338 は 2 字のまま）。タイ文字の「ำ」（U+0E33）とラオ文字の
@@ -19,6 +19,14 @@
 //!    字形を持つのは Helvetica など 24 書体で、送りはどれも 0）
 //! 7. それでもない字は .notdef。何が足りないかは書体の選びの答え（[`Missing`]）に従う：基の字がなければ、`cmap` を引き直さず全部を
 //!    .notdef にする（絵の表を持つ書体は、描けないまとまりでも字形を引けてしまう）
+//!
+//! ## 記号の順
+//!
+//! 続く記号（クラスが 0 でない字）の並びごとに、[`mark_class`] の順に安定に並べる。正準の順との違いは、ヘブライ文字の点と母音・シャッダ・タイ文字の
+//! 下の母音・テルグ文字の長さの記号・チベット文字の母音と U+0F39・0FC6・U+1A60 で、どの文字の種類の区切りでも、AAT の書体でも同じ。OpenType の書体では、そのあと [`MarkRule`] が、ヘブライ文字の区切りで隣り合う 2 つを
+//! 入れ替え、アラビア文字の区切りで決まった記号（[`leads_marks`]）を前へ出す。[`MARK_RUN`] 個を超えて続く並びは、並べ替えない（書いた順のまま）。
+//! どれも `hb-shape` 15.2.0 の出力から決めた（アラビア文字は UTR #53 と同じ）。並べ替えが U+034F をはさんで起きるはずだった所では、その U+034F に印
+//! （[`norm_flags::HOLDS`]）を付ける。
 
 use super::caps::CasedChar;
 use super::space::stand_in;
@@ -33,7 +41,7 @@ use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Break, Conjunct, props};
+use crate::unicode::{Break, Conjunct, Script, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
@@ -46,6 +54,9 @@ pub(crate) mod norm_flags {
     pub(crate) const HIDDEN: u16 = 1 << 1;
     /// ほかの字の字形を借りた空白かハイフン（幅は [`super::super::space::advance`]）
     pub(crate) const STAND_IN: u16 = 1 << 2;
+    /// 前後の記号の並べ替えを止めている U+034F（前の記号のクラスが、後ろの記号より大きい）。書体の置き換えの規則が、これを見えない字として
+    /// 飛ばさないための印（`text::shape` が読む）
+    pub(crate) const HOLDS: u16 = 1 << 3;
 }
 
 /// 組む前の字 1 つ。
@@ -73,26 +84,176 @@ struct NormPart {
     source: u32,
     cluster: u32,
     glyph: GlyphId,
-    /// 結合のクラス
-    ccc: u8,
+    /// 並べるクラス（[`mark_class`]。前へ出した記号は [`LED_BELOW`] か [`LED_ABOVE`]）
+    class: u8,
     /// 異体字の組か、タイ文字の替えで、字形が決まっているか
     fixed: bool,
     /// ほかの字と合わせないか
     alone: bool,
-    pad: [u8; 3],
+    /// [`norm_flags::HOLDS`] の U+034F か
+    holds: bool,
+    pad: [u8; 2],
 }
 
 impl Plain for NormPart {}
 
 impl NormPart {
     fn new(c: char, source: u32, cluster: u32) -> NormPart {
-        // タイ文字の下の母音（クラス 103）は、U+0E3A（9）より前に並べる（`hb-shape` 15.2.0 の実測）
-        let ccc = match props(c).ccc() {
-            103 => 3,
-            ccc => ccc,
-        };
-        NormPart { c, source, cluster, glyph: GlyphId(0), ccc, fixed: false, alone: false, pad: [0; 3] }
+        let class = mark_class(c);
+        NormPart { c, source, cluster, glyph: GlyphId(0), class, fixed: false, alone: false, holds: false, pad: [0; 2] }
     }
+}
+
+/// 結合の記号を並べるクラス（0 は並べ替えない字）。正準のクラスから、次の文字の記号だけ順を変える。分解しない記号 998 字の全部の組を `hb-shape` 15.2.0 に
+/// 組ませ、入れ替わるかだけから求めた順で、どの文字の種類の区切りでも、`morx` の書体でも同じ：
+///
+/// - ヘブライ文字：シンの点（24・25）・ダゲシュ（21）・ラフェ（23）・ホラム（19）・母音・シュワー（10）・ヒリク（14）・クブツ（20）・メテグ（22）
+/// - アラビア文字：シャッダ（33）が、母音（27〜32）の前
+/// - タイ文字：下の母音（103）が、U+0E3A（9）の前
+/// - テルグ文字：長さの印の U+0C55・0C56（84・91）が、いちばん前のほう（タイ文字の下の母音の次）
+/// - チベット文字：U+0F39 が、U+0F71（129）の前。下の母音 U+0F74（132）が、上の母音（130）の前。U+0FC6 が、いちばん後ろ
+/// - タイ・タム文字：U+1A60 が、いちばん後ろ
+pub(crate) fn mark_class(c: char) -> u8 {
+    match c {
+        '\u{f39}' => return 128,
+        '\u{fc6}' | '\u{1a60}' => return u8::MAX,
+        _ => (),
+    }
+    match props(c).ccc() {
+        24 => 10,
+        25 => 11,
+        21 => 12,
+        23 => 13,
+        19 => 14,
+        11 => 15,
+        12 => 16,
+        13 => 17,
+        15 => 18,
+        16 => 19,
+        17 => 20,
+        18 => 21,
+        10 => 22,
+        14 => 23,
+        20 => 24,
+        22 => 25,
+        33 => 27,
+        ccc @ 27..=32 => ccc.saturating_add(1),
+        103 => 3,
+        84 => 4,
+        91 => 5,
+        132 => 130,
+        130 => 131,
+        ccc => ccc,
+    }
+}
+
+/// 並べ替える記号の並びの、長さの上限（`hb-shape` 15.2.0。版に入る定数）。
+pub(crate) const MARK_RUN: usize = 32;
+
+/// 正準のクラスが 220 と 230 の、前へ出した記号のクラス（ほかの記号と比べるとき。`hb-shape` 15.2.0 の実測）。
+const LED_BELOW: u8 = 25;
+const LED_ABOVE: u8 = 26;
+
+/// アラビア文字の区切りで前へ出す記号（UTR #53 の MCM。全部の記号を `hb-shape` 15.2.0 に組ませて、同じ 14 字だった）。
+pub(crate) fn leads_marks(c: char) -> bool {
+    matches!(c, '\u{654}' | '\u{655}' | '\u{658}' | '\u{6dc}' | '\u{6e3}' | '\u{6e7}' | '\u{6e8}')
+        || matches!(c, '\u{8ca}' | '\u{8cb}' | '\u{8cd}'..='\u{8cf}' | '\u{8d3}' | '\u{8f3}')
+}
+
+/// 続く記号を [`mark_class`] の順に並べたあとの、文字の種類ごとの直し（OpenType の書体だけ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkRule {
+    /// 直さない
+    Plain,
+    /// ヘブライ文字の区切り：〔パタハかカマツ・シュワーかヒリク・メテグか下の記号〕と続けば、後ろの 2 つを入れ替える
+    Hebrew,
+    /// アラビア文字の区切り（シリア文字も）：クラス 220 と 230 の、それぞれの初めに続く [`leads_marks`] の記号を、並びの前へ出す（220 が先頭）
+    Arabic,
+}
+
+impl MarkRule {
+    /// 横書きの区切りの、文字の種類から。`hb-shape` は、アラビア文字を縦の向きで組むときと、シリア文字の区切りを `GSUB` の `DFLT` の組で組む書体では、
+    /// 前へ出さない（向きと書体の側を見て決めるのは、縦書きと、単位 J の後半）。ヘブライ文字の入れ替えは、縦の向きでも同じ。
+    pub(crate) fn of(script: Script) -> MarkRule {
+        match &script.tag() {
+            b"Hebr" => MarkRule::Hebrew,
+            b"Arab" | b"Syrc" => MarkRule::Arabic,
+            _ => MarkRule::Plain,
+        }
+    }
+
+    /// 並べた記号の並び 1 つを直す。長さは [`MARK_RUN`] までなので、手間はまとめて払う。
+    fn mend(self, budget: &Budget<'_>, run: &mut [NormPart]) -> Result<(), Error> {
+        match self {
+            MarkRule::Plain => Ok(()),
+            MarkRule::Hebrew => {
+                budget.spend(run.len() as u64)?;
+                for k in 2..run.len() {
+                    if let Some([a, b, c]) = k.checked_sub(2).and_then(|from| run.get_mut(from..=k))
+                        && matches!(a.class, 20 | 21)
+                        && matches!(b.class, 22 | 23)
+                        && matches!(c.class, 25 | 220)
+                    {
+                        core::mem::swap(b, c);
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            MarkRule::Arabic => {
+                let below = lead_marks(budget, run, 220, LED_BELOW)?;
+                lead_marks(budget, run.get_mut(below..).unwrap_or(&mut []), 230, LED_ABOVE)?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// クラス `class` の記号の初めに続く [`leads_marks`] の記号を、`run` の前へ順のまま出して、クラスを `led` にする。出した数を返す。
+fn lead_marks(budget: &Budget<'_>, run: &mut [NormPart], class: u8, led: u8) -> Result<usize, Error> {
+    budget.spend(run.len() as u64)?;
+    let Some(from) = run.iter().position(|p| p.class == class) else { return Ok(0) };
+    let marks = run.get(from..).unwrap_or(&[]).iter();
+    let count = marks.take_while(|p| p.class == class && leads_marks(p.c)).count();
+    for to in 0..count {
+        // 1 つずつ、隣と入れ替えて `from` 個だけ前へ
+        budget.spend(from as u64)?;
+        for at in (to..from.saturating_add(to)).rev() {
+            if let Some([a, b]) = run.get_mut(at..=at.saturating_add(1)) {
+                core::mem::swap(a, b);
+            }
+        }
+        if let Some(p) = run.get_mut(to) {
+            p.class = led;
+        }
+    }
+    Ok(count)
+}
+
+/// ヘブライ文字の、正準の合成にない合成済みの字（合成の除外の字と、点の付いたシンにダゲシュを足した 2 組。全部の字と記号の組を `hb-shape` 15.2.0
+/// に組ませた答え）。
+pub(crate) fn hebrew_form(a: char, b: char) -> Option<char> {
+    Some(match (a, b) {
+        ('\u{5d9}', '\u{5b4}') => '\u{fb1d}',
+        ('\u{5f2}', '\u{5b7}') => '\u{fb1f}',
+        ('\u{5e9}', '\u{5c1}') => '\u{fb2a}',
+        ('\u{5e9}', '\u{5c2}') => '\u{fb2b}',
+        ('\u{fb49}', '\u{5c1}') | ('\u{fb2a}', '\u{5bc}') => '\u{fb2c}',
+        ('\u{fb49}', '\u{5c2}') | ('\u{fb2b}', '\u{5bc}') => '\u{fb2d}',
+        ('\u{5d0}', '\u{5b7}') => '\u{fb2e}',
+        ('\u{5d0}', '\u{5b8}') => '\u{fb2f}',
+        ('\u{5d5}', '\u{5b9}') => '\u{fb4b}',
+        ('\u{5d1}', '\u{5bf}') => '\u{fb4c}',
+        ('\u{5db}', '\u{5bf}') => '\u{fb4d}',
+        ('\u{5e4}', '\u{5bf}') => '\u{fb4e}',
+        // ダゲシュの付いた字は、字の順に並ぶ（ヘト・語末の字・アインの所は空き）
+        ('\u{5d0}'..='\u{5ea}', '\u{5bc}')
+            if !matches!(a, '\u{5d7}' | '\u{5dd}' | '\u{5df}' | '\u{5e2}' | '\u{5e5}') =>
+        {
+            return char::from_u32(u32::from(a).saturating_add(0xfb30 - 0x5d0));
+        }
+        _ => return None,
+    })
 }
 
 /// 書体が持つかを見る字か（書体の選びと同じ）。
@@ -146,6 +307,8 @@ fn am_parts(c: char) -> Option<(char, char)> {
 
 /// U+200C。
 pub(super) const NON_JOINER: char = '\u{200c}';
+/// U+034F（クラスが 0 の、見えない記号。並べ替えを止める）。
+const GRAPHEME_JOINER: char = '\u{34f}';
 
 /// タイ文字とラオ文字の、上に付く母音・声調・輪（[`Normalizer::am`] の輪が前に出るもの。`hb-shape` 15.2.0 の実測）。
 fn is_above(c: char) -> bool {
@@ -173,6 +336,11 @@ pub(crate) struct ItemWays {
     pub(crate) opens: bool,
     /// 分けた字を合わせ直す（[`TextItem::joins`](super::item::TextItem::joins)）
     pub(crate) joins: bool,
+    /// 記号の順の直し
+    pub(crate) marks: MarkRule,
+    /// 合わせ直すときに、[`hebrew_form`] の字も使う：文字の種類がヘブライ文字で、書体の `GPOS` の `mark` をこの区切りに当てない（`GPOS` に `hebr` の組が
+    /// ない〔`DFLT` や `latn` の組に `mark` があっても〕・その組に `mark` がない・`font-feature-settings` で切った）とき。AAT の書体では使わない。いまは単位 J の後半まで、いつも偽
+    pub(crate) hebrew_forms: bool,
 }
 
 /// 古いタイ文字の書体の、ずらした形。
@@ -249,7 +417,14 @@ pub(crate) struct Normalizer<'a, 'b> {
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
         let ways = Ways { aat: false, thai: true };
-        let item = ItemWays { hangul: false, thai: false, opens: true, joins: true };
+        let item = ItemWays {
+            hangul: false,
+            thai: false,
+            opens: true,
+            joins: true,
+            marks: MarkRule::Plain,
+            hebrew_forms: false,
+        };
         let parts = MVec::new(budget);
         Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts }
     }
@@ -374,17 +549,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             if let Some(s) = rest.first().filter(|s| is_selector(s.c))
                 && let Some(glyph) = self.sequence(t.c, s.c)?
             {
-                let ccc = props(t.c).ccc();
-                self.parts.push(NormPart {
-                    c: t.c,
-                    source: t.source,
-                    cluster: self.cluster,
-                    glyph,
-                    ccc,
-                    fixed: true,
-                    alone: false,
-                    pad: [0; 3],
-                })?;
+                let part = NormPart::new(t.c, t.source, self.cluster);
+                self.parts.push(NormPart { glyph, fixed: true, ..part })?;
                 from = from.saturating_add(1);
                 continue;
             }
@@ -399,7 +565,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         if self.item.thai && !self.ways.aat && !self.ways.thai {
             self.old_thai()?;
         }
-        canonical_order(self.budget, self.parts.as_mut_slice(), |p| p.ccc)?;
+        self.order_marks()?;
         if joins && self.item.joins {
             self.recompose()?;
         }
@@ -407,6 +573,42 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             self.whole(chars)?;
         }
         self.put_all(out)
+    }
+
+    /// `parts` の記号を並べ（モジュールの「記号の順」）、並べ替えを止めている U+034F に印を付ける。
+    fn order_marks(&mut self) -> Result<(), Error> {
+        let budget = self.budget;
+        let rule = if self.ways.aat { MarkRule::Plain } else { self.item.marks };
+        let parts = self.parts.as_mut_slice();
+        let (mut from, mut grapheme_joiner) = (0usize, false);
+        while let Some(first) = parts.get(from) {
+            budget.spend(cost::NORM_CHAR)?;
+            grapheme_joiner |= first.c == GRAPHEME_JOINER;
+            let mut to = from.saturating_add(1);
+            if first.class != 0 {
+                while parts.get(to).is_some_and(|p| p.class != 0) {
+                    budget.spend(cost::NORM_CHAR)?;
+                    to = to.saturating_add(1);
+                }
+                let run = parts.get_mut(from..to).unwrap_or(&mut []);
+                if run.len() <= MARK_RUN {
+                    canonical_order(budget, run, |p| p.class)?;
+                    rule.mend(budget, run)?;
+                }
+            }
+            from = to;
+        }
+        if grapheme_joiner {
+            for at in 1..parts.len() {
+                budget.spend(cost::OP_STEP)?;
+                if let Some([a, joiner, b]) = at.checked_sub(1).and_then(|k| parts.get_mut(k..=at.saturating_add(1)))
+                    && joiner.c == GRAPHEME_JOINER
+                {
+                    joiner.holds = b.class != 0 && a.class > b.class;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `rest` の頭に記号が付いていて、その中に異体字セレクタがないか。
@@ -695,9 +897,11 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         self.parts.push(NormPart::new(c, source, self.cluster))
     }
 
-    /// 書体が持つ合成済みの字に合わせる（正準の合成。並べたあとの `parts` に、前から詰めて書く）。
+    /// 書体が持つ合成済みの字に合わせる（正準の合成と [`hebrew_form`]。並べたあとの `parts` に、前から詰めて書く）。間の記号に塞がれるかは、並べる
+    /// クラスで見る。
     fn recompose(&mut self) -> Result<(), Error> {
         let (mut starter, mut last) = (None::<usize>, 0u8);
+        let hebrew = self.item.hebrew_forms && !self.ways.aat;
         let mut to = 0usize;
         for i in 0..self.parts.len() {
             self.budget.spend(cost::NORM_CHAR.saturating_add(cost::UNICODE_COMPOSE))?;
@@ -706,9 +910,9 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 && let Some(&s) = self.parts.get(at)
                 && !p.alone
                 && !s.alone
-                && (to == at.saturating_add(1) || last < p.ccc)
+                && (to == at.saturating_add(1) || last < p.class)
                 && props(p.c).category().is_mark()
-                && let Some(c) = compose(s.c, p.c)
+                && let Some(c) = compose(s.c, p.c).or_else(|| hebrew_form(s.c, p.c).filter(|_| hebrew))
                 && self.held(c)?.is_some()
             {
                 if let Some(slot) = self.parts.get_mut(at) {
@@ -717,10 +921,10 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 }
                 continue;
             }
-            if p.ccc == 0 {
+            if p.class == 0 {
                 starter = Some(to);
             }
-            last = p.ccc;
+            last = p.class;
             if let Some(slot) = self.parts.get_mut(to) {
                 *slot = p;
             }
@@ -751,6 +955,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         for &c in all.as_slice() {
             self.split(CasedChar { c, source: first.source }, false)?;
         }
+        self.order_marks()?;
         if !self.complete()? {
             self.parts = before;
         }
@@ -786,6 +991,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                     },
                 }
             };
+            let flags = flags | if p.holds { norm_flags::HOLDS } else { 0 };
             out.push(NormChar { c: p.c, glyph, flags, source: p.source, cluster: p.cluster })?;
         }
         Ok(())
