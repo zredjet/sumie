@@ -26,14 +26,16 @@ use crate::math;
 use crate::mem::{MVec, Plain, lower_bound};
 
 /// 曲線を分ける数を決める許しの誤差（拡大を掛けた座標系の画素）。弦の長さの和は、曲線の長さより「曲がる角の合計（ラジアン）× この値 ÷ 3」
-/// ほど短くなる：一周の円で 0.002 画素、200 周で 0.4 画素。
+/// ほど短くなる：一周の円で 0.002 画素、200 周で 0.4 画素、490 周ほどで 1 画素（道に沿うずれで、隣の字との間はほとんど変わらない）。
 pub(crate) const TOL: f64 = 1.0 / 1024.0;
 /// 1 つの区間を分ける数の頭打ち（ADR-240 (3)）。拡大がどれほど大きくても、1 つの区間の手間はこれで決まる。
+/// 届くと誤差は [`TOL`] を超える。弧なら「掃く角³ × 長い半径 ÷ (24 × 1,024²)」で、一周の円が 1 画素に届くのは全長 60 万画素ほどから。
 pub(crate) const MAX_PIECES: u64 = 1024;
 /// 写した点の成分の大きさの上限（2⁹⁶）。この内なら、差・長さ・和（区間は 2³² まで）が f64 の範囲を出ない。
 const FAR: f64 = (1u128 << 96) as f64;
 /// 長さが区間（弦）の境に等しいとみなす差（道の長さに対する比。2⁻²⁶）。左右対称の道の真ん中のように、式では境に等しい長さが、座標と和の
-/// 丸めで前や後の区間に散らないようにする。点の動きは、道の長さ 10⁴ で 0.00015 画素まで。長さを f32 で持つ Chrome と区間の選びが
+/// 丸めで前や後の区間に散らないようにする。点の動きは、道の長さ 10⁴ で 0.00015 画素、
+/// どれほど長い道でも許しの誤差まで（[`Arclen::snap_width`]）。長さを f32 で持つ Chrome と区間の選びが
 /// いちばん合う大きさを、測って選んだ（2,150 個の境で 84%。残りは Chrome 自身の丸めのばらつき）。
 const SNAP: f64 = 1.0 / (1u64 << 26) as f64;
 /// 導関数を 0 とみなす大きさ（制御点の成分の最大（弧は半径の行列の成分の最大）に対する比。2⁻⁴⁸：座標の丸めの 16 倍）。
@@ -100,7 +102,9 @@ impl<'a, 'b> Arclen<'a, 'b> {
         budget: &'b Budget<'b>,
     ) -> Result<Option<Arclen<'a, 'b>>, Error> {
         let rows = MVec::with_capacity(budget, path.verbs.len())?;
-        let mut a = Arclen { path, t: *t, tol: TOL / scale, rows, curves: 0, pieces: 0, most: 0, end: None };
+        // 許しの誤差 0 は、頭打ちの数になる
+        let tol = if scale > 0.0 && scale.is_finite() { TOL / scale } else { 0.0 };
+        let mut a = Arclen { path, t: *t, tol, rows, curves: 0, pieces: 0, most: 0, end: None };
         // 次に読む座標の番号と、今の点・部分パスの始めの点の番号（どちらも点で数える）
         let mut at = 0usize;
         let mut ends: Option<(usize, usize)> = None;
@@ -156,6 +160,12 @@ impl<'a, 'b> Arclen<'a, 'b> {
     /// 道の全体の長さ（長さのある区間がなければ 0）。
     pub(crate) fn path_length(&self) -> f64 {
         self.rows.last().map_or(0.0, |r| r.end)
+    }
+
+    /// 境に等しいとみなす長さの差：道の長さの [`SNAP`] 倍。ただし、とても長い道でも、許しの誤差までにする。
+    fn snap_width(&self) -> f64 {
+        let near = self.path_length() * SNAP;
+        if self.tol > 0.0 { math::min(near, self.tol) } else { near }
     }
 
     /// 道の終わりの点：長さのある最後の区間の終わり。長さ 0 の道なら、最後の移動の点（点のない道は None）。
@@ -227,17 +237,19 @@ struct OpenSeg {
 }
 
 impl LenCursor<'_, '_, '_> {
-    /// 道の始めからの長さ `s` の点と向き。`s` が 0 から道の長さまでの外（NaN も）か、長さ 0 の道なら None。昇順に呼べば、合計の手間は
+    /// 道の始めからの長さ `s` の点と向き。`s` が 0 から道の長さまでの外（NaN も。丸めの分 [`SNAP`] だけ外なら、端に寄せて受ける：Chrome も、
+    /// 中点が端にちょうど来る字を描く）か、長さ 0 の道なら None。昇順に呼べば、合計の手間は
     /// [`Arclen::queries_cost`] 以下（昇順でなくても値は同じで、前の区間に戻るたびに分け直す）。
     pub(crate) fn spot_at(&mut self, s: f64) -> Result<Option<Spot>, Error> {
         let budget = self.sums.budget();
         budget.spend(cost::ARCLEN_QUERY)?;
         let total = self.table.path_length();
-        if !(s >= 0.0 && s <= total && total > 0.0) {
+        let near = self.table.snap_width();
+        if !(s >= -near && s <= total + near && total > 0.0) {
             return Ok(None);
         }
+        let s = math::min(math::max(s, 0.0), total);
         // 境は前の区間のもの（道の始めだけは、最初の区間のもの）
-        let near = total * SNAP;
         let open = match self.open {
             Some(o) if (o.base + near < s || o.no == 0) && s <= o.end + near => o,
             _ => self.open_at(s, near)?,

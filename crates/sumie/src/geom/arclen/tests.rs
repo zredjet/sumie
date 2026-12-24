@@ -83,7 +83,7 @@ fn polylines_are_exact() {
         spot(4.0, 16.0, 0.0, 1.0),
     ];
     assert_eq!(got, want);
-    let out = [-1e-9, -1.0, 15.000001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    let out = [-1e-6, -1.0, 15.000001, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
     assert_eq!(ask(&d, &ID, 1.0, &out).unwrap().1, [None; 6]);
     // 丸めの分だけ後は、境とみなす。そのすぐ後は、後の区間
     let (_, next) = ask(&d, &ID, 1.0, &[5f64.next_up(), 5.0 + 2e-7, 5.0 + 3e-7]).unwrap();
@@ -92,6 +92,14 @@ fn polylines_are_exact() {
     // 始めの区間が丸めの分より短くても、始めは道の頭
     let tiny = data("M1 2h1e-6V1000");
     assert_eq!(ask(&tiny, &ID, 1.0, &[0.0]).unwrap().1, [spot(1.0, 2.0, 1.0, 0.0)]);
+    // 丸めの分だけ外は、端に寄せる
+    assert_eq!(ask(&d, &ID, 1.0, &[-2e-7, 15.0 + 2e-7]).unwrap().1, [want[0], want[4]]);
+    // とても長い道でも、境に寄せる差は許しの誤差まで
+    let long = data("M0 0H100V1e15");
+    let got = ask(&long, &ID, 1.0, &[50.0, 99.99, 100.0009, 100.01]).unwrap().1;
+    let want_long = [spot(50.0, 0.0, 1.0, 0.0), spot(99.99, 0.0, 1.0, 0.0), spot(100.0, 0.0, 1.0, 0.0)];
+    assert_eq!(got[..3], want_long);
+    assert_eq!(got[3].unwrap().dir, Point::new(0.0, 1.0));
     // -0 は 0 と同じ
     assert_eq!(ask(&d, &ID, 1.0, &[-0.0]).unwrap().1, [want[0]]);
 }
@@ -358,7 +366,7 @@ fn piece_counts() {
     // 箱（±2²² 画素）の外の曲線も分ける
     let far = data("M1e9 0c0 100 100 100 100 0");
     assert!(most(&far, 1.0) > 100);
-    for scale in [1e6, 1e18, f64::MAX, f64::INFINITY, f64::NAN, -1.0] {
+    for scale in [1e6, 1e18, f64::MAX, f64::INFINITY, f64::NAN, -1.0, 0.0, -0.0] {
         assert_eq!(most(&q, scale), MAX_PIECES, "{scale}");
     }
     assert_eq!(most(&q, 1e-300), 2);
