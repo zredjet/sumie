@@ -251,7 +251,7 @@ ADR-240 (2)）。描き方は Chrome に合わせる。
 
 - [ ] 照らし：Chrome の細かい値の測りと例の SVG（`tests/svg/m6-probe/`）、`shape-diff`・`ot-diff`・`layout-diff` の右から左と縦
 - [x] 双方向（UAX #9。公式の試験）と、双方向・鏡の字・接続・縦の向きの表の生成（ADR-240 (5)・ADR-254）
-- [x] `morx` の並べ替え・挿入の副表と、AAT の右から左（ADR-29）
+- [x] `morx` の並べ替え・挿入の副表と、AAT の右から左（ADR-29・ADR-257）
 - [ ] ヘブライ文字・アラビア文字の接続（ADR-14 (2)。OpenType の書体と、GeezaPro・Raanana などの AAT の書体の両方）。接続の
   あるほかの文字も断らずに組む（ADR-240 (6)）
 - [ ] 右から左の並べ（位置で分かれる塊の囲み・見た目の順・`text-anchor`）と、`unicode-bidi` の `-webkit-` の別名（もとの値と同じ。
