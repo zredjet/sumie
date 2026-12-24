@@ -230,7 +230,11 @@ fn looks_do_not_share_shapes() {
     let f = noto();
     let line = "fill=\"none\" stroke=\"#000\" stroke-width=\"6\"";
     let looks = [
-        ("fill=\"#000\"".to_owned(), "transform=\"rotate(180 60 50)\""),
+        // 線形の部分の、4 つの値の 1 つずつ
+        ("fill=\"#000\"".to_owned(), "transform=\"matrix(-1 0 0 1 110 0)\""),
+        ("fill=\"#000\"".to_owned(), "transform=\"matrix(1 .3 0 1 0 -10)\""),
+        ("fill=\"#000\"".to_owned(), "transform=\"matrix(1 0 .3 1 -10 0)\""),
+        ("fill=\"#000\"".to_owned(), "transform=\"matrix(1 0 0 .5 0 30)\""),
         (line.to_owned(), "stroke-width=\"3\""),
         (line.to_owned(), "transform=\"rotate(180 60 50)\""),
         (line.to_owned(), "stroke-linejoin=\"round\""),
