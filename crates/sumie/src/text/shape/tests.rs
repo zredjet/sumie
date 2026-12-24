@@ -421,6 +421,17 @@ fn marks_follow_ligature_parts_and_kerned_bases() {
         plain(spec.tables(boxes("ab\u{e000}\u{301}", &high)), "a\u{301}\u{301}b\u{301}"),
         "0:3+321 4+0@-291,-19 4+0@-291,143 4+0@-131,-19"
     );
+    // 3 つの部分：k 番目の始まりは、送り 335 の k/3（111・223）。送りを先に割って掛けると、3 つ目が 222 になる
+    let three = Spec {
+        gdef: Some(GdefSpec { classes: Some(Classes::of(&[(1, 1), (2, 1), (5, 2), (6, 3)])), ..GdefSpec::default() }),
+        gsub: layout(
+            &[(b"liga", 0)],
+            vec![Lookup { flag: 8, ..Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(5, vec![2, 1])])])]) }],
+        ),
+        ..Spec::default()
+    };
+    let wide = boxes("abcd\u{e000}\u{334}", &[&[Some([0, 0, 300, 500]); 5][..], &all[3..]].concat());
+    assert_eq!(plain(three.tables(wide), "a\u{334}b\u{334}a\u{334}"), "0:5+335 6+0@-330,0 6+0@-219,0 6+0@-107,0");
     // `kern` 表は、量を前後の字形に半分ずつ分け、後ろの字形はその分ずれる。記号はずれる前の所に残る（Chrome 159。Times の
     // `AV̄` の横棒は、V の左の端から見て、`V̄` より 13 px〔200 px の字〕右。`hb-shape` は付いていく）
     let kern = Spec { kern: vec![(1, KernPairs::Sorted(vec![(1, 2, -40)]))], ..Spec::default() };
@@ -1267,6 +1278,16 @@ fn heights_of_missing_letters_come_from_the_missing_glyph() {
     ];
     for (k, (none, letters, table, metric, aspect)) in rows.into_iter().enumerate() {
         assert_eq!(scale(none, letters, table, metric), 1.0 / aspect, "{k}");
+    }
+    // 高さの欄があるのは版 2 から：版 1 の表では、後ろに続くバイトを負の高さとみない
+    let square = |t: i16| boxed(Some([0, 0, 500, t]));
+    let font = main("xa").with_glyf(&[square(400), square(500), square(600)], false);
+    for (version, aspect) in [(1, 0.4), (2, 1.0)] {
+        let mut table = os2(&Os2 { version: 2, x_height: -300, cap_height: -650, ..Os2::default() });
+        table[1] = version;
+        let doc = one("a", |s| (s.adjust_metric, s.adjust) = (AdjustMetric::CapHeight, 1.0));
+        let seen = with(&doc, &font_set(&[font.clone().table(b"OS/2", table)]), |out| out.runs.as_slice()[0].scale);
+        assert_eq!(seen, 1.0 / aspect, "版 {version}");
     }
 }
 

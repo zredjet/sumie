@@ -423,6 +423,34 @@ fn memos_are_kept_apart_by_round() {
     assert_eq!(x.pick(&japanese, &cluster).unwrap(), Pick { face: FaceNo(2), substitute: true, missing: Nothing });
 }
 
+/// 並びの一部で探す答え（[`FontSelector::pick_listed`]）の覚えは、太さ・範囲・`turns` の答えの札を混ぜない（どれも、同じ組み手で 2 度ずつ引く）。
+#[test]
+fn listed_picks_are_kept_apart() {
+    let s = set(&[
+        face("One", "Regular", 400, "xαΙ"),
+        face("One", "Bold", 700, "xαΙ"),
+        face("Two", "Regular", 400, "xα\u{345}"),
+    ]);
+    let b = budget();
+    let (families, none) = (FamilyNames::of(&b, &["One", "Two"]).unwrap(), FamilyNames::new(&b));
+    let mut x = FontSelector::new(&b, &s, Fallbacks { usual: none.families(), by_language: [none.families(); 4] });
+    let [regular, bold] = [400.0, 700.0].map(|weight| Ask { weight, ..Ask::default() });
+    let fonts = [regular, bold].map(|a| x.font(&a.spec(families.families())).unwrap());
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        // 太さ・範囲（始まりと終わり）・どちらの形を求めるか
+        for (font, places, cased) in
+            [(0, (0, 2), true), (1, (0, 2), true), (0, (1, 2), true), (0, (1, 2), false), (0, (0, 1), false)]
+        {
+            let clusters: [&[char]; 2] = [&['\u{345}'], &['Ι']];
+            let found = x.pick_listed(&fonts[font], clusters, places, [cased.into(), 0], |_| Ok(Some(cased))).unwrap();
+            seen.push(found.map(|f| f.0));
+        }
+    }
+    let once = [Some(0), Some(1), None, Some(2), None];
+    assert_eq!(seen, [once, once].concat());
+}
+
 /// 合成した形と分解した形のどちらで持っていても、持つとみる。
 #[test]
 fn normalization_forms_are_equal() {
