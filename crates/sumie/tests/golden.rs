@@ -855,9 +855,9 @@ fn render_rows_follow_the_cases() {
 type RenderCase = (String, String, f64, Option<(u32, u32, u32, u32)>);
 
 /// 描く行の例：`tests/svg/` の描けるものすべて（倍率 1）と、`corpus/` のうち BLAKE3 の頭の 16 進が 0 で描けて 512 × 512 以内の
-/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。`tests/svg/m3/` と
-/// `tests/svg/m4/` は大きさに合わせた範囲（全体の右下の 4 分の 1・左から 37% の 1 画素の列。タイルの継ぎ目をまたぐ層と細い線
-/// （M3 の単位 G）、範囲の境をまたぐぼかしと局所の面（M4 の単位 D2c））も。
+/// もの（倍率 1）。`tests/svg/m2-probe/` は倍率 0.5・2.5 と、範囲（全体の右下の 4 分の 1・1 画素の列）も。`tests/svg/m3/`・
+/// `tests/svg/m4/`・`tests/svg/m5/` は大きさに合わせた範囲（全体の右下の 4 分の 1・左から 37% の 1 画素の列。タイルの継ぎ目をまたぐ
+/// 層と細い線（M3 の単位 G）、範囲の境をまたぐぼかしと局所の面（M4 の単位 D2c）、範囲の境をまたぐ字（M5 の単位 P2））も。
 /// 名前は道と設定。
 fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase> {
     let mut v = Vec::new();
@@ -875,7 +875,7 @@ fn render_cases(root: &Path, index: &BTreeMap<String, String>) -> Vec<RenderCase
             v.push((format!("{path}#quarter"), path.clone(), 1.0, Some((50, 50, 50, 50))));
             v.push((format!("{path}#column"), path.clone(), 1.0, Some((37, 0, 1, 100))));
         }
-        if (path.starts_with("tests/svg/m3/") || path.starts_with("tests/svg/m4/"))
+        if ["tests/svg/m3/", "tests/svg/m4/", "tests/svg/m5/"].iter().any(|d| path.starts_with(d))
             && let Some((w, h)) = pixel_size(&std::fs::read(root.join(path)).unwrap())
             && w >= 2
             && h >= 2
