@@ -1007,8 +1007,9 @@ enum Reason {
     Edge,
     /// 字形のないかけら（節の境で残った記号か合字の残りだけの節と、残りのすぐ後ろの字が `x`・`y` を持つ所）があると、Chrome は後ろのかけらの
     /// 切れ目を取り違える。その字が合わせて m 個（2 以上）なら、後ろの、節の頭でも `x`・`y` を書いた字でもない切れ目（`dx`・`dy`・`rotate`・
-    /// `textLength`）が m − 1 個消え、切れなかったかけらは前のかけらに続く（[`fuse`] で同じに並べて比べる）。1 個なら、幅の切り上げが 1 回増える
-    /// だけ。節の境で残った字を抜いた文（[`relieve`]）を測り直して、ほかの違いが隠れていないことを確かめる
+    /// `textLength`）が m − 1 個消え、切れなかったかけらは前のかけらに続く（[`fuse`] で同じに並べて比べる）。1 個なら、後ろの切れ目
+    /// ごとに、1 字あとでも切れて、幅の切り上げが 1 回増えるだけ。節の境で残った字を抜いた文（[`relieve`]）を測り直して、ほかの違いが隠れて
+    /// いないことを確かめる
     Shifted,
     /// [`Reason::Shifted`] のうち、並べ直せないもの：残りの後ろに `spacing` の `textLength`（その要素の後ろの字も動く）か、送りが負の字と `x`・`y` を
     /// 書いた字（その並びが負の送りの分だけずれる）か、U+200C か切れた記号のような、自分だけのまとまりになる字（その次の字の値が落ちる）か、入れ子の
@@ -1045,17 +1046,17 @@ enum Reason {
 /// 理由つきの文の、ふだんの数：埋め込む書体の 25,200 文と、システムの書体の 14,400 文（どちらも種 1〜12）での数。ない理由は 0。規則が壊れると、違いが
 /// これらの理由に紛れて増えることがあるので、[`most`] を超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
 const USUAL: [(Reason, f64, f64); 12] = [
-    (Reason::Matrix, 184.0, 63.0),
-    (Reason::Edge, 3.0, 0.0),
-    (Reason::Shifted, 50.0, 0.0),
-    (Reason::Pulled, 22.0, 0.0),
+    (Reason::Matrix, 184.0, 62.0),
+    (Reason::Edge, 2.0, 0.0),
+    (Reason::Shifted, 70.0, 0.0),
+    (Reason::Pulled, 18.0, 0.0),
     (Reason::Renumbered, 4.0, 0.0),
-    (Reason::Varied, 498.0, 114.0),
-    (Reason::Halved, 15.0, 1232.0),
-    (Reason::Veiled, 1.0, 10.0),
+    (Reason::Varied, 497.0, 119.0),
+    (Reason::Halved, 14.0, 1238.0),
+    (Reason::Veiled, 1.0, 11.0),
     (Reason::Fallback, 0.0, 34.0),
     (Reason::Colored, 387.0, 0.0),
-    (Reason::Adjusted, 200.0, 1.0),
+    (Reason::Adjusted, 199.0, 1.0),
     (Reason::Neighbor, 3.0, 0.0),
 ];
 /// [`USUAL`] を数えた文の数。
@@ -1364,7 +1365,9 @@ fn foreign(w: &Walked) -> Vec<bool> {
         let own = scripts(w.chars[i]);
         *on = *on && !own.is_empty() && !last.is_empty() && !own.iter().any(|t| last.contains(t));
         if !own.is_empty() && !*on {
-            last = own;
+            // 種類をいくつも持つ字（ラテンにもカナにも付く記号など）は、前の字と同じ種類だけに絞る
+            let both: Vec<_> = own.iter().copied().filter(|t| last.contains(t)).collect();
+            last = if both.is_empty() { own } else { both };
         }
     }
     out
@@ -1622,25 +1625,34 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     if small || (more > 0 && more <= count) {
         return Ok(Verdict::Known(Reason::Veiled, v));
     }
-    if foreign(w).contains(&true) {
-        return Ok(Verdict::Known(Reason::Foreign, v));
-    }
     // 全角空白をプロポーショナルにする値：Chrome は、替わった字形を使わず、主な書体に戻って 1 em で描く（`system-ui` なら `trak` も付く）。使った書体の
     // 集まりは、ほかの字があると同じになる
     let set = |i: usize| &w.spans[w.owners[i] as usize].set;
     let pwid = |s: &Setting| s.values.variants >> 23 & 1 == 1 || s.features.iter().any(|f| f.0 == *b"pwid" && f.1 != 0);
     let wide = |c: &&TextCell| w.chars[c.chars[0] as usize] == '\u{3000}' && pwid(set(c.chars[0] as usize));
-    let moved: f64 = cells.iter().filter(wide).map(|c| c.size * 0.05).sum();
-    if fonts.kinds.is_empty() && (ours != theirs || v < near + slack + moved * spread) {
+    // 縮めた大文字の区切りでも、主な書体の空白は縮まない
+    let back = |c: &TextCell| c.size * if c.small { 0.05 + 3.0 / 7.0 } else { 0.05 };
+    let moved: f64 = cells.iter().filter(wide).map(back).sum();
+    // 埋め込んだ書体では、Chrome が、渡していないシステムの書体に移ったときだけ
+    let outside = theirs.iter().any(|t| !fonts.names.iter().any(|n| n == t));
+    let swapped = if fonts.kinds.is_empty() { ours != theirs || v < near + slack + moved * spread } else { outside };
+    if swapped {
         return Ok(Verdict::Known(Reason::Fallback, v));
+    }
+    if foreign(w).contains(&true) {
+        return Ok(Verdict::Known(Reason::Foreign, v));
+    }
+    // 残りの字は、Chrome の読み方の行列で並べたときだけできることがある（倍率がちょうど 1 になり、節の境で組みが続く）
+    let known = tail_reason(&cells, w, d).or_else(|| tail_reason(&read, w, d));
+    // 残りの後ろで増えた切り上げも 1 目盛りなので、境の近くの違いより先に見る（こちらは、残りを抜いた文で測り直す）
+    if let Some(reason @ (Reason::Shifted | Reason::Renumbered)) = known {
+        return Ok(Verdict::Known(reason, v));
     }
     for matrix in [s.matrix, chrome_matrix(s.matrix)] {
         if near_with_edges(fonts, w, d, matrix, near)? {
             return Ok(Verdict::Known(Reason::Edge, v));
         }
     }
-    // 残りの字は、Chrome の読み方の行列で並べたときだけできることがある（倍率がちょうど 1 になり、節の境で組みが続く）
-    let known = tail_reason(&cells, w, d).or_else(|| tail_reason(&read, w, d));
     Ok(known.map_or(Verdict::Bad(v, at), |r| Verdict::Known(r, v)))
 }
 
@@ -1668,10 +1680,11 @@ fn tail_reason(cells: &[TextCell], w: &Walked, d: &DomText) -> Option<Reason> {
     if w.spans.iter().all(still) && worst(cells, w, d, Look::Before(tail), 0.0).0 >= NEAR.max(widened(cells)) {
         return None;
     }
+    let cuts = cells.iter().filter(|c| c.head && c.chars[0] > first).count();
     if renumbered && worst(cells, w, d, Look::Skip, 0.0).0 < NEAR {
         Some(Reason::Renumbered)
-    } else if tails > 0 && worst(&fuse(cells, w), w, d, Look::Loose, 1.0).0 < NEAR {
-        // 増えるのは、幅の切り上げ 1 回分の 1 目盛りまで
+    } else if tails > 0 && worst(&fuse(cells, w), w, d, Look::Loose, cuts.max(1) as f64).0 < NEAR {
+        // 後ろの切れ目ごとに、幅の切り上げが 1 回（1 目盛り）増えうる
         Some(Reason::Shifted)
     } else {
         pulled.then_some(Reason::Pulled)
