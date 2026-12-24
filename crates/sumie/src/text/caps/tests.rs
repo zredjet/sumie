@@ -11,6 +11,10 @@ use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::text::tests::{Doc, budget};
 use crate::text::tests::{digest, every_char};
+use crate::unicode::case::{is_case_ignorable, is_cased};
+use crate::unicode::greek::{is_accent, is_dropped};
+use crate::unicode::norm::decompose;
+use crate::unicode::props;
 
 /// `el` の `small-caps` の文を写したもの（`<` から `>` までは言語が英語、`{` から `}` までは `font-variant-caps: normal`、`|` の次の字は `x`
 /// つき）。
@@ -462,7 +466,7 @@ fn tables_are_frozen() {
             is_accent(c),
             is_dropped(c),
             is_cased(c),
-            is_skipped(c),
+            is_case_ignorable(c),
         ];
         bits.iter().fold(0, |w, &b| w << 1 | u32::from(b))
     });

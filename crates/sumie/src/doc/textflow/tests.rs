@@ -531,6 +531,36 @@ fn text_transform() {
     assert_eq!(tr("uppercase", "iı"), "İI");
     assert_eq!(tr("lowercase", "Iİ I\u{307}a"), "ıi ia");
     assert_eq!(tr("capitalize", "in"), "İn");
+    // ギリシャ語の大文字は、節ごとに前後の字を見て、アクセントを落とす（字ごとに幅の違う書体で、Chrome 159 と照らした）
+    let of = |lang: &str, how: &str, body: &str| {
+        one(&format!("<text x='1 2 3' lang='{lang}' style='text-transform:{how}'>{body}</text>")).text
+    };
+    for (body, want) in [
+        ("Ελληνική Δημοκρατία", "ΕΛΛΗΝΙΚΗ ΔΗΜΟΚΡΑΤΙΑ"),
+        ("άυλος μαΐου ή", "ΑΫΛΟΣ ΜΑΪΟΥ Ή"),
+        ("άυ ᾳ α\u{301}υ", "ΑΫ ΑΙ ΑΥ\u{308}"),
+        ("ς\u{342}υ β\u{301}ι", "ΣΥ ΒΙ"),
+        ("ά<tspan>υ</tspan> α<tspan>ή</tspan> ή<!-- -->α", "ΑΥ ΑΉ ΉΑ"),
+        ("ά<tspan lang='en'>ά</tspan>a", "ΑΆA"),
+        ("ήτα\n ή \tαή", "ΗΤΑ Ή ΑΗ"),
+    ] {
+        assert_eq!(of("el-GR", "uppercase", body), want, "{body}");
+    }
+    assert_eq!(of("grc", "uppercase", "ά"), "Ά");
+    assert_eq!((of("el", "capitalize", "ήλιος"), of("el", "lowercase", "ΉΣ")), ("Ήλιος".into(), "ής".into()));
+    // オランダ語の語頭の `ij`（同じく Chrome 159 と照らした）
+    for (body, want) in [
+        ("ijs Ijs iJs iJj ijj", "IJs IJs IJs IJj IJj"),
+        ("aij 'ij a-ij 1ij ıj", "Aij 'IJ A-IJ 1ij IJ"),
+        ("íj\u{301} i\u{301}j\u{301} Íj\u{301}s", "ÍJ\u{301} I\u{301}J\u{301} ÍJ\u{301}s"),
+        ("íj ij\u{301} i\u{301}j ij\u{300} íj\u{301}\u{301}", "Íj Ij\u{301} I\u{301}j Ij\u{300} Íj\u{301}\u{301}"),
+        ("i\u{200d}j i\u{323}j ìj ij\u{200d}", "I\u{200d}j I\u{323}j Ìj IJ\u{200d}"),
+        ("i<tspan>j</tspan> i<!-- -->j i", "Ij Ij I"),
+    ] {
+        assert_eq!(of("nl", "capitalize", body), want, "{body}");
+    }
+    assert_eq!(["NL-be", "nl_NL", "nld", "de", ""].map(|l| of(l, "capitalize", "ij")), ["IJ", "IJ", "Ij", "Ij", "Ij"]);
+    assert_eq!((of("nl", "uppercase", "ij"), of("nl", "lowercase", "IJ")), ("IJ".into(), "ij".into()));
     // 要素ごとの言語（`a` と `textPath` のものも）
     let up = |body: &str| one(&format!("<text style='text-transform:uppercase'>i{body}</text>")).text;
     assert_eq!(up("<a lang='tr'>i</a>i"), "IİI");
@@ -1079,7 +1109,7 @@ fn word_tables_match_the_digest() {
         let mut buf = [0; 4];
         let after = cased_after(c.encode_utf8(&mut buf).as_bytes(), 0, &budget).unwrap();
         h.update(
-            &(bits << 3 | u32::from(is_cased(c)) << 2 | u32::from(case_ignorable(c)) << 1 | u32::from(after))
+            &(bits << 3 | u32::from(is_cased(c)) << 2 | u32::from(is_case_ignorable(c)) << 1 | u32::from(after))
                 .to_le_bytes(),
         );
     }

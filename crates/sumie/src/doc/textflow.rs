@@ -7,7 +7,7 @@
 //!   空白なら捨てる。頭と終わりのまとめる空白も捨てる。残す空白（`white-space: pre` など）は、改行もタブもそれぞれ空白 1 つ。残す空白でも
 //!   折り返す値（`pre-wrap`・`break-spaces`）なら、空白だけの文字の節はないのと同じ（Chrome と同じ）
 //! - `text-transform` は文字の節ごとに写す（語の境も節ごとに切り直し、節の頭だけは直前に出した字とつなぐ。語の終わりの `Σ` は節の中だけで
-//!   決まる）。字の数は写したあとの数
+//!   決まる）。ギリシャ語の大文字と、オランダ語の語頭の `ij` は、前後の字も見る。字の数は写したあとの数
 //! - `display: contents` の `tspan` は、位置・`textLength`・箱に効く値（塗り・効果・飾りの線・基準線）を使わず、可視と文字の値だけが中の
 //!   字に効く
 //! - 位置の並び（`x`・`y`・`dx`・`dy`・`rotate`）は、書いたとおりの並びを、その要素の字の数まで持つ（字への割り当て（内側の勝ち・結合する
@@ -25,7 +25,8 @@ use crate::style::text::{
     TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_MATH, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP,
 };
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, attr_at, text_values};
-use crate::unicode::case::{CaseLang, lower, title, upper};
+use crate::unicode::case::{CaseLang, is_case_ignorable, is_cased, lower, title, upper};
+use crate::unicode::greek::{Greek, is_greek};
 use crate::unicode::{Category, props};
 use crate::values::Values;
 use crate::values::svgnum::number_list_f32;
@@ -330,7 +331,10 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         let Some(at) = self.out.elems.get(elem as usize).map(|e| e.values) else { return Ok(()) };
         let Some(v) = self.out.values.get(at as usize).copied() else { return Ok(()) };
         let keep = v.space == WS_PRESERVE;
-        let lang = if v.transform == 0 { CaseLang::Root } else { CaseLang::of(v.lang(&d.xml, d.input)) };
+        let tag = if v.transform == 0 { &[][..] } else { v.lang(&d.xml, d.input) };
+        let lang = CaseLang::of(tag);
+        let mut greek = if v.transform == TRANSFORM_UPPER && is_greek(tag) { Some(Greek::new(true)) } else { None };
+        let dutch = v.transform == TRANSFORM_CAPITALIZE && is_dutch(tag);
         let text = d.xml.text(d.input, n);
         // 空白だけの節は、残す値では折り返すとき、まとめる値では空白で終わる文字の節のすぐ後ろのとき、ないのと同じ（Chrome と同じ。
         // 後の方は、残す空白の後ろに箱のない `tspan` の空白が続くときだけ見える）
@@ -345,9 +349,15 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         self.word = WordState::after(self.out.chars.as_slice().last().map(|x| x.c));
         // 語の終わりの `Σ` を決める、前の字と、点のある i にした `I` の点を待っているか
         let (mut cased, mut dotted) = (false, false);
+        // オランダ語の語頭の `ij` で、`j` も大文字にするのを待っているか
+        let mut long_j = false;
         while let Some((c, next)) = char_at(text, at) {
             budget.spend(cost::TEXT_CHAR)?;
             at = next;
+            let in_greek = match &mut greek {
+                Some(walk) => Some(walk.feed(budget, c, false, CharsFrom { text, at })?),
+                None => None,
+            };
             if matches!(c, ' ' | '\t' | '\n' | '\r') {
                 cased = false;
                 self.word = WordState::Out;
@@ -360,6 +370,11 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             self.last = LastChar::Other;
             let head = self.word.advance(c);
             match v.transform {
+                TRANSFORM_UPPER if let Some(out) = in_greek => {
+                    for &x in out.as_slice() {
+                        self.emit(x, elem, &mut first)?;
+                    }
+                }
                 TRANSFORM_UPPER => {
                     budget.spend(cost::UNICODE_UPPER)?;
                     for &x in upper(c, lang).as_slice() {
@@ -372,9 +387,15 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                 }
                 TRANSFORM_CAPITALIZE if head => {
                     budget.spend(cost::UNICODE_CASE)?;
-                    for &x in title(c, lang).as_slice() {
+                    let big = title(c, lang);
+                    long_j = dutch && dutch_ij(big.as_slice(), text, at, budget)?;
+                    for &x in big.as_slice() {
                         self.emit(x, elem, &mut first)?;
                     }
+                }
+                TRANSFORM_CAPITALIZE if long_j && c == 'j' => {
+                    long_j = false;
+                    self.emit('J', elem, &mut first)?;
                 }
                 TRANSFORM_LOWER => {
                     budget.spend(cost::UNICODE_CASE)?;
@@ -391,7 +412,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                             self.emit(x, elem, &mut first)?;
                         }
                     }
-                    if !case_ignorable(c) {
+                    if !is_case_ignorable(c) {
                         cased = is_cased(c);
                     }
                 }
@@ -634,6 +655,55 @@ fn char_at(s: &[u8], at: usize) -> Option<(char, usize)> {
     Some((char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER), end))
 }
 
+/// UTF-8 の並びの、`at` からの字。
+struct CharsFrom<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl Iterator for CharsFrom<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let (c, end) = char_at(self.text, self.at)?;
+        self.at = end;
+        Some(c)
+    }
+}
+
+/// 言語の札がオランダ語か（`nl`。大文字と小文字、`-` と `_` は区別しない。`nld`・`dut` は当たらない）。
+fn is_dutch(lang: &[u8]) -> bool {
+    matches!(lang, [b'n' | b'N', b'l' | b'L'] | [b'n' | b'N', b'l' | b'L', b'-' | b'_', ..])
+}
+
+/// オランダ語の語頭の `ij` か：語頭の字を大文字にした `big` が I で、`at` からの続きが、ちょうど `j` か。アクセント（鋭）は、両方の字にあるか、どちらにも
+/// ないか。`j` の後ろに、ほかの記号が付いていれば違う（Chrome 159 の実測）。
+fn dutch_ij(big: &[char], text: &[u8], at: usize, budget: &Budget<'_>) -> Result<bool, Error> {
+    const ACUTE: char = '\u{301}';
+    if !matches!(big, ['I' | 'Í']) {
+        return Ok(false);
+    }
+    budget.spend(cost::TEXT_CHAR.saturating_mul(4))?;
+    let mut rest = CharsFrom { text, at };
+    let mut c = rest.next();
+    let mut accent = big == ['Í'];
+    if !accent && c == Some(ACUTE) {
+        accent = true;
+        c = rest.next();
+    }
+    if c != Some('j') {
+        return Ok(false);
+    }
+    c = rest.next();
+    if accent {
+        if c != Some(ACUTE) {
+            return Ok(false);
+        }
+        c = rest.next();
+    }
+    Ok(!c.is_some_and(|c| props(c).category().is_mark()))
+}
+
 /// 数式の斜体の字（`text-transform: math-auto`。MathML Core の italic の対応。ないものはそのまま）。
 fn math_italic(c: char) -> char {
     let at = |base: u32, from: char| u32::from(c).wrapping_sub(u32::from(from)).wrapping_add(base);
@@ -831,44 +901,6 @@ fn cased_modifier(c: char) -> bool {
     )
 }
 
-/// 大文字か小文字の区別のある字か（Unicode の Cased。修飾の字は、先に [`case_ignorable`] で飛ばすので見ない）。
-fn is_cased(c: char) -> bool {
-    matches!(props(c).category(), Category::Lu | Category::Ll | Category::Lt)
-        || matches!(
-            c,
-            'ª' | 'º'
-                | 'Ⅰ'..='ⅿ'
-                | 'Ⓐ'..='ⓩ'
-                | '\u{1f130}'..='\u{1f149}'
-                | '\u{1f150}'..='\u{1f169}'
-                | '\u{1f170}'..='\u{1f189}'
-        )
-}
-
-/// 大文字小文字の文脈で飛ばす字か（Unicode の Case_Ignorable）。
-fn case_ignorable(c: char) -> bool {
-    matches!(props(c).category(), Category::Mn | Category::Me | Category::Cf | Category::Lm | Category::Sk)
-        || matches!(
-            c,
-            '\'' | '.'
-                | ':'
-                | '\u{b7}'
-                | '\u{387}'
-                | '\u{55f}'
-                | '\u{5f4}'
-                | '\u{2018}'
-                | '\u{2019}'
-                | '\u{2024}'
-                | '\u{2027}'
-                | '\u{fe13}'
-                | '\u{fe52}'
-                | '\u{fe55}'
-                | '\u{ff07}'
-                | '\u{ff0e}'
-                | '\u{ff1a}'
-        )
-}
-
 /// `at` から、`I` に付く上の点（U+0307）があるか。間には、`I` の上に付かない記号（結合の級が 0 と 230 のほか）だけがあってよい。次の
 /// `I` で止まるので、節の全体で 1 度ずつしか見ない。
 fn dot_after(s: &[u8], mut at: usize, budget: &Budget<'_>) -> Result<bool, Error> {
@@ -889,7 +921,7 @@ fn dot_after(s: &[u8], mut at: usize, budget: &Budget<'_>) -> Result<bool, Error
 fn cased_after(s: &[u8], mut at: usize, budget: &Budget<'_>) -> Result<bool, Error> {
     while let Some((c, next)) = char_at(s, at) {
         budget.spend(cost::TEXT_CHAR)?;
-        if !case_ignorable(c) {
+        if !is_case_ignorable(c) {
             return Ok(is_cased(c));
         }
         at = next;

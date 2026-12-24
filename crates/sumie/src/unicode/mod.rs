@@ -17,6 +17,7 @@
 pub(crate) mod bidi;
 pub(crate) mod case;
 pub(crate) mod cluster;
+pub(crate) mod greek;
 pub(crate) mod norm;
 mod tables;
 

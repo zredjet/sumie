@@ -2,10 +2,10 @@
 //! 大文字（`text-transform`）。大文字は小型の大文字の合成（FR-TX-17）も使う。
 //!
 //! 言語で変わるのはトルコ語とアゼルバイジャン語の `i`・`I` だけを持つ。リトアニア語の点の規則は持たない（Chrome は
-//! 持つ。既知の差）。ギリシャ語（`el`）でアクセントを落とす写しは、前後の字で決まり、Unicode のデータにもないので、この口でなく、小型の
-//! 大文字の合成が足す。語の終わりの `Σ` → `ς` も前後の字で決まるので、並びを見る呼び手（`doc::textflow`）が決める。
+//! 持つ。既知の差）。ギリシャ語（`el`）でアクセントを落とす写しは、前後の字で決まり、Unicode のデータにもないので、
+//! [`super::greek`] に置く。語の終わりの `Σ` → `ς` も前後の字で決まるので、並びを見る呼び手（`doc::textflow`）が決める。
 
-use super::{UPPER, UPPER_MANY, find_packed, props, tables, unpack};
+use super::{Category, UPPER, UPPER_MANY, find_packed, props, tables, unpack};
 use crate::mem::lower_bound;
 
 /// 大文字への写しを変える言語。
@@ -95,6 +95,41 @@ pub(crate) fn lower(c: char, lang: CaseLang) -> Upper {
         ('\u{130}', CaseLang::Root) => Upper { chars: ['i', '\u{307}', '\0'], len: 2 },
         _ => Upper::one(one_to_one(&tables::LOWER, c).unwrap_or(c)),
     }
+}
+
+/// 大文字と小文字のある字か（Unicode の Cased。DerivedCoreProperties.txt 18.0.0 の、種類で決まるものと残り）。[`is_case_ignorable`]
+/// の字は先に飛ばすので、ここでは答えない。
+pub(crate) fn is_cased(c: char) -> bool {
+    matches!(props(c).category(), Category::Lu | Category::Ll | Category::Lt)
+        || matches!(
+            c,
+            '\u{aa}' | '\u{ba}' | '\u{2160}'..='\u{217f}' | '\u{24b6}'..='\u{24e9}'
+                | '\u{1f130}'..='\u{1f149}' | '\u{1f150}'..='\u{1f169}' | '\u{1f170}'..='\u{1f189}'
+        )
+}
+
+/// 前後の字を見るときに飛ばす字か（Unicode の Case_Ignorable。同じく、種類で決まるものと残り）。
+pub(crate) fn is_case_ignorable(c: char) -> bool {
+    matches!(props(c).category(), Category::Mn | Category::Me | Category::Cf | Category::Lm | Category::Sk)
+        || matches!(
+            c,
+            '\'' | '.'
+                | ':'
+                | '\u{b7}'
+                | '\u{387}'
+                | '\u{55f}'
+                | '\u{5f4}'
+                | '\u{2018}'
+                | '\u{2019}'
+                | '\u{2024}'
+                | '\u{2027}'
+                | '\u{fe13}'
+                | '\u{fe52}'
+                | '\u{fe55}'
+                | '\u{ff07}'
+                | '\u{ff0e}'
+                | '\u{ff1a}'
+        )
 }
 
 /// 1 → 1 の表を引く。
