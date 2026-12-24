@@ -1267,6 +1267,7 @@ fn known_blocks_are_told_apart() {
     let t = |attrs: &str, body: &str| format!("<text y='50' {attrs}>{body}</text>");
     let scaled = |k: &str| format!("<g transform='scale({k})'>{}</g>", t("", "abc"));
     let small = |body: String| format!("<g transform='scale(1.37)'>{body}</g>");
+    let mplus = |attrs: &str, body: &str| t(&format!("font-family='&quot;Mplus 1p&quot;' {attrs}"), body);
     let half = |style: &str| t(&format!("font-family='Sumie Test Halt' style='{style}'"), "」「漢）（字」。「");
     let flex = |style: &str| t(&format!("font-family='Roboto Flex' style='{style}'"), "o");
     let pairs = [
@@ -1283,6 +1284,9 @@ fn known_blocks_are_told_apart() {
         (t("", "ab"), t("", "a<tspan/>b")),
         (t("", "fi"), t("", "f<!-- -->i")),
         (scaled("3").replace("abc", "fi"), scaled("3").replace("abc", "f<!-- -->i")),
+        // 位置を書いた字と、倍率のある所の要素の頭の字は、前の字と結ばない（合字のある書体で）
+        (mplus("", "fi"), mplus("x='0 30'", "fi")),
+        (small(mplus("", "fi")), small(mplus("", "f<tspan>i</tspan>"))),
         (t("", "a<tspan>b</tspan>"), t("", "a<tspan x='9'>b</tspan>")),
         (t("", "a<tspan x='9'>b</tspan>"), t("", "a<tspan dx='9'>b</tspan>")),
         (t("", "abc"), t("", "ab<tspan>c</tspan>")),
@@ -1562,6 +1566,18 @@ fn boxes_that_overflow_are_not_added() {
     }
 }
 
+/// 幅のない字だけの `text` の箱は、直角に回しても、計算の誤差の幅を持たない。
+#[test]
+fn turned_boxes_stay_thin() {
+    for size in ["10", "33.3", "71.7"] {
+        for turn in ["0", "90", "180", "270", "-90"] {
+            let body = format!("<text x='30' y='20' font-size='{size}' rotate='{turn}'>\u{ad}</text>");
+            let b = boxes(&svg(&body))[0];
+            assert!(!b.has_area() && !b.is_empty(), "{body}：{b:?}");
+        }
+    }
+}
+
 /// feImage の参照先の見える矩形は、`text` 全体の外接矩形を、`text` の線の太さの全部だけ広げたもの。
 #[test]
 fn image_targets_see_the_whole_text() {
@@ -1582,6 +1598,9 @@ fn image_targets_see_the_whole_text() {
         seen("<text id='t' x='10' y='50'>a<tspan stroke='red' stroke-width='3'>bc</tspan></text>"),
         [two.x0, two.y0, two.x1, two.y1]
     );
+    // 面積のない箱は、線があっても足さない
+    let none = seen("<text id='t' x='10' y='50' font-size='0' stroke='red' stroke-width='3'>abc</text>");
+    assert!(none[0] >= none[2] && none[1] >= none[3], "{none:?}");
     let moved = seen("<g id='t' transform='translate(7 0)'><text x='10' y='50'>abc</text></g>");
     assert_eq!(moved, [b.x0 + 7.0, b.y0, b.x1 + 7.0, b.y1]);
 }
