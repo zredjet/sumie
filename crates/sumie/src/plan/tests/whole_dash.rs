@@ -287,6 +287,20 @@ fn holds(src: &str, what: &str) {
     }
 }
 
+fn furthest(a: &str, b: &str) -> u8 {
+    draw(a).iter().zip(draw(b)).map(|(x, y)| x.abs_diff(y)).max().unwrap()
+}
+
+/// つぶれた始めの区間のあとの、長さ 0 の破線：終わりの端は、つぶれた区間でなく閉じの区間の向き。
+#[test]
+fn a_leading_speck_does_not_turn_the_last_cap() {
+    for cap in ["butt", "round", "square"] {
+        let at = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"0 5 1000 7\"");
+        let [a, b] = ["M30 20v.0000001L90 30L50 80z", "M30 20L90 30L50 80z"].map(|d| path(d, &at, ""));
+        assert!(furthest(&a, &b) <= 4, "{cap}");
+    }
+}
+
 /// 行って戻る線の始めの折り返し（180°）で、丸めの残りの 1 + cos θ で割った点を使わない：丸い継ぎ目が欠けず、線の外へ
 /// 棘が出ない。
 #[test]

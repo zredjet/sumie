@@ -1106,8 +1106,14 @@ pub(crate) fn dash_polyline(
             if on {
                 buf.push(at, false)?;
                 // 区間の頭（角）で終わる部分は、前の区間の向きで終わる
-                buf.end_dir =
-                    if u == 0.0 && (k > 0 || closed) { tangent(ring_prev(k, np), 1.0)? } else { tangent(k, u)? };
+                buf.end_dir = if u == 0.0 && closed && k <= lead {
+                    // 部分パスの始めの点（つぶれた始めの区間は飛ばす）：閉じの区間の終わり
+                    tangent(count.saturating_sub(1), 1.0)?
+                } else if u == 0.0 && k > 0 {
+                    tangent(ring_prev(k, np), 1.0)?
+                } else {
+                    tangent(k, u)?
+                };
                 if u > 0.0 {
                     buf.last_ahead = ahead_of(k)?;
                 }
