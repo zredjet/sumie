@@ -915,7 +915,7 @@ pub fn document_parse_cancel(data: &[u8], cancel: &dyn Cancel) -> DocOutcome {
                 out.check = Check::Violation("木の見積もりか要るものが呼ぶたびに違う");
                 return out;
             }
-            // 文字のたどり（木を作る段は、文字を描けるようになるまで `NotYet` で断るので、ここで通す）
+            // 文字のたどり（この対象は書体を渡さず、木を作る段は `TextWithoutFonts` で断るので、ここで通す）
             if d.styles.text && !matches!(b1, Err(Error::Limit(_) | Error::Cancelled)) {
                 match check_flows(&d, cancel) {
                     Ok(peak) => out.peak = out.peak.max(d.held_bytes().saturating_add(peak)),
