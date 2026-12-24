@@ -307,11 +307,13 @@ fn tangents_at_degenerate_points() {
         let (a, b) = ends(d, &flat);
         assert!(near(a, (x, 0.0)) && near(b, (x, 0.0)), "{d} {a:?} {b:?}");
     }
-    // 弦が直径に等しい半円は、始めの角が丸めの平方根だけずれる。つぶしても、端の向きは x の軸に沿う
+    // 弦が直径に等しい半円は、始めの角が丸めの平方根だけずれる（座標が半径より大きいほど大きい。900 倍まで見る）。つぶしても、端の向きは
+    // x の軸に沿う
     for k in 0..2000 {
-        let (x, r) = (f64::from(k % 97) / 10.0, f64::from(k + 1) / 10.0);
+        let r = f64::from(k + 1) / 10.0;
+        let x = f64::from(k % 97) / 10.0 + (f64::from(k % 4) * 300.0 * r).floor();
         for (sweep, s) in [(0, 1.0), (1, 1.0), (0, -1.0), (1, -1.0)] {
-            let d = format!("M{x} 0A{r} {r} 0 1 {sweep} {:.1} 0", x + s * 2.0 * r);
+            let d = format!("M{x:.1} {x:.1}A{r} {r} 0 1 {sweep} {:.1} {x:.1}", x + s * 2.0 * r);
             let (a, b) = ends(&d, &flat);
             assert!(near(a, (s, 0.0)) && near(b, (s, 0.0)), "{d} {a:?} {b:?}");
         }
@@ -340,6 +342,19 @@ fn tangents_at_degenerate_points() {
     for (b, c) in [(Point::new(0.0, 0.9 * n), p), (Point::new(0.0, 0.9 * n), Point::new(0.0, -1.0))] {
         assert_eq!(heading(&PathSeg::Quad(zero, b, c), 0.0, false, false), None);
         assert_eq!(heading(&PathSeg::Quad(zero, b, c), 0.0, true, false), Some(c));
+    }
+    // 弧では、長い径と掃く角（1 まで）の積の 2⁻²⁰ 倍
+    for (turn, n) in [(1.0, -20), (-3.0, -20), (2f64.powi(-10), -30)] {
+        let arc = |q: f64| ArcSeg { c: zero, m: [1.0, 0.0, 0.0, q], theta1: 0.0, dtheta: turn, end: zero };
+        let at = |q: f64| heading(&PathSeg::ArcTo(zero, arc(q * 2f64.powi(n))), 0.0, false, false);
+        assert_eq!((at(1.1), at(0.9)), (Some(Point::new(0.0, turn.signum())), None), "{turn}");
+    }
+    // 半径がとても大きい細い楕円の先の、短い弧（放物線とみなせる。ふくらみは 45、端の傾きは 3）
+    let v = data("M0 0A1e17 1e9 0 0 1 0 60");
+    let (len, _) = ask(&v, &ID, 1.0, &[]).unwrap();
+    let (_, got) = ask(&v, &ID, 1.0, &[0.0, len / 2.0, len]).unwrap();
+    for (g, x) in got.iter().zip([3.0, 0.0, -3.0]) {
+        assert!(dist(g.unwrap().dir, unit_dir(Point::new(x, 1.0)).unwrap()) < 1e-3, "{got:?}");
     }
     // どの 1 点だけが大きくても
     let small = Point::new(0.0, 0.9 * n);
