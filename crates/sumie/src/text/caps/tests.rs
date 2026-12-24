@@ -421,6 +421,18 @@ fn other_languages_use_the_unicode_mapping() {
     }
 }
 
+/// 大文字に写して、結合の記号でなくなる字は下付きのイオタだけで、記号になる字はない（写したあとの字でまとまりを分けるときの約束）。
+#[test]
+fn only_the_iota_subscript_stops_being_a_mark() {
+    let is_mark = |c: char| props(c).category().is_mark();
+    for lang in [CaseLang::Root, CaseLang::Turkic] {
+        let marks = |c: char| upper(c, lang).as_slice().iter().map(|&u| is_mark(u)).collect::<Vec<_>>();
+        let seen: Vec<_> = every_char().filter(|&c| marks(c)[0] != is_mark(c)).collect();
+        assert_eq!(seen, ['\u{345}']);
+        assert_eq!(upper('\u{345}', lang).as_slice(), ['Ι']);
+    }
+}
+
 /// 手間は字の数に比例し、1 度の払いは中止の間隔より小さい。
 #[test]
 fn work_is_linear_and_paid() {

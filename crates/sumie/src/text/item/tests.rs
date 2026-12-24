@@ -360,6 +360,95 @@ fn each_font_is_tried_its_own_way() {
     }
 }
 
+/// 分けて書いた下付きのイオタは、大文字に写すと、前の字と別に書体を選ぶ。前の字だけが先に決まれば、`Ι` のままかは、同じく足りない後ろの字で決め直す
+/// （Chrome 159 で、書体の並び 13 通り × 6 つの文と、乱数の並びの 1,700 文を照らした）。
+#[test]
+fn cased_iotas_choose_their_own_font() {
+    use CapsVariant::{AllSmallCaps, Normal, SmallCaps, Unicase};
+    use CapsWay::{Own, Synthetic};
+    let set = font_set(&[
+        char_font("NoIota", "Regular", 400, "αΑβΒ1 "),
+        char_font("NoBeta", "Regular", 400, "αΑ1 "),
+        char_font("Iota", "Regular", 400, "Ι "),
+        char_font("Mark", "Regular", 400, "\u{345}"),
+        char_font("All", "Regular", 400, "αΑβΒ1 \u{345}Ι\u{342}"),
+        char_font("Marked", "Regular", 400, "αΑβΒ1 \u{345}"),
+        char_font("Capital", "Regular", 400, "αΑβΒ1 Ι\u{342}"),
+        char_font("Real", "Regular", 400, "αβ1 \u{345}"),
+    ]);
+    let ways = [Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Own];
+    let rows: [(&[&str], CapsVariant, &str, &str); 27] = [
+        (&["All"], SmallCaps, "α\u{345}β", "4~^:α\u{345}β"),
+        (&["NoIota", "All"], SmallCaps, "α\u{345}β", "0~^:α|4:\u{345}|0~^:β"),
+        (&["NoIota", "All"], SmallCaps, "α\u{345}\u{345}β", "0~^:α|4:\u{345}\u{345}|0~^:β"),
+        (&["NoIota", "All"], AllSmallCaps, "α\u{345}1", "0~^:α|4~:\u{345}|0~:1"),
+        (&["NoIota", "All"], Normal, "α\u{345}β", "4:α\u{345}|0:β"),
+        (&["NoIota", "All"], Unicase, "α\u{345}β", "4:α\u{345}|0:β"),
+        // 後ろの字も足りなければ、`Ι` のまま一緒に組む。大文字にして変わらない字なら、写さない
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}β", "1~^:α|4~^:\u{345}β"),
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}\u{345}β", "1~^:α|4~^:\u{345}\u{345}β"),
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}1", "1~^:α|4:\u{345}|1:1"),
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}", "1~^:α|4:\u{345}"),
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}|β", "1~^:α|4:\u{345}|4~^:β"),
+        (&["NoBeta", "All"], SmallCaps, "α\u{345}β\u{342}", "1~^:α|4~^:\u{345}β\u{342}"),
+        // 途中の書体が `Ι` か U+0345 だけを持つ
+        (&["NoBeta", "Iota", "All"], SmallCaps, "α\u{345}β", "1~^:α|2~^:\u{345}|4~^:β"),
+        (&["NoIota", "Iota", "All"], SmallCaps, "α\u{345}β", "0~^:α|4:\u{345}|0~^:β"),
+        (&["NoIota", "Mark", "All"], SmallCaps, "α\u{345}β", "0~^:α|3:\u{345}|0~^:β"),
+        // 前の字が後ろの書体へ移っても、`Ι` は前の書体が描く
+        (&["Iota", "All"], SmallCaps, "α\u{345}", "4~^:α|2~^:\u{345}"),
+        (&["Iota", "Real"], SmallCaps, "α\u{345}", "7:α|2~^:\u{345}"),
+        (&["Capital", "All"], SmallCaps, "α\u{342}\u{345}", "6~^:α\u{342}\u{345}"),
+        // 残りの書体になければ、並びの頭から
+        (&["Marked", "Capital"], SmallCaps, "α\u{345}β", "5~^:α|5:\u{345}|5~^:β"),
+        // 写さない書体は、まとまりの全部を 1 つに描く
+        (&["Real", "All"], SmallCaps, "α\u{345}β", "7:α\u{345}β"),
+        (&["NoIota", "Real"], SmallCaps, "α\u{345}β", "0~^:α|7:\u{345}|0~^:β"),
+        // 並びの頭のイオタは、後ろの字に従う
+        (&["NoIota", "All"], SmallCaps, "\u{345}β", "4:\u{345}|0~^:β"),
+        (&["NoBeta", "All"], SmallCaps, "\u{345}β", "4~^:\u{345}β"),
+        (&["Real", "All"], SmallCaps, "\u{345}β", "7:\u{345}β"),
+        (&["All"], SmallCaps, "\u{345}1", "4:\u{345}1"),
+        // まとまりが必ず切れる字の後ろでは、写さない
+        (&["All"], SmallCaps, "α\u{200b}\u{345}", "4~^:α|4:\u{200b}\u{345}"),
+        (&["All"], SmallCaps, "α\u{200c}\u{345}", "4~^:α|4:\u{200c}\u{345}"),
+    ];
+    for (families, caps, text, want) in rows {
+        assert_eq!(show_ways(&set, families, caps, &ways, text), want, "{families:?} {caps:?} {text:?}");
+    }
+}
+
+/// U+200C は前の字と別のまとまりで、U+00AD などと同じく、空白の字形を持つ最初の書体に残る（Chrome 159 で、並び 15 通り × 見えない字 11 種）。
+#[test]
+fn joiners_stay_in_the_first_font_with_a_space() {
+    let set = font_set(&[
+        char_font("Other", "Regular", 400, "Q"),
+        char_font("Space", "Regular", 400, "Q "),
+        char_font("Latin", "Regular", 400, "AV "),
+        char_font("Narrow", "Regular", 400, "AV"),
+        char_font("Mark", "Regular", 400, "\u{301}"),
+    ]);
+    let ways = [CapsWay::Own; 5];
+    for hidden in ["\u{200c}", "\u{ad}", "\u{200b}", "\u{2060}", "\u{200c}\u{200c}", "\u{200c}\u{200d}"] {
+        for (families, want) in [
+            (&["Latin"][..], "2:A_V"),
+            (&["Space", "Latin"], "2:A|1:_|2:V"),
+            (&["Other", "Latin"], "2:A_V"),
+            (&["Other", "Space", "Latin"], "2:A|1:_|2:V"),
+            (&["Latin", "Space"], "2:A_V"),
+            // 並びのどの書体にも空白がなければ、前の字の書体
+            (&["Other", "Narrow"], "3:A_V"),
+        ] {
+            let seen = show_ways(&set, families, CapsVariant::Normal, &ways, &format!("A{hidden}V"));
+            assert_eq!(seen, want.replace('_', hidden), "{families:?} {hidden:?}");
+        }
+    }
+    let look = |text: &str| show_ways(&set, &["Space", "Latin", "Mark"], CapsVariant::Normal, &ways, text);
+    // U+200D・U+034F は前の字に付く。U+200C の後ろの記号は、U+200C と 1 つ
+    assert_eq!([look("A\u{200d}V"), look("A\u{34f}V")], ["2:A\u{200d}V", "2:A\u{34f}V"]);
+    assert_eq!(look("A\u{200c}\u{301}V"), "2:A|4:\u{200c}\u{301}|2:V");
+}
+
 /// 並びがどれも当たらず、言語ごとに主な書体が違うとき：前の言語で選んだ答えを使い回さない。
 #[test]
 fn main_fonts_of_two_languages_with_small_caps() {
@@ -1102,6 +1191,11 @@ fn bad_input() {
 /// 手間は字の数に比例する：同じ字の並び・字ごとに違う値の組・種類が毎字替わる文・記号が並ぶ 1 つのまとまり・閉じ括弧の並び。
 #[test]
 fn work_is_linear() {
+    let latin = fonts();
+    let greek = font_set(&[
+        char_font("Greek", "Regular", 400, "αΑ1 "),
+        char_font("Whole", "Regular", 400, "αΑβΒ1 \u{345}\u{342}"),
+    ]);
     let work = |kind: usize, n: usize| {
         let mut doc = Doc::default();
         let styles: Vec<_> = (0..8).map(|k| doc.style(&["Main"], "", |s| s.letter_spacing = f64::from(k))).collect();
@@ -1117,15 +1211,24 @@ fn work_is_linear() {
                 let texts = ["a漢é字".repeat(n / 4), format!("\u{301}{marks}"), format!("a{marks}")];
                 doc.text(small, &texts[kind - 5]);
             }
+            // 分けて書いた下付きのイオタ：1 字ごと・1 つのまとまりに並ぶ・頭から並ぶ・後ろに長いまとまり（`Ι` を持たない書体が前）
+            8..=11 => {
+                let small = doc.style(&["Greek", "Whole"], "", |s| s.caps = CapsVariant::SmallCaps);
+                let iotas = "\u{345}".repeat(n - 1);
+                let long = format!("α\u{345}β{}", "\u{342}".repeat(97));
+                let texts =
+                    ["α\u{345}β1".repeat(n / 4), format!("α{iotas}"), format!("{iotas}β"), long.repeat(n / 100)];
+                doc.text(small, &texts[kind - 8]);
+            }
             _ => doc.text(styles[0], &format!("{}{}", "(「".repeat(n / 4), "」]".repeat(n / 4))),
         }
         assert_eq!(doc.chars.len(), n);
-        with(&doc, &fonts(), false, |_, b| {
+        with(&doc, if kind < 8 { &latin } else { &greek }, false, |_, b| {
             assert!(b.max_spend() < CANCEL_INTERVAL);
             b.work()
         })
     };
-    for kind in 0..8 {
+    for kind in 0..12 {
         let (small, large) = (work(kind, 6_000), work(kind, 24_000));
         assert!(large < small * 9 / 2, "{kind}：{small} {large}");
         assert!(small < 6_000 * 2_500, "{kind}：1 字あたり {}", small / 6_000);

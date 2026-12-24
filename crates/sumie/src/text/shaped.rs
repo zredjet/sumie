@@ -79,7 +79,7 @@ pub(crate) struct RunGlyph {
     /// [`glyph_flags`] のビット
     pub(crate) flags: u16,
     /// まとまりの始めの字（[`super::input::TextInput::chars`] の番号）。同じ番号の続く字形が 1 つのまとまり（位置と回転を一緒に受け、
-    /// `textLength` の配りと字の間の単位になる）。UAX #29 のまとまりとは少し違う（U+200C は自分の番号で始まるなど。
+    /// `textLength` の配りと字の間の単位になる）。UAX #29 のまとまりとは少し違う（U+200C と、大文字に写した下付きのイオタ〔U+0345〕は自分の番号で始まるなど。
     /// `text::normalize::Normalizer::put_cluster`）。`textLength` はどの番号にも配る。`letter-spacing` は、番号の最初の字が BMP の
     /// Default_Ignorable か U+FFFC なら足さない（字形の幅は見ない。Chrome 159）。[`marks::CURSIVE`] の区切りでは、語の間も入る空白の
     /// 番号にだけ足す

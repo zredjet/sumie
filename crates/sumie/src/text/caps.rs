@@ -57,6 +57,16 @@ pub(crate) struct Treat {
     pub(crate) small: bool,
 }
 
+impl Treat {
+    /// 描き方が `way` の書体での、値 `caps` のまとまりの扱い。`changes` は、大文字にすると変わる字か（描き方が分かれない値なら `None`）。
+    pub(crate) fn of(way: CapsWay, caps: CapsVariant, changes: Option<bool>) -> Treat {
+        match changes.filter(|_| way == CapsWay::Synthetic) {
+            Some(changes) => treat(caps, changes),
+            None => Treat { upper: false, small: false },
+        }
+    }
+}
+
 /// 大文字にすると変わる字か。
 pub(crate) fn changes(c: char, lang: CaseLang) -> bool {
     upper(c, lang).changed(c)

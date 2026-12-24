@@ -112,7 +112,7 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 fn items_match_the_plain_reading_1() {
     assert_eq!(
         plain_reading(0x5eed_0a11),
-        ([59_526, 49_194, 23_523, 63_498, 3_439, 1_602, 926, 2_296, 19], 106_177_947)
+        ([59_526, 49_287, 23_491, 63_449, 3_439, 1_602, 925, 2_272, 19], 106_375_884)
     );
 }
 
@@ -120,7 +120,7 @@ fn items_match_the_plain_reading_1() {
 fn items_match_the_plain_reading_2() {
     assert_eq!(
         plain_reading(0x5eed_0a21),
-        ([60_041, 49_433, 23_697, 63_970, 3_338, 1_716, 938, 2_281, 21], 106_221_252)
+        ([60_041, 49_519, 23_649, 63_924, 3_327, 1_716, 939, 2_254, 21], 106_388_489)
     );
 }
 
@@ -128,8 +128,49 @@ fn items_match_the_plain_reading_2() {
 fn items_match_the_plain_reading_3() {
     assert_eq!(
         plain_reading(0x5eed_0a31),
-        ([60_611, 49_743, 23_904, 64_917, 3_448, 1_547, 965, 2_451, 29], 107_505_858)
+        ([60_611, 49_838, 23_870, 64_878, 3_445, 1_547, 965, 2_431, 29], 107_689_662)
     );
+}
+
+/// 分けて書いた下付きのイオタと見えない字の、書体ごとの分け直し：少ない字を、書体 1〜5 個の集まりと並びで引く。
+#[test]
+fn iotas_match_the_plain_reading() {
+    const LETTERS: [char; 16] = [
+        'α', 'β', 'ω', '1', ' ', '\u{345}', '\u{345}', '\u{345}', '\u{342}', '\u{313}', '\u{200c}', '\u{200b}',
+        '\u{ad}', 'Ω', 'α', 'ᾳ',
+    ];
+    const HELD: &str = "αΑβΒωΩ1 Ι\u{345}\u{342}\u{313}ᾳ";
+    const NAMES: [&str; 5] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"];
+    let mut rng = ChaCha::from_u64(0x5eed_0a13);
+    let mut all = [0; 4];
+    for k in 0..4_000 {
+        let mut pick = |n: usize| usize::try_from(rng.below(n as u64)).unwrap();
+        let faces = pick(5) + 1;
+        let files = NAMES[..faces].iter().map(|name| {
+            let few = pick(3);
+            let held: String = HELD.chars().filter(|_| pick(4) > few).collect();
+            char_font(name, "Regular", 400, &format!("{held}Q")).build()
+        });
+        let files: Vec<_> = files.collect();
+        let span = ItemCaseSpan {
+            families: (0..=pick(4)).map(|_| (NAMES[pick(faces)], false)).collect(),
+            weight: 400.0,
+            slope: SelectSlope::Normal,
+            language: ["", "el"][pick(2)],
+            caps: [1, 1, 1, 2, 3, 4, 5, 0][pick(8)],
+            text: (0..=pick(8)).map(|_| LETTERS[pick(LETTERS.len())]).collect(),
+            placed: (0..8).filter(|_| pick(24) == 0).collect(),
+            ..long_case("a", 1).1.spans[0].clone()
+        };
+        let fallback = (0..pick(3)).map(|_| NAMES[pick(faces)]).collect();
+        let case = ItemCase { spans: vec![span], fallback, ..ItemCase::default() };
+        let o = check_case(&format!("{k} 件目"), &font_set(&files), &case);
+        for (sum, n) in all.iter_mut().zip([o.chars, o.clusters, o.items, o.small]) {
+            *sum += n;
+        }
+    }
+    // 字・まとまり・区切り・縮めた大文字の区切り
+    assert_eq!(all, [17_805, 14_583, 8_740, 2_475]);
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {

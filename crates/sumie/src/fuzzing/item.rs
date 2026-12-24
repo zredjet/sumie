@@ -1,6 +1,8 @@
 //! 組版の区切りと正規化（M5 の単位 H）の確かめ（[`shape_items`]）と、道具が答えを読む口（[`text_items`]）。
 
-use super::{Check, FontQuery, FontSlope, NaiveFonts, ShapeInput, ShapedGlyph, naive_seen, query_families};
+use super::{
+    Check, FontQuery, FontSlope, NaiveCluster, NaiveFonts, ShapeInput, ShapedGlyph, naive_seen, query_families,
+};
 use crate::budget::{Budget, CANCEL_INTERVAL};
 use crate::cancel::{Cancel, Never};
 use crate::cost;
@@ -992,6 +994,7 @@ fn same_content(input: &TextInput<'_>, a: &TextStyle, b: &TextStyle) -> bool {
 #[derive(Debug, Clone, Copy)]
 struct Before {
     face: u32,
+    substitute: bool,
     /// 大文字に写すか・縮めるか
     how: (bool, bool),
     way: CapsWay,
@@ -1011,6 +1014,201 @@ struct ItemMarks {
 }
 
 impl Plain for ItemMarks {}
+
+/// まとまりを、書体ごとに分け直した 1 つ。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct GroupPart {
+    end: u32,
+    face: u32,
+    /// 足りないもの（[`NaiveFonts::pick`]）
+    missing: u32,
+    substitute: bool,
+    /// 大文字にすると変わる字で始まるか（描き方が分かれない値なら 2）
+    turns: u8,
+}
+
+impl Plain for GroupPart {}
+
+/// まとまり 1 つの書体の、覚えを使わない選び直し。
+struct Choice<'x, 'i, 'b> {
+    budget: &'b Budget<'b>,
+    input: &'x TextInput<'i>,
+    cased: Option<&'x CasedText<'b>>,
+    fonts: &'x NaiveFonts<'x, 'b>,
+    own: MVec<'b, u32>,
+    /// 書体が、大文字に写して縮めて描くか
+    synthetic: &'x dyn Fn(u32) -> bool,
+    lang: &'x [u8],
+    /// 大文字に写す値か
+    uppers: bool,
+}
+
+impl<'b> Choice<'_, '_, 'b> {
+    fn plain_chars(&self, range: TextRange, out: &mut MVec<'b, char>) -> Result<(), Error> {
+        out.clear();
+        for c in range.of(self.input.chars) {
+            out.push(c.c)?;
+        }
+        Ok(())
+    }
+
+    /// 合成する書体が描く字。
+    fn chars_of_case(&self, range: TextRange, turns: Option<bool>, out: &mut MVec<'b, char>) -> Result<(), Error> {
+        match self.cased.filter(|_| self.uppers && turns == Some(true)) {
+            Some(cased) => {
+                out.clear();
+                for c in cased.within(range) {
+                    out.push(c.c)?;
+                }
+                Ok(())
+            }
+            None => self.plain_chars(range, out),
+        }
+    }
+
+    /// 書体 `f` が `range` の全部を持つか。
+    fn holds_range(&self, f: u32, range: TextRange, turns: bool) -> Result<bool, Error> {
+        let mut chars = MVec::new(self.budget);
+        if turns {
+            self.chars_of_case(range, Some(true), &mut chars)?
+        } else {
+            self.plain_chars(range, &mut chars)?
+        };
+        Ok(self.fonts.meets(f, &NaiveCluster::new(self.budget, chars.as_slice())?, 1))
+    }
+
+    /// 写さない書体は `whole`、写す書体は `head` を持つかで選ぶ。
+    fn pick_naively(&self, whole: TextRange, head: TextRange, turns: Option<bool>) -> Result<(u32, bool, u32), Error> {
+        let (mut plain, mut cased) = (MVec::new(self.budget), MVec::new(self.budget));
+        self.plain_chars(whole, &mut plain)?;
+        self.chars_of_case(head, turns, &mut cased)?;
+        self.fonts.pick_by([plain.as_slice(), cased.as_slice()], self.synthetic)
+    }
+
+    /// `font-family` の並びの何番目か（並びになければ、いちばん後ろ）。
+    fn own_place(&self, (face, _, missing): (u32, bool, u32)) -> u32 {
+        let found = (0u32..).zip(self.own.as_slice()).find(|(_, f)| **f == face && missing != 2);
+        found.map_or(u32::MAX, |(k, _)| k)
+    }
+
+    /// `at` の後ろで、`range` の中の初めの下付きのイオタ。
+    fn next_iota(&self, range: TextRange, at: u32) -> Option<u32> {
+        let mut all = (range.from..).zip(range.of(self.input.chars));
+        all.find(|(k, c)| *k >= at && c.c == '\u{345}').map(|(k, _)| k)
+    }
+
+    /// まとまり `group` を分ける。`next` は続けて組む次のまとまりの終わり、`before` は続けて組む前のまとまり。
+    fn split_group(
+        &self,
+        group: TextRange,
+        turns: Option<bool>,
+        next: Option<u32>,
+        before: Option<Before>,
+        out: &mut MVec<'b, GroupPart>,
+    ) -> Result<Option<&'static str>, Error> {
+        let budget = self.budget;
+        let mut add_piece = |end: u32, (face, substitute, missing): (u32, bool, u32), turns: Option<bool>| {
+            out.push(GroupPart { end, face, missing, substitute, turns: turns.map_or(2, u8::from) })
+        };
+        if !group.of(self.input.chars).iter().any(|c| naive_seen(c.c)) {
+            // 見えない字だけなら、空白の字形を持つ初めの書体、なければ前の字の書体
+            let space = NaiveCluster::new(budget, &[' '])?;
+            let listed = self.own.as_slice().iter().find(|f| self.fonts.meets(**f, &space, 1));
+            let before = before.map_or((self.fonts.main, false), |b| (b.face, b.substitute));
+            let (face, substitute) = listed.map_or(before, |f| (*f, false));
+            add_piece(group.to, (face, substitute, 0), turns)?;
+            return Ok(None);
+        }
+        if self.uppers && turns == Some(true) {
+            let Some(cased) = self.cased else {
+                return Ok(Some("大文字に写す字があるのに、写したものがない"));
+            };
+            // ギリシャ語でなければ、字ごとの写しをつないだもの
+            if !self.lang.get(..2).is_some_and(|l| l.eq_ignore_ascii_case(b"el")) {
+                let mut plain = MVec::new(budget);
+                for c in group.of(self.input.chars) {
+                    plain.append_slice(upper(c.c, CaseLang::of(self.lang)).as_slice())?;
+                }
+                if !plain.as_slice().iter().copied().eq(cased.within(group).iter().map(|c| c.c)) {
+                    return Ok(Some("大文字に写した字が、字ごとの写しと違う"));
+                }
+            }
+        }
+        // 大文字に写す書体が描くなら、下付きのイオタの前で切れる（続きの頭のものは、前の字に付いたまま）
+        let first = self.next_iota(group, group.from.saturating_add(u32::from(before.is_some())));
+        let Some(first) = first.filter(|_| self.uppers && turns == Some(true)) else {
+            add_piece(group.to, self.pick_naively(group, group, turns)?, turns)?;
+            return Ok(None);
+        };
+        let part = |from: u32| {
+            let to = self.next_iota(group, from.saturating_add(1)).unwrap_or(group.to);
+            TextRange { from, to }
+        };
+        let any = |f: u32, range: TextRange| self.holds_range(f, range, (self.synthetic)(f));
+        let small = |f: u32, range: TextRange| Ok::<_, Error>((self.synthetic)(f) && self.holds_range(f, range, true)?);
+        // 並びの `from` 番目から `to` 番目までで、`test` が真の初めの書体
+        let find = |from: u32, to: u32, test: &dyn Fn(u32) -> Result<bool, Error>| -> Result<Option<u32>, Error> {
+            for (k, &f) in (0u32..).zip(self.own.as_slice()) {
+                if from <= k && k <= to && test(f)? {
+                    return Ok(Some(f));
+                }
+            }
+            Ok(None)
+        };
+        let mut place = 0;
+        if first > group.from {
+            let head = TextRange { from: group.from, to: first };
+            let mut pick = self.pick_naively(group, head, turns)?;
+            if !(self.synthetic)(pick.0) {
+                // まとまりの全部を写さずに描く書体より前に、`Ι` を描く書体があれば、前の字だけで選び直す
+                let before = self.own_place(pick).checked_sub(1);
+                let earlier = before.map(|to| find(0, to, &|f| small(f, part(first)))).transpose()?.flatten();
+                if earlier.is_none() {
+                    add_piece(group.to, pick, turns)?;
+                    return Ok(None);
+                }
+                pick = self.pick_naively(head, head, turns)?;
+            }
+            add_piece(first, pick, turns)?;
+            place = self.own_place(pick);
+        }
+        // `Ι` のまま探す終わり：次のまとまりも大文字にすると変わる字なら、それを描く書体まで
+        let mut limit = place;
+        if let Some(next) = next.map(|to| TextRange { from: group.to, to }) {
+            let head = next.of(self.input.chars).first();
+            if head.is_some_and(|c| upper(c.c, CaseLang::of(self.lang)).as_slice() != [c.c]) {
+                let cut = self.next_iota(next, next.from.saturating_add(1)).unwrap_or(next.to);
+                let pick = self.pick_naively(next, TextRange { from: next.from, to: cut }, Some(true))?;
+                limit = limit.max(self.own_place(pick));
+            }
+        }
+        let mut from = first;
+        while from < group.to {
+            let here = part(from);
+            let mut turned = true;
+            let mut found = if first > group.from {
+                find(0, place, &|f| small(f, here))?
+            } else {
+                find(0, place, &|f| any(f, here))?
+            };
+            if found.is_none() {
+                found = find(place.saturating_add(1), limit, &|f| any(f, here))?.filter(|_| limit > place);
+            }
+            if found.is_none() && limit != u32::MAX {
+                turned = false;
+                found = find(limit.saturating_add(1), u32::MAX, &|f| self.holds_range(f, here, false))?;
+            }
+            let pick = match found {
+                Some(f) => (f, false, 0),
+                None => self.pick_naively(here, here, Some(turned))?,
+            };
+            add_piece(here.to, pick, Some(turned))?;
+            from = here.to;
+        }
+        Ok(None)
+    }
+}
 
 /// 区切りを、まとまりごとに別の書き方で選び直した答えと照らす。
 fn check_items<'b>(
@@ -1040,14 +1238,18 @@ fn check_items<'b>(
         let mut found = MVec::new(budget);
         clusters(budget, input.chars.get(from..to).unwrap_or(&[]).iter().map(|c| c.c), &mut found)?;
         for c in found.as_slice() {
-            want.push(u32::try_from(from).unwrap_or(u32::MAX).saturating_add(c.end))?;
+            // U+200C の前でも切る
+            let number = |n: u32| u32::try_from(from).unwrap_or(u32::MAX).saturating_add(n);
+            for at in number(c.start).saturating_add(1)..number(c.end) {
+                if usize::try_from(at).ok().and_then(|k| input.chars.get(k)).is_some_and(|c| c.c == '\u{200c}') {
+                    want.push(at)?;
+                }
+            }
+            want.push(number(c.end))?;
         }
         from = to;
     }
     let all = built.items.clusters.as_slice();
-    if all.len() != want.len() || all.iter().zip(want.as_slice()).any(|(c, &w)| c.end != w) {
-        return Ok(Some("まとまりが、切れ目ごとに UAX #29 で分けた答えと違う"));
-    }
     // 文字の種類の境（まとまりの途中に来たら、次のまとまりの頭）
     let mut edges: MVec<'b, u32> = MVec::new(budget);
     let mut ends = want.as_slice().iter().copied();
@@ -1074,18 +1276,16 @@ fn check_items<'b>(
     // 前のまとまりの、組む字
     let mut old: MVec<'b, char> = MVec::new(budget);
     let (mut start, mut item_no, mut chars) = (0usize, 0usize, MVec::new(budget));
-    for (k, c) in all.iter().enumerate() {
-        let end = usize::try_from(c.end).unwrap_or(usize::MAX);
+    let mut built_clusters = (0usize..).zip(all);
+    for (no, &group_end) in want.as_slice().iter().enumerate() {
+        let group_from = start;
+        let group_to = usize::try_from(group_end).unwrap_or(usize::MAX);
         let script = scripts.iter().find(|r| usize::try_from(r.end).is_ok_and(|e| e > start)).map(|r| r.script);
         let script = script.unwrap_or(Script::COMMON);
-        let group = input.chars.get(start..end).unwrap_or(&[]);
+        let group = input.chars.get(start..group_to).unwrap_or(&[]);
         let Some(style) = group.first().and_then(|c| input.style(c.style)) else {
             return Ok(Some("まとまりの字か値の組が引けない"));
         };
-        chars.clear();
-        for c in group {
-            chars.push(c.c)?;
-        }
         let mut selector = FontSelector::new(budget, set, lists.all());
         let spec = input.spec(style, cjk_lang(budget, input.lang(style))?);
         let font = selector.font(&spec)?;
@@ -1106,158 +1306,175 @@ fn check_items<'b>(
             }
         }
         let plain = matches!(style.caps, CapsVariant::Normal | CapsVariant::TitlingCaps);
+        // 続きの途中の、記号で始まるまとまり（必ず切れる字の後ろ）は、写さない
+        let follows = !is_cut(start) && group.first().is_some_and(|c| props(c.c).category().is_mark());
         let turns = input.chars.get(lead).filter(|_| style.synth_caps && !plain);
-        let turns = turns.map(|c| upper(c.c, lang).as_slice() != [c.c]);
+        let turns = turns.map(|c| !follows && upper(c.c, lang).as_slice() != [c.c]);
         let way_in = |f: u32| match pretend_caps(CapsQuery { face: FaceNo(f), script, caps: style.caps }) {
             _ if plain => CapsWay::Own,
             CapsWay::Borrowed if style.caps == CapsVariant::Unicase && style.synth_caps => CapsWay::Synthetic,
             way => way,
         };
-        // 合成する書体なら、大文字に写す字
-        let mut cased_chars: MVec<'b, char> = MVec::new(budget);
-        if turns == Some(true) && style.caps != CapsVariant::Unicase {
-            let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-            let range = TextRange { from: number(start), to: number(end) };
-            let Some(cased) = &cased else {
-                return Ok(Some("大文字に写す字があるのに、写したものがない"));
-            };
-            for c in cased.within(range) {
-                cased_chars.push(c.c)?;
+        let next = want.as_slice().get(no.saturating_add(1)).filter(|_| !is_cut(group_to));
+        // 2 度書いた家は、初めの 1 度だけ試す
+        let mut own: MVec<'b, u32> = MVec::new(budget);
+        for &f in fonts.own_faces()?.as_slice() {
+            if !own.as_slice().contains(&f) {
+                own.push(f)?;
             }
-            // ギリシャ語でなければ、字ごとの写しをつないだもの
-            if !input.lang(style).get(..2).is_some_and(|l| l.eq_ignore_ascii_case(b"el")) {
-                let mut plain = MVec::new(budget);
-                for c in group {
-                    plain.append_slice(upper(c.c, lang).as_slice())?;
-                }
-                if plain.as_slice() != cased_chars.as_slice() {
-                    return Ok(Some("大文字に写した字が、字ごとの写しと違う"));
-                }
-            }
-        } else {
-            cased_chars.append_slice(chars.as_slice())?;
         }
-        let texts = [chars.as_slice(), cased_chars.as_slice()];
-        let (face, substitute, missing) = fonts.pick_by(texts, &|f| way_in(f) == CapsWay::Synthetic)?;
-        let way = way_in(face);
-        // （大文字に写す、縮める）
-        let own = turns.filter(|_| way == CapsWay::Synthetic);
-        let (big, small) = match (style.caps, own) {
-            (CapsVariant::SmallCaps | CapsVariant::PetiteCaps, Some(changes)) => (changes, changes),
-            (CapsVariant::AllSmallCaps | CapsVariant::AllPetiteCaps, Some(changes)) => (changes, true),
-            (CapsVariant::Unicase, Some(changes)) => (false, !changes),
-            _ => (false, false),
+        let choice = Choice {
+            budget,
+            input,
+            cased: cased.as_ref(),
+            fonts: &fonts,
+            own,
+            synthetic: &|f| way_in(f) == CapsWay::Synthetic,
+            lang: input.lang(style),
+            uppers: style.synth_caps && !plain && style.caps != CapsVariant::Unicase,
         };
-        let shaped = if big { cased_chars.as_slice() } else { chars.as_slice() };
-        // `font-family` の並びでの順（並びにない書体は、いちばん後ろ）
-        let own_faces = fonts.own_faces()?;
-        let rank = (0u32..).zip(own_faces.as_slice()).find(|(_, f)| **f == face).map_or(u32::MAX, |(k, _)| k);
-        let tried = if missing == 2 { u32::MAX } else { rank };
-        let now = Before { face, how: (big, small), way, turns, tried, rank };
-        // 書体のほかは続けて組める、前のまとまり
-        let near = last.filter(|b| {
-            let turned = b.turns.zip(turns).is_some_and(|(a, b)| a != b);
-            !is_cut(start) && (turned || b.face != face || b.how == now.how)
-        });
-        let near = match near {
-            // 大文字にすると変わる字と変わらない字の間は、先に決まる書体までに試した書体が、どれも値の feature を持つときだけ続く
-            Some(b) if b.turns.zip(turns).is_some_and(|(a, b)| a != b) => {
-                let known = b.tried.min(now.tried);
-                let mut faces = (0u32..).zip(own_faces.as_slice());
-                let lacks = faces.find(|(_, f)| way_in(**f) != CapsWay::Own).is_some_and(|(k, _)| k <= known);
-                let outside = known == u32::MAX && [b.way, way].iter().any(|w| *w != CapsWay::Own);
-                near.filter(|_| !lacks && !outside)
-            }
-            near => near,
-        };
-        let joined = last.is_none() || near.is_some_and(|b| b.face == face);
-        if !joined {
-            item_no = item_no.saturating_add(1);
+        let group = TextRange { from: u32::try_from(start).unwrap_or(u32::MAX), to: group_end };
+        let mut pieces: MVec<'b, GroupPart> = MVec::new(budget);
+        if let Some(what) =
+            choice.split_group(group, turns, next.copied(), last.filter(|_| !is_cut(start)), &mut pieces)?
+        {
+            return Ok(Some(what));
         }
-        if !joined || last.is_none() {
-            opens.push(u8::from(near.is_none()))?;
-            ways.push(way as u8)?;
-        }
-        if let Some(b) = near.filter(|_| !joined) {
-            // 並びの前の書体の側が、隣も組む。並びにない書体どうしなら、もう 1 つの書体も持つまとまりを描く書体が前
-            let all_in = |f: u32, chars: &[char]| -> Result<bool, Error> {
-                let mut all = true;
-                for &c in chars.iter().filter(|c| naive_seen(**c)) {
-                    all &= set.has(budget, FaceNo(f), c)?;
-                }
-                Ok(all)
+        for piece in pieces.as_slice() {
+            let GroupPart { face, substitute, missing, .. } = *piece;
+            let turns = (piece.turns < 2).then_some(piece.turns == 1);
+            let Some((k, c)) = built_clusters.next().filter(|(_, c)| c.end == piece.end) else {
+                return Ok(Some("まとまりが、切れ目ごとに UAX #29 で分け、書体ごとに分け直した答えと違う"));
             };
-            let first = if b.rank != now.rank {
-                Some(b.rank < now.rank)
-            } else if all_in(face, old.as_slice())? {
-                Some(true)
-            } else {
-                all_in(b.face, shaped)?.then_some(false)
+            let end = usize::try_from(c.end).unwrap_or(usize::MAX);
+            let range = TextRange { from: u32::try_from(start).unwrap_or(u32::MAX), to: c.end };
+            let group = range.of(input.chars);
+            choice.plain_chars(range, &mut chars)?;
+            let mut cased_chars: MVec<'b, char> = MVec::new(budget);
+            choice.chars_of_case(range, turns, &mut cased_chars)?;
+            let way = way_in(face);
+            // （大文字に写す、縮める）
+            let own = turns.filter(|_| way == CapsWay::Synthetic);
+            let (big, small) = match (style.caps, own) {
+                (CapsVariant::SmallCaps | CapsVariant::PetiteCaps, Some(changes)) => (changes, changes),
+                (CapsVariant::AllSmallCaps | CapsVariant::AllPetiteCaps, Some(changes)) => (changes, true),
+                (CapsVariant::Unicase, Some(changes)) => (false, !changes),
+                _ => (false, false),
             };
-            if first == Some(true) {
-                match sides.last_mut() {
-                    Some(b) => *b |= 2,
-                    None => return Ok(Some("前の区切りがない")),
+            let shaped = if big { cased_chars.as_slice() } else { chars.as_slice() };
+            // `font-family` の並びでの順（並びにない書体は、いちばん後ろ）
+            let own_faces = fonts.own_faces()?;
+            let rank = (0u32..).zip(own_faces.as_slice()).find(|(_, f)| **f == face).map_or(u32::MAX, |(k, _)| k);
+            let tried = if missing == 2 { u32::MAX } else { rank };
+            let now = Before { face, substitute, how: (big, small), way, turns, tried, rank };
+            // 書体のほかは続けて組める、前のまとまり
+            let near = last.filter(|b| {
+                let turned = b.turns.zip(turns).is_some_and(|(a, b)| a != b);
+                (start > group_from || !is_cut(start)) && (turned || b.face != face || b.how == now.how)
+            });
+            let near = match near {
+                // 大文字にすると変わる字と変わらない字の間は、先に決まる書体までに試した書体が、どれも値の feature を持つときだけ続く
+                Some(b) if b.turns.zip(turns).is_some_and(|(a, b)| a != b) => {
+                    let known = b.tried.min(now.tried);
+                    let mut faces = (0u32..).zip(own_faces.as_slice());
+                    let lacks = faces.find(|(_, f)| way_in(**f) != CapsWay::Own).is_some_and(|(k, _)| k <= known);
+                    let outside = known == u32::MAX && [b.way, way].iter().any(|w| *w != CapsWay::Own);
+                    near.filter(|_| !lacks && !outside)
+                }
+                near => near,
+            };
+            let joined = last.is_none() || near.is_some_and(|b| b.face == face);
+            if !joined {
+                item_no = item_no.saturating_add(1);
+            }
+            if !joined || last.is_none() {
+                opens.push(u8::from(near.is_none()))?;
+                ways.push(way as u8)?;
+            }
+            if let Some(b) = near.filter(|_| !joined) {
+                // 並びの前の書体の側が、隣も組む。並びにない書体どうしなら、もう 1 つの書体も持つまとまりを描く書体が前
+                let all_in = |f: u32, chars: &[char]| -> Result<bool, Error> {
+                    let mut all = true;
+                    for &c in chars.iter().filter(|c| naive_seen(**c)) {
+                        all &= set.has(budget, FaceNo(f), c)?;
+                    }
+                    Ok(all)
+                };
+                let first = if b.rank != now.rank {
+                    Some(b.rank < now.rank)
+                } else if all_in(face, old.as_slice())? {
+                    Some(true)
+                } else {
+                    all_in(b.face, shaped)?.then_some(false)
+                };
+                if first == Some(true) {
+                    match sides.last_mut() {
+                        Some(b) => *b |= 2,
+                        None => return Ok(Some("前の区切りがない")),
+                    }
+                }
+                sides.push(u8::from(first == Some(false)))?;
+            } else if sides.len() <= item_no {
+                sides.push(0)?;
+            }
+            let is_joining = |c: &char| props(*c).category().is_mark();
+            let found = u32::try_from(shaped.iter().filter(|c| is_joining(c)).count()).unwrap_or(u32::MAX);
+            match ranks.as_mut_slice().get_mut(item_no) {
+                Some(rank) => rank.marks = rank.marks.saturating_add(found),
+                None => {
+                    let head = u32::from(shaped.first().is_some_and(is_joining));
+                    ranks.push(ItemMarks { rank: now.rank, marks: found, head })?;
                 }
             }
-            sides.push(u8::from(first == Some(false)))?;
-        } else if sides.len() <= item_no {
-            sides.push(0)?;
-        }
-        let is_joining = |c: &char| props(*c).category().is_mark();
-        let found = u32::try_from(shaped.iter().filter(|c| is_joining(c)).count()).unwrap_or(u32::MAX);
-        match ranks.as_mut_slice().get_mut(item_no) {
-            Some(rank) => rank.marks = rank.marks.saturating_add(found),
-            None => {
-                let head = u32::from(shaped.first().is_some_and(is_joining));
-                ranks.push(ItemMarks { rank: now.rank, marks: found, head })?;
+            old.clear();
+            old.append_slice(shaped)?;
+            last = Some(now);
+            let missing = [Missing::Nothing, Missing::Marks, Missing::Base].get(usize::try_from(missing).unwrap_or(0));
+            let (face, Some(&missing)) = (FaceNo(face), missing) else {
+                return Ok(Some("足りないものの番号が違う"));
+            };
+            let Some(item) = built.items.items.get(item_no) else { return Ok(Some("区切りの数が足りない")) };
+            let inside = usize::try_from(item.clusters.from).is_ok_and(|a| a <= k)
+                && usize::try_from(item.clusters.to).is_ok_and(|b| k < b);
+            if !inside {
+                return Ok(Some("区切りの境が、まとまりごとに見た答えと違う"));
             }
+            if (item.face, c.missing()) != (face, missing) {
+                return Ok(Some("区切りの書体が、覚えを捨てて選んだ答えと違う"));
+            }
+            if item.substitute != substitute {
+                return Ok(Some("代わりの書体かの印が、まとまりごとに探した答えと違う"));
+            }
+            // 区切りの値の組は、初めの字のもの
+            let head = usize::try_from(item.chars.from).ok().and_then(|k| input.chars.get(k));
+            if head.is_none_or(|c| c.style != item.style) {
+                return Ok(Some("区切りの値の組の番号が、初めの字のものでない"));
+            }
+            if (item.script, item.upper) != (script, big) {
+                return Ok(Some("区切りの種類か、大文字の扱いが違う"));
+            }
+            let mut found = synthesis(style, &selector, &font, face);
+            for (mark, on) in [
+                (marks::SMALL, small),
+                (marks::WARN_COMPLEX, COMPLEX.contains(&script)),
+                (marks::CURSIVE, CURSIVE.contains(&script)),
+                (marks::LATER_BIDI, group.iter().any(|c| props(c.c).rtl())),
+            ] {
+                found |= if on { mark } else { 0 };
+            }
+            for (k, c) in (1usize..).zip(group) {
+                let color = in_color(c.c, props(c.c).pictographic(), group.get(k).map(|n| n.c));
+                found |= if color { marks::WARN_EMOJI } else { 0 };
+            }
+            match wanted.get_mut(item_no) {
+                Some(all) => *all |= found,
+                None => wanted.push(found)?,
+            }
+            start = end;
         }
-        old.clear();
-        old.append_slice(shaped)?;
-        last = Some(now);
-        let missing = [Missing::Nothing, Missing::Marks, Missing::Base].get(usize::try_from(missing).unwrap_or(0));
-        let (face, Some(&missing)) = (FaceNo(face), missing) else {
-            return Ok(Some("足りないものの番号が違う"));
-        };
-        let Some(item) = built.items.items.get(item_no) else { return Ok(Some("区切りの数が足りない")) };
-        let inside = usize::try_from(item.clusters.from).is_ok_and(|a| a <= k)
-            && usize::try_from(item.clusters.to).is_ok_and(|b| k < b);
-        if !inside {
-            return Ok(Some("区切りの境が、まとまりごとに見た答えと違う"));
-        }
-        if (item.face, c.missing()) != (face, missing) {
-            return Ok(Some("区切りの書体が、覚えを捨てて選んだ答えと違う"));
-        }
-        if item.substitute != substitute {
-            return Ok(Some("代わりの書体かの印が、まとまりごとに探した答えと違う"));
-        }
-        // 区切りの値の組は、初めの字のもの
-        let head = usize::try_from(item.chars.from).ok().and_then(|k| input.chars.get(k));
-        if head.is_none_or(|c| c.style != item.style) {
-            return Ok(Some("区切りの値の組の番号が、初めの字のものでない"));
-        }
-        if (item.script, item.upper) != (script, big) {
-            return Ok(Some("区切りの種類か、大文字の扱いが違う"));
-        }
-        let mut found = synthesis(style, &selector, &font, face);
-        for (mark, on) in [
-            (marks::SMALL, small),
-            (marks::WARN_COMPLEX, COMPLEX.contains(&script)),
-            (marks::CURSIVE, CURSIVE.contains(&script)),
-            (marks::LATER_BIDI, group.iter().any(|c| props(c.c).rtl())),
-        ] {
-            found |= if on { mark } else { 0 };
-        }
-        for (k, c) in (1usize..).zip(group) {
-            let color = in_color(c.c, props(c.c).pictographic(), group.get(k).map(|n| n.c));
-            found |= if color { marks::WARN_EMOJI } else { 0 };
-        }
-        match wanted.get_mut(item_no) {
-            Some(all) => *all |= found,
-            None => wanted.push(found)?,
-        }
-        start = end;
+    }
+    if built_clusters.next().is_some() {
+        return Ok(Some("まとまりの数が多い"));
     }
     if item_no.saturating_add(usize::from(!all.is_empty())) != built.items.items.len() {
         return Ok(Some("区切りの数が多い"));
