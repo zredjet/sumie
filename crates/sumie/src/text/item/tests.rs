@@ -375,9 +375,10 @@ fn cased_iotas_choose_their_own_font() {
         char_font("Marked", "Regular", 400, "αΑβΒ1 \u{345}"),
         char_font("Capital", "Regular", 400, "αΑβΒ1 Ι\u{342}"),
         char_font("Real", "Regular", 400, "αβ1 \u{345}"),
+        char_font("Beta", "Regular", 400, "βΒ \u{345}"),
     ]);
-    let ways = [Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Own];
-    let rows: [(&[&str], CapsVariant, &str, &str); 27] = [
+    let ways = [Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Own, Synthetic];
+    let rows: [(&[&str], CapsVariant, &str, &str); 30] = [
         (&["All"], SmallCaps, "α\u{345}β", "4~^:α\u{345}β"),
         (&["NoIota", "All"], SmallCaps, "α\u{345}β", "0~^:α|4:\u{345}|0~^:β"),
         (&["NoIota", "All"], SmallCaps, "α\u{345}\u{345}β", "0~^:α|4:\u{345}\u{345}|0~^:β"),
@@ -401,6 +402,11 @@ fn cased_iotas_choose_their_own_font() {
         (&["Capital", "All"], SmallCaps, "α\u{342}\u{345}", "6~^:α\u{342}\u{345}"),
         // 残りの書体になければ、並びの頭から
         (&["Marked", "Capital"], SmallCaps, "α\u{345}β", "5~^:α|5:\u{345}|5~^:β"),
+        // 後ろの字を前の書体が描いても、残りの書体は、前の字を描いた書体の後ろから
+        (&["Beta", "Mark", "NoIota"], SmallCaps, "α\u{345}β", "0~^:α|8:\u{345}|8~^:β"),
+        // 後ろのまとまりは、`x` の付いた記号の前で終わる
+        (&["NoBeta", "Beta", "All"], SmallCaps, "α\u{345}β\u{342}", "1~^:α|4~^:\u{345}β\u{342}"),
+        (&["NoBeta", "Beta", "All"], SmallCaps, "α\u{345}β|\u{342}", "1~^:α|4:\u{345}|8~^:β|4:\u{342}"),
         // 写さない書体は、まとまりの全部を 1 つに描く
         (&["Real", "All"], SmallCaps, "α\u{345}β", "7:α\u{345}β"),
         (&["NoIota", "Real"], SmallCaps, "α\u{345}β", "0~^:α|7:\u{345}|0~^:β"),

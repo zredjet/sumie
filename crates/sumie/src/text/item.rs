@@ -662,7 +662,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         // 前の字があれば、それを描く書体までは、大文字に写す書体だけを見る（写さない書体は、まとまりの全部を持たない）
         let alone = cut;
         // `Ι` のまま探す、いちばん後ろの順（まだ見ていなければ `None`）
-        let mut limit = (before == NO_PLACE).then_some(NO_PLACE);
+        let mut limit = None;
         let mut from = rest.from;
         while from < rest.to {
             let part = self.fill(TextRange { from, to: rest.to })?;
