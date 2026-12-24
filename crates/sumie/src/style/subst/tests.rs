@@ -406,7 +406,7 @@ fn late_values_follow_the_property() {
         let all = Span { start: 0, end: v.len() as u32 };
         for name in PROPS.split(' ') {
             let p = prop(lookup_css(name.as_bytes()).unwrap()).unwrap();
-            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE, true), viewport };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE, true), numbers: p.unitless, viewport };
             let got = reads(Some(p.kind), v.as_bytes(), all, cx, &budget).unwrap()
                 || match late(Some(p.kind), v.as_bytes(), all, viewport, &mut out, &budget).unwrap() {
                     Late::No => false,

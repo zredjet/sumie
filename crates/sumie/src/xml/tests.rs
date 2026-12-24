@@ -943,7 +943,9 @@ fn implied_svg_namespace() {
 #[test]
 fn marks_calls_in_attributes() {
     use crate::css::decl::CALL_VAR;
-    let calls = |dtd: &str, attr: &str| parse(&format!("{dtd}<svg {SVG} {attr}>var(--a)</svg>")).unwrap().calls;
+    use crate::xml::lex::CALL_MATH;
+    let all = |dtd: &str, attr: &str| parse(&format!("{dtd}<svg {SVG} {attr}>var(--a) calc(1)</svg>")).unwrap().calls;
+    let calls = |dtd: &str, attr: &str| all(dtd, attr) & !CALL_MATH;
     assert_eq!(calls("", "a='red' b='rgb(1,2,3)' c='va r(' d='var --a'"), 0);
     assert_eq!(calls("", "fill='var(--a)'"), CALL_VAR);
     assert_eq!(calls("", "fill='1 VaR(--a)' x='1'"), CALL_VAR);
@@ -1002,6 +1004,40 @@ fn marks_calls_in_attributes() {
             assert_eq!(calls("", &format!("fill='{v}{end}'")), 0, "{v}");
         }
     }
+    // 数学の関数の印（`values::calc` の名前のどれでも。escape は `(` の直前の名前だけを解く）
+    for f in "calc -webkit-calc min max clamp round mod rem sin cos tan asin acos atan atan2 pow sqrt hypot log exp abs sign \
+              progress CALC Min"
+        .split_ascii_whitespace()
+    {
+        assert_eq!(all("", &format!("x='1' y='{f}(1)'")), CALL_MATH, "{f}");
+        assert_eq!(all("", &format!("y='{f}(1)&#10;'")), CALL_MATH, "{f}");
+        assert_eq!(all("", &format!("y='1 {f}'")), 0, "{f}");
+    }
+    assert_eq!(all("", "x='c\\61lc(1)'"), CALL_MATH);
+    assert_eq!(all("", "x='cal\\63(1)' y='1'"), CALL_MATH);
+    assert_eq!(all("", "x='cal\\63' y='rgb(1,2,3)'"), 0);
+    for (v, want) in [
+        ("cal\\63 (1)", CALL_MATH),
+        ("1 \\6d\\69\\6e(1)", CALL_MATH),
+        ("rgb(\\6d\\00006fd(1) 2 3)", CALL_MATH),
+        // 名前の終わりだけが合う
+        ("\\c\\l\\min(1)", 0),
+        ("admin(1)", 0),
+        ("5min(1)", 0),
+        ("-\\77 ebkit-calc(1)", CALL_MATH),
+        ("cal\\63  (1)", 0),
+        ("hsl(24de\\67  1% 2%)", 0),
+        ("x\\63 calc(1)", 0),
+        ("\\78 calcu(1)", 0),
+        ("aaaaaaaaaaaaaaaaaaaa\\6d in(1)", 0),
+        ("\\63", 0),
+        ("\\", 0),
+    ] {
+        assert_eq!(all("", &format!("x='{v}'")), want, "{v}");
+        assert_eq!(all("", &format!("x='{v}&#10;'")), want, "{v}");
+    }
+    assert_eq!(all("", "x='rgb(1,2,3)' y='url(#a)' z='translate(1) scale(2) rotate(3) matrix(1)'"), 0);
+    assert_eq!(all("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'calc(1)'>]>", ""), CALL_MATH);
     // 長い名前・離れた所の escape
     assert_eq!(calls("", &format!("fill='{}var(1)'", "a".repeat(40))), 0);
     assert_eq!(calls("", &format!("fill='{}\\76 ar(1)'", "a ".repeat(40))), CALL_VAR);

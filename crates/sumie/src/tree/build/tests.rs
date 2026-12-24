@@ -1375,6 +1375,7 @@ fn unit3_round9() {
     assert_ne!(red_if("(fill: var(--x))"), green);
     assert_ne!(red_if("(fill: var(--x, oklch(0.5 0.1 120)))"), green);
     assert_eq!(red_if("(fill: var(x))"), green);
+    assert_ne!(red_if("(stroke-width: calc(1px + 2px))"), green);
     assert_eq!(red_if("(banana: var(--x))"), green);
     // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない（filter の
     // 関数は M4 の単位 B から引数を確かめるので、壊れた引数は偽：下の並び）
@@ -1386,7 +1387,6 @@ fn unit3_round9() {
         "(fill: oklch(0.5 0.1 120))",
         "(fill: color-mix(in srgb, red, blue))",
         "(fill: rgb(from red r g b))",
-        "(stroke-width: calc(1px + 2px))",
         "(stroke-width: 1dvw)",
         "selector(:has(a))",
         "not selector(:has(a))",

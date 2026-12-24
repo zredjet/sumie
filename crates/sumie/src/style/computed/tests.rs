@@ -1,6 +1,8 @@
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::indexing_slicing)]
 
 use super::*;
+use crate::cancel::Never;
+use crate::doc::Watch;
 
 fn base(viewport: Option<(f64, f64)>, doc: Option<(f64, f64)>) -> Base {
     Base { default_font: 12.0, root_font: 20.0, root_line: 30.0, viewport, doc, outermost: false, content_sized: false }
@@ -86,4 +88,129 @@ fn blend_numbers_agree() {
         assert_eq!(composite_pixel(k), BLEND_NONSEP_PIXEL);
     }
     assert_eq!(composite_pixel(BLEND_PLUS_LIGHTER), BLEND_PIXEL);
+}
+
+/// 200×100 の表示の領域に `body` を入れて作った木（見積もり ≥ 実際も確かめる）。
+fn built(body: &str) -> crate::Tree {
+    let src =
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" font-size=\"10\">{body}</svg>");
+    let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
+    let est = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+    let mut w = Watch::default();
+    let t = d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
+    assert!(w.work <= est.work, "手間 {} < {}: {src}", est.work, w.work);
+    assert!(w.peak <= est.peak_bytes, "確保 {} < {}: {src}", est.peak_bytes, w.peak);
+    t
+}
+
+/// 200 × 100 に描いた画素。
+fn drawn(body: &str) -> Vec<u8> {
+    use crate::pixmap::PixmapMut;
+    use crate::plan::RenderOptions;
+    let t = built(body);
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let mut px = vec![0u8; 200 * 100 * 4];
+    plan.render(&mut PixmapMut::new(&mut px, 200, 100, 800).unwrap(), &Never).unwrap();
+    px
+}
+
+/// 数学の関数で書いた値は、答えを直に書いた値と同じ絵になる（答えは Chrome 159 で測った）。`-` は、書かなかったのと同じ
+/// （受けない形）。
+#[test]
+fn math_functions_in_properties() {
+    // 形ごとの土台：この中の `PROP` に宣言を入れる
+    const LINE: &str = "<path d='M20 50H180L30 80' fill='none' stroke='red' stroke-width='6' style='PROP'/>";
+    const RECT: &str = "<rect x='20' y='10' width='50' height='40' fill='red' style='PROP'/>";
+    const CIRCLE: &str = "<circle cx='90' cy='50' r='20' fill='red' style='PROP'/>";
+    const EM: &str = "<g style='PROP'><rect width='4em' height='2em' fill='red'/></g>";
+    const LH: &str = "<g style='PROP'><rect width='2lh' height='3lh' fill='red'/></g>";
+    for (body, prop, math, plain) in [
+        (LINE, "stroke-width", "calc(3)", "3"),
+        (LINE, "stroke-width", "calc(-3)", "0"),
+        (LINE, "stroke-width", "calc(-3px)", "0"),
+        (LINE, "stroke-width", "calc(1em - 3px)", "7px"),
+        (LINE, "stroke-width", "min(1em,8px)", "8px"),
+        (LINE, "stroke-width", "calc(5% * 2)", "10%"),
+        (LINE, "stroke-width", "calc(1px + 1)", "-"),
+        (LINE, "stroke-miterlimit", "calc(2 * 4)", "8"),
+        (LINE, "stroke-miterlimit", "calc(-1)", "0"),
+        (LINE, "stroke-opacity", "calc(1px / 1em)", "0.1"),
+        (LINE, "stroke-opacity", "calc(20% + 0.5 * 20%)", "30%"),
+        (LINE, "stroke-opacity", "calc(20% + 0.5)", "-"),
+        (LINE, "stroke-opacity", "calc(-1)", "0"),
+        (RECT, "opacity", "calc(1 / 4)", "0.25"),
+        (RECT, "opacity", "calc(300%)", "1"),
+        (RECT, "opacity", "calc(1px)", "-"),
+        (RECT, "fill-opacity", "max(0.1, 40%)", "-"),
+        (RECT, "fill-opacity", "max(10%, 40%)", "0.4"),
+        (RECT, "x", "calc(5)", "5"),
+        (RECT, "x", "calc(-5px)", "-5px"),
+        (RECT, "x", "calc(10% + 1px)", "21px"),
+        (RECT, "y", "calc(10% + 1px)", "11px"),
+        (RECT, "width", "calc(50% - 1em)", "90px"),
+        (RECT, "width", "calc(5)", "-"),
+        (RECT, "width", "calc(0)", "-"),
+        (RECT, "width", "calc(-5px)", "0"),
+        (RECT, "height", "max(5%, 30px)", "30px"),
+        (RECT, "height", "clamp(10px, 50%, 20px)", "20px"),
+        (RECT, "rx", "calc(1em / 2)", "5px"),
+        (RECT, "ry", "calc(10%)", "10%"),
+        (CIRCLE, "r", "calc(-5px)", "0"),
+        (CIRCLE, "r", "calc(-5)", "0"),
+        (CIRCLE, "r", "calc(1vw * 10)", "20px"),
+        (CIRCLE, "cx", "calc(50%)", "50%"),
+        (CIRCLE, "cy", "round(down, 47px, 10px)", "40px"),
+        (EM, "font-size", "calc(1em * 2)", "20px"),
+        (EM, "font-size", "calc(50% + 1px)", "6px"),
+        (EM, "font-size", "calc(5)", "-"),
+        (EM, "font-size", "calc(-5px)", "0"),
+        (EM, "font", "calc(5px + 1em)/calc(1.5) serif", "15px/1.5 serif"),
+        (LH, "font", "calc(400) 10px/calc(1em * 2) serif", "10px/2em serif"),
+        (LH, "font", "oblique calc(5deg) calc(20px) serif", "oblique 20px serif"),
+        (LH, "line-height", "calc(3 / 2)", "1.5"),
+        (LH, "line-height", "calc(-1)", "0"),
+        (LH, "line-height", "calc(-1px)", "0"),
+        (LH, "line-height", "calc(150% + 1px)", "16px"),
+        (LH, "line-height", "calc(2em)", "20px"),
+        (LH, "line-height", "calc(1deg)", "-"),
+    ] {
+        let decl = |v: &str| if v == "-" { String::new() } else { format!("{prop}:{v}") };
+        let want = drawn(&body.replace("PROP", &decl(plain)));
+        assert!(drawn(&body.replace("PROP", &decl(math))) == want, "{prop}:{math} は {plain} と同じはず");
+    }
+    // プレゼンテーション属性は、答えの単位のない数も受ける
+    for (math, plain) in [
+        ("<rect width='calc(5*8)' height='calc(1em + 10%)'/>", "<rect width='40' height='20'/>"),
+        ("<rect width='calc(5 + 1px)' height='20'/>", ""),
+        ("<g font-size='calc(5 * 4)'><rect width='1em' height='1em'/></g>", "<rect width='20' height='20'/>"),
+        ("<g style='font-size:calc(5 * 4)'><rect width='1em' height='1em'/></g>", "<rect width='10' height='10'/>"),
+    ] {
+        assert!(drawn(math) == drawn(plain), "{math}");
+    }
+}
+
+/// 数学の関数のある文書の見積もり：いちばん重い形・いちばん深い入れ子を、どの要素でも読み直す文書で足りる（[`built`] が比べる）。
+/// 関数のない文書は、重みも積み上げの分も足さない。
+#[test]
+fn math_functions_fit_the_estimate() {
+    let deep = format!("calc({}9px{})", "(".repeat(98), ")".repeat(98));
+    let long = format!("max({}9px)", "rem(9e99%,9%),".repeat(200));
+    for v in ["rem(9e99%,9%)", "round(up,9e99%,9%)", "log(e,e)", "calc(9)", &deep, &long] {
+        let one = format!(
+            "<g style='font-size:{v};line-height:{v}'><path d='M0 0H9' style='stroke:red;stroke-width:{v};\
+             stroke-miterlimit:{v};stroke-dashoffset:{v};opacity:{v};stroke-opacity:{v};fill-opacity:{v}'/>\
+             <rect style='x:{v};y:{v};width:{v};height:{v};rx:{v};ry:{v}'/></g>"
+        );
+        built(&one);
+        built(&one.repeat(20));
+    }
+    let build = |body: &str| {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{body}</svg>");
+        let d = crate::doc::parse(src.as_bytes(), &crate::ParseOptions::DEFAULT, &Never).unwrap();
+        d.estimate_build(&crate::Resources::NONE, &Never).unwrap()
+    };
+    let (plain, math) = (build("<rect width='rgb(1)'/>"), build("<rect width='abs(1)'/>"));
+    let least = 6 * crate::cost::BUILD_BYTE * (crate::cost::MATH_TIMES - 1);
+    assert!((least..least * 8).contains(&(math.work - plain.work)), "{} {}", math.work, plain.work);
+    assert!(math.peak_bytes > plain.peak_bytes);
 }

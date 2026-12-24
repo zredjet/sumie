@@ -30,7 +30,7 @@ use crate::style::cascade::{
 use crate::style::props::lookup;
 use crate::style::shadow::{Shadow, ShadowKey, Sweep, UseRoot, lang_attr, subtree_end};
 use crate::style::subst::{ServerLink, UseLink};
-use crate::xml::lex::Span;
+use crate::xml::lex::{CALL_MATH, Span};
 use crate::xml::{self, Attr, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XLINK, Node, XmlDoc};
 
 /// 自分の条件（`requiredExtensions`・`systemLanguage`）が偽。
@@ -1173,6 +1173,7 @@ pub(crate) fn build(
         styles,
         sheet: sheet.text.as_slice(),
         ids: ids.entries.len() as u64,
+        math: (sheet.calls | doc.calls) & CALL_MATH != 0,
         split,
     };
     finish(doc, input, parts, lists.as_slice(), budget)
@@ -1567,16 +1568,19 @@ struct Parts<'b> {
     styles: &'b Styles,
     sheet: &'b [u8],
     ids: u64,
+    /// 値に数学の関数がありうるか（[`crate::xml::lex::CALL_MATH`]。`var()` を展開した値の分も、展開する前の値の印で足りる）
+    math: bool,
     /// clipPath の中の塗りの辺を足したか（[`restore_held`]）
     split: bool,
 }
 
 /// 並びの節の辺を足し、輪を取り除き、展開の数を求めて表を閉じる（`build` の残り。`build` のスタックの枠を小さく保つ）。
 fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budget: &Budget<'_>) -> Result<Refs, Error> {
-    let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids, split } = parts;
+    let Parts { mut start, mut edges, ledges, mut notes, hidden, inherit_bits, styles, sheet, ids, math, split } =
+        parts;
     // 要素ごとの木を作る段の重み（並びの節の辺を足す前の、要素の辺の数で）
     let (weights, mut globals, groupish, fitems) =
-        crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
+        crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), (ids, math), budget)?;
     // 文字の節（字を持つ要素ごとの、木に作りうる節の数。文字のない文書では空で、払いも確保もない）
     let texts = if styles.text { crate::doc::weights::text_parts(doc, input, budget)? } else { MVec::new(budget) };
     // 参照の辺の数（要素の辺と並びの節の辺。M4 の単位 C）

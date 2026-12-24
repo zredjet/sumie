@@ -263,6 +263,9 @@ struct Frame {
 
 impl Plain for Frame {}
 
+/// 積み上げの 1 段の大きさ（木を作る段の確保の見積もりに使う）。
+pub(crate) const MATH_FRAME_BYTES: u64 = size_of::<Frame>() as u64;
+
 impl Frame {
     const fn new(func: Func) -> Frame {
         Frame {

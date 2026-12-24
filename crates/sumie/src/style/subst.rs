@@ -1525,11 +1525,8 @@ impl<'a, 'b> Expander<'a, 'b> {
         let mut c = Checked { rec: NONE, wide: wide_code(wide(s, v.span, budget)?), result: CHECK_OK, pad: [0; 2] };
         if let (WIDE_NONE, Some(id)) = (c.wide, id) {
             let p = prop(id);
-            let cx = Ctx {
-                attr: false,
-                unitless: p.is_some_and(|p| p.unitless_in(origin, true)),
-                viewport: self.source.viewport,
-            };
+            let (unitless, numbers) = p.map_or((false, false), |p| (p.unitless_in(origin, true), p.unitless));
+            let cx = Ctx { attr: false, unitless, numbers, viewport: self.source.viewport };
             let kind = p.map(|p| p.kind);
             if reads(kind, s, v.span, cx, budget)? {
                 let (short, viewport) = (self.board.shorthands(), self.source.viewport);

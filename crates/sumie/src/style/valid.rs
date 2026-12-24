@@ -8,7 +8,7 @@ use crate::error::Error;
 use crate::mem::MVec;
 use crate::style::props::{BoxRule, Kind};
 use crate::style::text;
-use crate::values::{self, Unit, Values};
+use crate::values::{self, MathAt, Quantity, Unit, Values};
 use crate::xml::lex::Span;
 
 /// CSS の全体の言葉（どのプロパティにも書ける）。
@@ -53,8 +53,27 @@ pub(crate) struct Ctx {
     pub(crate) attr: bool,
     /// 単位のない長さを受けるか（属性はどれも受ける。CSS では SVG のプロパティだけ。ADR-74）
     pub(crate) unitless: bool,
+    /// 数学の関数の答えの単位のない数を長さとして受けるか（SVG のプロパティとプレゼンテーション属性。`style` 属性の
+    /// `font-size:calc(9)` は、直に書いた `font-size:9` と違って壊れた値。Chrome と同じ）
+    pub(crate) numbers: bool,
     /// 表示の領域で決まる単位（vw など）を受けるか（文書の大きさが決まるとき）
     pub(crate) viewport: bool,
+}
+
+/// 値を読む口（数学の関数は形と型だけを確かめる）。
+fn shaped<'s, 'b>(s: &'s [u8], range: Span, cx: Ctx, budget: &'b Budget<'b>) -> Values<'s, 'b> {
+    Values::new(s, range, budget).with_math(MathAt::shape(cx.viewport, cx.numbers))
+}
+
+/// 0 以上の長さか割合。
+fn len_from_zero(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    Ok(len_of(v, cx)?.is_some_and(|l| v.not_negative(l).is_some()))
+}
+
+/// 部品の範囲：数学の関数なら、読み終えた所まで（ほかは字句 1 つ）。
+fn part_span(v: &mut Values<'_, '_>, t: &crate::css::lex::Token) -> Result<Span, Error> {
+    let end = if t.kind == Tk::Function { v.peek()?.span.start } else { t.span.end };
+    Ok(Span { start: t.span.start, end })
 }
 
 /// 長さか割合（単位のない数は `cx.unitless` のとき。表示の領域の単位は `cx.viewport` のとき）。
@@ -151,28 +170,31 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         }
         _ => {}
     }
-    let mut v = Values::new(s, range, budget);
+    // 破線・色・clip-path・変形の原点の数学の関数は、まだ読まない
+    let mut v = if matches!(kind, Kind::Dasharray | Kind::Paint | Kind::Color | Kind::ClipPath | Kind::TransformOrigin)
+    {
+        Values::new(s, range, budget)
+    } else {
+        shaped(s, range, cx, budget)
+    };
     if v.at_end()? {
         return Ok(Check::Bad);
     }
     let ok = match kind {
         Kind::Paint => v.paint()?.is_some(),
         Kind::Color => v.color()?.is_some(),
-        Kind::Opacity => {
-            let t = v.next()?;
-            t.finite && matches!(t.kind, Tk::Number | Tk::Percentage)
-        }
+        Kind::Opacity => v.ratio()?.is_some(),
         Kind::Length => len_of(&mut v, cx)?.is_some(),
-        Kind::LengthNonNeg => len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0),
-        Kind::LengthAuto => v.eat_ident(b"auto")? || len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0),
+        Kind::LengthNonNeg => len_from_zero(&mut v, cx)?,
+        Kind::LengthAuto => v.eat_ident(b"auto")? || len_from_zero(&mut v, cx)?,
         Kind::SizeAuto => {
             v.eat_ident(b"auto")?
                 || (!cx.attr && eat_any(&mut v, crate::style::props::SIZE_KEYWORDS)?)
                 || (!cx.attr && size_function(&mut v, cx)?)
-                || len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0)
+                || len_from_zero(&mut v, cx)?
         }
         // 負だけが壊れた値（0 以上 1 未満は継ぎ目がいつも bevel になる。SVG 2・Chrome と同じ）
-        Kind::MiterLimit => v.number()?.is_some_and(|n| n >= 0.0),
+        Kind::MiterLimit => v.number()?.is_some_and(|n| v.at_least(n, 0.0).is_some()),
         Kind::Keywords(list) => {
             let t = v.next()?;
             t.kind == Tk::Ident && list.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
@@ -212,14 +234,13 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         Kind::LineHeight => line_height(&mut v, cx)?,
         Kind::FontStyle => font_style(&mut v)?,
         Kind::FontStretch => {
-            let t = v.next()?;
-            match t.kind {
-                Tk::Ident => {
-                    ident_is(s, t.inner, t.escaped, b"normal")
-                        || crate::style::props::FONT_STRETCH.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
-                }
-                Tk::Percentage => t.finite && t.value >= 0.0,
-                _ => false,
+            let t = v.peek()?;
+            if t.kind == Tk::Ident {
+                v.next()?;
+                ident_is(s, t.inner, t.escaped, b"normal")
+                    || crate::style::props::FONT_STRETCH.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+            } else {
+                v.percent()?.is_some_and(|p| v.at_least(p, 0.0).is_some())
             }
         }
         Kind::Display => display(&mut v, budget)?,
@@ -1038,8 +1059,8 @@ fn font_style(v: &mut Values<'_, '_>) -> Result<bool, Error> {
     if !v.eat_ident(b"oblique")? {
         return Ok(false);
     }
-    if v.peek()?.kind == Tk::Dimension {
-        return Ok(v.angle(false)?.is_some_and(|a| (-90.0..=90.0).contains(&a)));
+    if matches!(v.peek()?.kind, Tk::Dimension | Tk::Function) {
+        return Ok(v.oblique()?.is_some());
     }
     Ok(true)
 }
@@ -1167,18 +1188,17 @@ fn font_size(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
         v.next()?;
         return Ok(FONT_SIZE_WORDS.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)));
     }
-    Ok(len_of(v, cx)?.is_some_and(|l| l.value >= 0.0))
+    len_from_zero(v, cx)
 }
 
 fn font_weight(v: &mut Values<'_, '_>) -> Result<bool, Error> {
-    let t = v.next()?;
-    Ok(match t.kind {
-        Tk::Ident => {
-            [b"normal".as_slice(), b"bold", b"bolder", b"lighter"].iter().any(|w| ident_is(v.s, t.inner, t.escaped, w))
-        }
-        Tk::Number => t.finite && (1.0..=1000.0).contains(&t.value),
-        _ => false,
-    })
+    let t = v.peek()?;
+    if t.kind == Tk::Ident {
+        v.next()?;
+        let words = [b"normal".as_slice(), b"bold", b"bolder", b"lighter"];
+        return Ok(words.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)));
+    }
+    Ok(v.weight_number()?.is_some())
 }
 
 /// `line-height`：`normal`・負でない数・負でない長さか割合。
@@ -1186,10 +1206,11 @@ fn line_height(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
     if v.eat_ident(b"normal")? {
         return Ok(true);
     }
-    if let Some(n) = v.number()? {
-        return Ok(n >= 0.0);
-    }
-    Ok(len_of(v, Ctx { unitless: false, ..cx })?.is_some_and(|l| l.value >= 0.0))
+    Ok(match v.quantity()? {
+        Some(Quantity::Number(n)) => v.at_least(n, 0.0).is_some(),
+        Some(Quantity::Length(l)) => (cx.viewport || !l.unit.viewport()) && v.not_negative(l).is_some(),
+        _ => false,
+    })
 }
 
 /// `transform-origin`（CSS Transforms 1 §6）：1 つ・2 つ（横・縦。言葉 2 つは順を問わない）・それに長さ。
@@ -1271,8 +1292,8 @@ const STRETCH: &[&[u8]] = &[
 /// 書体の言葉。長い名前ごとの範囲に分ける。
 pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) -> Result<Option<FontParts>, Error> {
     let budget = budget_ref(budget);
-    let cx = Ctx { unitless: false, ..cx };
-    let mut v = Values::new(s, range, budget);
+    let cx = Ctx { unitless: false, numbers: false, ..cx };
+    let mut v = shaped(s, range, cx, budget);
     let mut p = FontParts::default();
     let first = v.peek()?;
     if first.kind == Tk::Ident
@@ -1300,10 +1321,12 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
                 let a = v.peek()?;
                 let angle = [b"deg".as_slice(), b"grad", b"rad", b"turn"];
                 if a.kind == Tk::Dimension && angle.iter().any(|w| ident_is(s, a.inner, a.escaped, w)) {
-                    match v.angle(false)? {
-                        Some(d) if (-90.0..=90.0).contains(&d) => span.end = a.span.end,
-                        _ => return Ok(None),
+                    if v.oblique()?.is_none() {
+                        return Ok(None);
                     }
+                    span.end = a.span.end;
+                } else if a.kind == Tk::Function && v.oblique()?.is_some() {
+                    span.end = part_span(&mut v, &a)?.end;
                 }
             }
             p.style = Some(span);
@@ -1318,6 +1341,8 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
         {
             v.next()?;
             p.weight = Some(t.span);
+        } else if p.weight.is_none() && t.kind == Tk::Function && v.weight_number()?.is_some() {
+            p.weight = Some(part_span(&mut v, &t)?);
         } else if p.stretch.is_none() && STRETCH.iter().any(|w| is(w)) {
             v.next()?;
             p.stretch = Some(t.span);
@@ -1332,19 +1357,19 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
         v.next()?;
         FONT_SIZE_WORDS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
     } else {
-        len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0)
+        len_from_zero(&mut v, cx)?
     };
     if !size_ok {
         return Ok(None);
     }
-    p.size = Some(t.span);
+    p.size = Some(part_span(&mut v, &t)?);
     if v.peek()?.is_delim(b'/') {
         v.next()?;
         let lh = v.peek()?;
         if !line_height(&mut v, cx)? {
             return Ok(None);
         }
-        p.line_height = Some(lh.span);
+        p.line_height = Some(part_span(&mut v, &lh)?);
     }
     let f = v.peek()?;
     if f.kind == Tk::Eof {

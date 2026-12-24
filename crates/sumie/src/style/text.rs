@@ -13,7 +13,7 @@ use crate::error::Error;
 use crate::mem::Plain;
 use crate::style::props::Kind;
 use crate::style::valid::{Check, Ctx};
-use crate::values::Values;
+use crate::values::{MathAt, Unit, Values};
 use crate::xml::lex::Span;
 
 /// 1 バイトに読む値の規則。
@@ -205,7 +205,7 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         Kind::Byte(rule) => byte(rule, s, range, cx, budget)?.is_some(),
         Kind::FontFeatures => features(s, range, budget, &mut |_, _| Ok(()))?,
         Kind::FontVariations => variations(s, range, budget, &mut |_, _| Ok(()))?,
-        Kind::FontSizeAdjust => size_adjust(s, range, budget)?.is_some(),
+        Kind::FontSizeAdjust => size_adjust(s, range, MathAt::shape(cx.viewport, cx.numbers), budget)?.is_some(),
         _ => false,
     }))
 }
@@ -284,7 +284,8 @@ pub(crate) fn font_synthesis(s: &[u8], range: Span, budget: &Budget<'_>) -> Resu
 
 /// 規則 `rule` の値を 1 バイトに読む（壊れた値は None）。
 pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+    let math_at = MathAt::shape(cx.viewport, cx.numbers);
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
     let one = |v: &mut Values<'_, '_>, words: &[(&[u8], u8)]| -> Result<Option<u8>, Error> {
         let t = v.next()?;
         let found = words.iter().find(|(w, _)| t.kind == Tk::Ident && ident_is(v.s, t.inner, t.escaped, w));
@@ -344,11 +345,17 @@ fn shadow(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
         let (mut lengths, mut color) = (0u32, false);
         while !v.at_end()? && v.peek()?.kind != Tk::Comma {
             v.budget().spend(cost::OP_STEP)?;
-            if lengths == 0 && matches!(v.peek()?.kind, Tk::Number | Tk::Dimension) {
-                while lengths < 3 && matches!(v.peek()?.kind, Tk::Number | Tk::Dimension) {
-                    let ok = v
-                        .length(cx.unitless)?
-                        .is_some_and(|l| (cx.viewport || !l.unit.viewport()) && (lengths < 2 || l.value >= 0.0));
+            let length_next = |v: &mut Values<'_, '_>| -> Result<bool, Error> {
+                Ok(matches!(v.peek()?.kind, Tk::Number | Tk::Dimension) || v.next_is_math()?)
+            };
+            if lengths == 0 && length_next(v)? {
+                while lengths < 3 && length_next(v)? {
+                    // 割合は書けない（計算の中でも）
+                    let ok = v.length(cx.unitless)?.is_some_and(|l| {
+                        (cx.viewport || !l.unit.viewport())
+                            && l.unit != Unit::Percent
+                            && (lengths < 2 || v.not_negative(l).is_some())
+                    });
                     if !ok {
                         return Ok(None);
                     }
@@ -496,7 +503,7 @@ fn decoration(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
             thick = true;
             continue;
         }
-        if matches!(t.kind, Tk::Number | Tk::Percentage | Tk::Dimension) {
+        if matches!(t.kind, Tk::Number | Tk::Percentage | Tk::Dimension) || v.next_is_math()? {
             let ok = v.length(cx.unitless)?.is_some_and(|l| cx.viewport || !l.unit.viewport());
             if thick || !ok {
                 return Ok(None);
@@ -545,7 +552,7 @@ type TagFn<'f, T> = &'f mut dyn FnMut([u8; 4], T) -> Result<(), Error>;
 /// `font-feature-settings`：`normal` か、札と値（整数・`on`・`off`。なければ 1）の並び。書いた順に `f` へ渡す（同じ札は後が勝つ）。
 /// 整数は i32 に収める（Chrome と同じ。負の数も受ける）。返すのは形が正しいか。
 pub(crate) fn features(s: &[u8], range: Span, budget: &Budget<'_>, f: TagFn<'_, i32>) -> Result<bool, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(MathAt::fixed());
     if v.eat_ident(b"normal")? {
         return v.at_end();
     }
@@ -553,14 +560,10 @@ pub(crate) fn features(s: &[u8], range: Span, budget: &Budget<'_>, f: TagFn<'_, 
         v.budget().spend(cost::OP_STEP)?;
         let t = v.next()?;
         let Some(name) = tag(s, &t, budget)? else { return Ok(false) };
-        let p = v.peek()?;
-        let value = if p.kind == Tk::Number {
-            if !p.flag || !p.finite {
-                return Ok(false);
-            }
-            v.next()?;
+        let value = if v.peek()?.kind == Tk::Number || v.next_is_math()? {
+            let Some(x) = v.integer()? else { return Ok(false) };
             // 範囲に収めてから切るので、値はそのまま
-            crate::math::max(crate::math::min(p.value, f64::from(i32::MAX)), f64::from(i32::MIN)) as i32
+            crate::math::max(crate::math::min(x, f64::from(i32::MAX)), f64::from(i32::MIN)) as i32
         } else if v.eat_ident(b"off")? {
             0
         } else {
@@ -579,7 +582,7 @@ pub(crate) fn features(s: &[u8], range: Span, budget: &Budget<'_>, f: TagFn<'_, 
 
 /// `font-variation-settings`：`normal` か、札と数の並び。書いた順に `f` へ渡す（同じ札は後が勝つ）。返すのは形が正しいか。
 pub(crate) fn variations(s: &[u8], range: Span, budget: &Budget<'_>, f: TagFn<'_, f64>) -> Result<bool, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(MathAt::fixed());
     if v.eat_ident(b"normal")? {
         return v.at_end();
     }
@@ -619,8 +622,13 @@ impl SizeAdjust {
 }
 
 /// `font-size-adjust`：`none` か、`[ex-height | cap-height | ch-width | ic-width | ic-height]? [from-font | 負でない数]`。
-pub(crate) fn size_adjust(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<SizeAdjust>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+pub(crate) fn size_adjust(
+    s: &[u8],
+    range: Span,
+    math_at: MathAt<'_>,
+    budget: &Budget<'_>,
+) -> Result<Option<SizeAdjust>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
     if v.eat_ident(b"none")? {
         return Ok(v.at_end()?.then_some(SizeAdjust::NONE));
     }
@@ -639,9 +647,9 @@ pub(crate) fn size_adjust(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<
     let value = if v.eat_ident(b"from-font")? {
         None
     } else {
-        match v.number()? {
-            Some(n) if n >= 0.0 => Some(n),
-            _ => return Ok(None),
+        match v.number()?.and_then(|n| v.at_least(n, 0.0)) {
+            Some(n) => Some(n),
+            None => return Ok(None),
         }
     };
     Ok(v.at_end()?.then_some(SizeAdjust { metric, value }))

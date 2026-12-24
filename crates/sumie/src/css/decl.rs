@@ -15,7 +15,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind, Lexer, Nest, Token, dashed, ident_is};
 use crate::error::Error;
-use crate::xml::lex::Span;
+use crate::xml::lex::{MATH_NAMES, Span, names_math};
 
 /// 宣言。
 #[repr(C)]
@@ -27,14 +27,14 @@ pub(crate) struct Decl {
     pub(crate) value: Span,
     pub(crate) important: u8,
     pub(crate) name_escaped: u8,
-    /// 値の中で呼んだ関数の印（[`CALL_VAR`]）
+    /// 値の中で呼んだ関数の印（[`CALL_VAR`]・[`CALL_MATH`]）
     pub(crate) calls: u8,
     pub(crate) pad: u8,
 }
 
 impl crate::mem::Plain for Decl {}
 
-pub(crate) use crate::xml::lex::CALL_VAR;
+pub(crate) use crate::xml::lex::{CALL_MATH, CALL_VAR};
 
 /// 宣言の並びから知らせるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +230,14 @@ fn declaration(
         if u.kind == Kind::Eof {
             break u;
         }
-        if u.kind == Kind::Function && ident_is(s, u.inner, u.escaped, b"var") {
-            calls |= CALL_VAR;
+        if u.kind == Kind::Function {
+            if ident_is(s, u.inner, u.escaped, b"var") {
+                calls |= CALL_VAR;
+            } else if names_math(u.inner.of(s))
+                || (u.escaped && MATH_NAMES.iter().any(|n| ident_is(s, u.inner, true, n)))
+            {
+                calls |= CALL_MATH;
+            }
         }
         if nest.top() {
             match u.kind {

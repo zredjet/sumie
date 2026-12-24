@@ -15,7 +15,7 @@ fn range(s: &str) -> Span {
 }
 
 fn ctx(attr: bool) -> Ctx {
-    Ctx { attr, unitless: attr, viewport: true }
+    Ctx { attr, unitless: attr, numbers: attr, viewport: true }
 }
 
 /// CSS の宣言の値を、表の規則で 1 バイトに読む。
@@ -399,7 +399,11 @@ fn size_adjust_matches_chrome() {
         ("cap-height none", None),
         ("", None),
     ] {
-        assert_eq!(size_adjust(value.as_bytes(), range(value), &budget()).unwrap(), want, "{value:?}");
+        assert_eq!(
+            size_adjust(value.as_bytes(), range(value), MathAt::shape(true, false), &budget()).unwrap(),
+            want,
+            "{value:?}"
+        );
     }
 }
 
@@ -449,7 +453,7 @@ fn mutated_values_are_safe() {
             out[1] = font_synthesis(&data, r, &b).unwrap().is_some();
             out[2] = features(&data, r, &b, &mut |_, _| Ok(())).unwrap();
             out[3] = variations(&data, r, &b, &mut |_, _| Ok(())).unwrap();
-            out[4] = size_adjust(&data, r, &b).unwrap().is_some();
+            out[4] = size_adjust(&data, r, MathAt::shape(true, false), &b).unwrap().is_some();
             for rule in [ByteRule::WhiteSpace, ByteRule::Decoration, ByteRule::DecorationLine, ByteRule::Variant(1)] {
                 out[5] |= byte(rule, &data, r, ctx(false), &b).unwrap().is_some();
             }

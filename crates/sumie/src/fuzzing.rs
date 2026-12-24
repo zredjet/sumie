@@ -724,7 +724,7 @@ pub fn values_parse(data: &[u8]) -> Check {
     let big = |x: f64| x.abs() > 3.4e38;
     let run = |viewport: bool| -> Result<([bool; 21], u32), Error> {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-        let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
+        let cx = Ctx { attr, unitless: attr || p.unitless, numbers: attr || p.unitless, viewport };
         let env = Env {
             color_scheme: crate::style::ColorScheme::Light,
             size: viewport.then_some((100.0, 50.0)),
