@@ -8,6 +8,7 @@
 //! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
 //!
 //! 小さい版は、描く段の約束（見積もり ≥ 実際・範囲の描画が全体の切り出しと同じ・同じ入力で同じ画素など。[`render_ops_read`]）も照らす。
+//! 大きい版の手間と確保の山の数は、単位 R の後半（m5-par-briefs/r2.md の完了条件 1・4）が受ける。
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::disallowed_macros, clippy::disallowed_methods)]
 
@@ -171,7 +172,7 @@ fn fonts_are_the_ones_named(size: Size) {
             "text-optical-sizes-10000" | "text-axes-inherited" | "text-axes-texts-2000" | "text-bench-variable" => {
                 &["RobotoFlex.subset.ttf"]
             }
-            "text-usual-japanese" | "text-bench-japanese" | "text-bench-large" => &[mplus],
+            "text-usual-japanese" | "text-usual-looks" | "text-bench-japanese" | "text-bench-large" => &[mplus],
             "text-bench-mixed" => &[mplus, noto],
             "text-bench-aat" => &["SumieTestAAT-Regular.ttf"],
             _ => &[noto],

@@ -14,9 +14,13 @@
 )]
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::{Cancel, Error, Never, ParseOptions, PixelRect, PixmapMut, Plan, RenderOptions, Tree};
+use sumie::{
+    Cancel, Error, FontKey, FontLimits, FontSet, FontSource, Never, ParseOptions, PixelRect, PixmapMut, Plan,
+    RenderOptions, Tree,
+};
 use sumie_testkit::alloc::measure;
 
 /// `left` 回読まれたあとから立つ中止の印。立ってから読まれた回数も数える。
@@ -135,23 +139,47 @@ fn check_stage(name: &str, run: Stage<'_>) {
 
 #[test]
 fn stages_stop_when_cancelled() {
-    stages_stop(&heavy_svg("", ""));
+    stages_stop(&heavy_svg("", ""), &sumie::Resources::NONE);
 }
 
 /// filter のある文書でも（層・面の写し・filter の参照のたどり）。
 #[test]
 fn filter_stages_stop_when_cancelled() {
-    stages_stop(&filter_svg());
+    stages_stop(&filter_svg(), &sumie::Resources::NONE);
 }
 
-fn stages_stop(svg: &str) {
+/// 文字のある文書でも（字の型の番号付け・型を作る所・字ごとの塗り）。
+#[test]
+fn text_stages_stop_when_cancelled() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/NotoSans-Regular.ttf");
+    let source = FontSource { key: FontKey([1; 32]), data: Arc::new(std::fs::read(path).unwrap()) };
+    let fonts = FontSet::new(&[source], &FontLimits::DEFAULT, &Never).unwrap();
+    let mut s = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"180\" font-family=\"Noto Sans\">",
+    );
+    for i in 0..24 {
+        // 1 行ごとに違う見た目
+        let _ = write!(
+            s,
+            "<text y=\"{}\" font-size=\"{}\" stroke=\"red\" stroke-width=\".3\" transform=\"rotate({})\">{}</text>",
+            i * 8,
+            9 + i % 5,
+            i % 7,
+            "Handgloves &amp; ".repeat(4)
+        );
+    }
+    s.push_str("<text y=\"170\" font-size=\"300\" stroke=\"#00f\" stroke-dasharray=\"9 5\">ag</text></svg>");
+    stages_stop(&s, &sumie::Resources::with_fonts(&fonts));
+}
+
+fn stages_stop(svg: &str, resources: &sumie::Resources<'_>) {
     let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let opts = RenderOptions::DEFAULT;
-    let tree: Tree = doc.build(&sumie::Resources::NONE, &Never).unwrap();
+    let tree: Tree = doc.build(resources, &Never).unwrap();
     let plan = tree.plan(&opts, &Never).unwrap();
     let region = PixelRect { x: 50, y: 30, width: 120, height: 90 };
     check_stage("木を作る段", &|c| {
-        let t = doc.build(&sumie::Resources::NONE, c)?;
+        let t = doc.build(resources, c)?;
         draw(&t.plan(&opts, &Never)?, None, &Never)
     });
     check_stage("見積もりと計画", &|c| draw(&tree.plan(&opts, c)?, None, &Never));

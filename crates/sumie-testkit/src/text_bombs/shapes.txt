@@ -234,6 +234,10 @@ text-usual-japanese 大 字 24000・要素 301・違う要素 301・長い値 28
 text-usual-japanese 小 字 480・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @width @x @xmlns @xmlns:xlink @y svg text
 text-usual-labels-200 大 字 20000・要素 201・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
 text-usual-labels-200 小 字 50・要素 6・違う要素 2・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @xmlns @xmlns:xlink @y svg text
+text-usual-looks 大 字 24000・要素 301・違う要素 301・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @transform @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-looks 小 字 480・要素 7・違う要素 7・長い値 28・書体 0（0）・家 'Mplus 1p','Songti SC'・見込み 必ず描く：@font-family @font-size @height @stroke @stroke-width @transform @width @x @xmlns @xmlns:xlink @y svg text
+text-usual-map 大 字 28000・要素 2001・違う要素 2001・長い値 34・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @paint-order @stroke @stroke-width @transform @width @xmlns @xmlns:xlink svg text
+text-usual-map 小 字 280・要素 21・違う要素 21・長い値 31・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @paint-order @stroke @stroke-width @transform @width @xmlns @xmlns:xlink svg text
 text-usual-rows-300 大 字 24000・要素 302・違う要素 302・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
 text-usual-rows-300 小 字 100・要素 12・違う要素 12・長い値 28・書体 0（0）・家 'Noto Sans',Helvetica・見込み 必ず描く：@font-family @font-size @height @width @x @xmlns @xmlns:xlink @y svg text tspan
 text-x-list-1000000 大 字 1・要素 2・違う要素 2・長い値 1999999・書体 0（0）・家 'Noto Sans',Helvetica・見込み 描く：@font-family @height @width @x @xmlns @xmlns:xlink @y svg text

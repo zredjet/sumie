@@ -244,6 +244,42 @@ fn texts(size: Size) -> Vec<Input> {
             document(1200, 1600, family, "", &body),
         );
     }
+    let mut r = ChaCha::from_u64(13);
+    let body = each(size.of(300, 6), |i| {
+        let look = [
+            " stroke=\"#fff\" stroke-width=\".5\"",
+            " stroke=\"#c00\" stroke-width=\".3\"",
+            " transform=\"scale(1.01)\" stroke=\"#fff\" stroke-width=\"2\"",
+        ][i % 3];
+        format!("<text x=\"4\" y=\"{}\"{look}>{}</text>\n", 20 + i * 5, prose::japanese(&mut r, 80))
+    });
+    put(
+        "text-usual-looks",
+        "1200×1600・実際の文に近い和文 80 字 × 300 行・線の太さか拡大の違う 3 つの見た目を 1 行ずつ交互・種 13",
+        Must,
+        "見た目が行ごとに替わっても、字の型を使い回す（直前の見た目の型だけを覚えると、同じ字の線を行ごとに作り直して、約 150 行から断る）",
+        document(1200, 1600, JAPANESE, "font-size=\"12\"", &body),
+    );
+    let mut r = ChaCha::from_u64(17);
+    let body = each(size.of(2000, 20), |i| {
+        let (x, y) = (i * 37 % 1100, i * 53 % 850 + 20);
+        let turn = f64::from(u32::try_from(i).unwrap_or(0)) * 0.17;
+        let name = prose::english(&mut r, 14);
+        format!("<text transform=\"translate({x} {y}) rotate({turn:.2})\">{name}</text>\n")
+    });
+    put(
+        "text-usual-map",
+        "1200×900・1 つずつ違う角度に回した、縁取りつきの英文 14 字の札 × 2,000（地図の地名の形）・種 17",
+        Must,
+        "字の型を札の間で使い回せない文書。型を作る手間は計画の段と同じなので、計画の段の上限で払う（見積もりの段の上限で払うと、約 1,800 枚から断る）",
+        document(
+            1200,
+            900,
+            LATIN,
+            "font-size=\"11\" stroke=\"#fff\" stroke-width=\"2.5\" paint-order=\"stroke\"",
+            &body,
+        ),
+    );
     put(
         "text-title-on-a-figure",
         "1000×700・rect 1,000 個の群を use で 1,000 回（100 万要素。下の 300 回は図の外。文字のない同じ図は、描く段の見積もり自身の手間を上限の約 87% まで使って描ける。高さ 1,000 では、文字がなくてもそこで断る）＋ 題字 1 つ",
