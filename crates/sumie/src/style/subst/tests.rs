@@ -491,6 +491,31 @@ fn values_are_scoped_to_the_element() {
     assert_eq!(of(body, "c", "fill"), "blue");
 }
 
+/// 印は、CSS の字句が `var` の関数を見つける値では必ず付く（字句を通さずに名前だけを見ているので、乱数の値で照らす）。
+#[test]
+fn attribute_marks_cover_the_css_lexer() {
+    use crate::xml::lex::{CALL_VAR, Span, value_calls};
+    const PARTS: &[&str] = &[
+        "\\", "\n", "\r", " ", "v", "a", "r", "V", "76", "61", "72", "0000", "(", ")", "\"", "'", "/*", "*/", "-", "5",
+        "%", ".", "é", "url(", ";", "var(", "\\76 ", "\\61", "\\72\n",
+    ];
+    let budget = budget();
+    let mut state = 1u64;
+    let mut found = 0;
+    for _ in 0..200_000 {
+        let mut s = String::new();
+        for _ in 0..8 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            s.push_str(PARTS[(state >> 33) as usize % PARTS.len()]);
+        }
+        if super::has_var(s.as_bytes(), Span::new(0, s.len()), &budget).unwrap() {
+            found += 1;
+            assert_eq!(value_calls(s.as_bytes(), &budget).unwrap(), CALL_VAR, "{s:?}");
+        }
+    }
+    assert!(found > 1000, "{found}");
+}
+
 /// 値の分からない条件の規則のカスタムプロパティは、それを使った宣言だけが「分からない」。
 #[test]
 fn unsure_flows_through_custom_properties() {

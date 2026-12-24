@@ -165,7 +165,8 @@ fn called_name(head: &[u8]) -> ([u8; CALL_NAME], usize) {
     let mut rest = head;
     while let Some((&c, tail)) = rest.split_first() {
         rest = tail;
-        let c = if c == b'\\' {
+        // `\` の後ろが改行なら escape でない（名前の外の字）
+        let c = if c == b'\\' && !matches!(tail.first(), Some(b'\n' | b'\r' | b'\x0c')) {
             let (code, len) = escaped_code(tail);
             rest = tail.get(len..).unwrap_or(&[]);
             u8::try_from(code).ok().filter(u8::is_ascii).unwrap_or(0)
@@ -186,7 +187,7 @@ fn called_name(head: &[u8]) -> ([u8; CALL_NAME], usize) {
     (name, n)
 }
 
-/// `\` の後ろの `s` が表す字と、そのバイト数（16 進は 6 桁までと、あとの空白 1 つ）。
+/// `\` の後ろの `s` が表す字と、そのバイト数（16 進は 6 桁までと、あとの空白 1 つ。CRLF は 1 つ）。
 fn escaped_code(s: &[u8]) -> (u32, usize) {
     let mut code = 0u32;
     let mut digits = 0usize;
@@ -203,8 +204,12 @@ fn escaped_code(s: &[u8]) -> (u32, usize) {
     if digits == 0 {
         return (s.first().map_or(0, |&c| u32::from(c)), 1);
     }
-    let space = s.get(digits).is_some_and(u8::is_ascii_whitespace);
-    (code, digits.saturating_add(usize::from(space)))
+    let space = match (s.get(digits), s.get(digits.saturating_add(1))) {
+        (Some(b'\r'), Some(b'\n')) => 2,
+        (Some(c), _) if c.is_ascii_whitespace() => 1,
+        _ => 0,
+    };
+    (code, digits.saturating_add(space))
 }
 
 /// 値 `s` が呼ぶ CSS の関数の印（字句が見ない値：参照を解いて置き場に書いた値と、ATTLIST の既定の値）。
