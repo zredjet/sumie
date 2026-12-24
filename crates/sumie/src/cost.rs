@@ -755,11 +755,16 @@ pub(crate) const fn bidi_order(n: u64) -> (u64, u64) {
 
 // X1：弧長と、道の上の置き方
 /// 弧長の表の区間 1 つの決まった手間（区間を読んで写し、大きさを確かめ、線なら長さを測る）・曲線の区間を分ける数を決める手間・曲線の点 1 つの
-/// 手間（曲線の式か、弧の `sin`・`cos` と、弦の長さの `hypot`）・長さ 1 つを引く決まった手間（曲線の点と向き。弦の向きに替える分を含む）。
+/// 手間（曲線の式か、弧の `sin`・`cos` と、弦の長さの `hypot`）・長さ 1 つを引く決まった手間（曲線の点と向き。端の極限の向きを探す分を含む）。
 pub(crate) const ARCLEN_SEGMENT: u64 = 32;
 pub(crate) const ARCLEN_CURVE: u64 = 64;
 pub(crate) const ARCLEN_POINT: u64 = 24;
 pub(crate) const ARCLEN_QUERY: u64 = 64;
+
+/// 小さい方（`Ord::min` は定数の関数で呼べない）。
+const fn at_most(n: u64, limit: u64) -> u64 {
+    if n < limit { n } else { limit }
+}
 
 /// 弧長の表の 1 行の大きさ（バイト）。
 pub(crate) const ARCLEN_ROW: u64 = 16;
@@ -776,14 +781,17 @@ pub(crate) const fn arclen_table(verbs: u64, curves: u64, pieces: u64) -> (u64, 
 }
 
 /// 弧長の表（`rows` 行。そのうち曲線が `curves` 個で、曲線を分ける数の和が `pieces`、1 行を分ける数の最大が `most`）から、`queries` 個の長さを
-/// 昇順に引く手間と確保の上限（[`crate::geom::arclen::LenCursor`]）。
+/// 昇順か降順に引く手間と確保の上限（[`crate::geom::arclen::LenCursor`]）。どの数も、大きく見積もるほど答えは大きい。
 pub(crate) const fn arclen_queries(queries: u64, rows: u64, curves: u64, pieces: u64, most: u64) -> (u64, u64) {
     let per_query = ARCLEN_QUERY.saturating_add(search(most));
-    // 昇順なら、区間に入るのは行の数か問いの数まで
-    let opens = if rows < queries { rows } else { queries };
+    // 同じ区間に入り直さないので、入るのは行の数か問いの数まで。曲線・線・分ける数も、入る数の分だけ
+    let opens = at_most(rows, queries);
     let open = search(rows).saturating_add(ARCLEN_SEGMENT);
+    let lines = at_most(rows.saturating_sub(curves), opens);
+    let curves = at_most(curves, opens);
+    let pieces = at_most(pieces, opens.saturating_mul(most));
     // 弦の和は、線の区間も 1 つ持つ
-    let sums = pieces.saturating_add(rows.saturating_sub(curves));
+    let sums = pieces.saturating_add(lines);
     let work = ALLOC_STEP
         .saturating_add(queries.saturating_mul(per_query))
         .saturating_add(opens.saturating_mul(open))

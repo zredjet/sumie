@@ -66,6 +66,13 @@ pub(crate) const fn table_cost(verbs: u64, curves: u64) -> (u64, u64) {
     cost::arclen_table(verbs, curves, curves.saturating_mul(MAX_PIECES))
 }
 
+/// 命令 `verbs` 個（そのうち曲線が `curves` 個）の道から `queries` 個の長さを引く手間と確保の、表を作る前の上限
+/// （[`Arclen::queries_cost`] 以上。拡大に依らない）。
+pub(crate) const fn queries_bound(queries: u64, verbs: u64, curves: u64) -> (u64, u64) {
+    let most = if curves > 0 { MAX_PIECES } else { 1 };
+    cost::arclen_queries(queries, verbs, curves, curves.saturating_mul(MAX_PIECES), most)
+}
+
 /// 道の上の 1 点。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Spot {
@@ -164,8 +171,7 @@ impl<'a, 'b> Arclen<'a, 'b> {
 
     /// 境に等しいとみなす長さの差：道の長さの [`SNAP`] 倍。ただし、とても長い道でも、許しの誤差までにする。
     fn snap_width(&self) -> f64 {
-        let near = self.path_length() * SNAP;
-        if self.tol > 0.0 { math::min(near, self.tol) } else { near }
+        math::min(self.path_length() * SNAP, self.tol)
     }
 
     /// 道の終わりの点：長さのある最後の区間の終わり。長さ 0 の道なら、最後の移動の点（点のない道は None）。
@@ -179,7 +185,8 @@ impl<'a, 'b> Arclen<'a, 'b> {
         Ok(LenCursor { table: self, sums: MVec::with_capacity(self.rows.budget(), most)?, open: None })
     }
 
-    /// `queries` 個の長さを昇順に 1 つの [`LenCursor`] で引く手間と確保の上限（どの区間も使うとみる）。
+    /// `queries` 個の長さを、1 つの [`LenCursor`] で昇順か降順に引く手間と確保の上限。行き来する並びは、向きが変わるごとに 1 区間を分け直す
+    /// 分だけ超えうるので、並べてから引く。
     pub(crate) fn queries_cost(&self, queries: u64) -> (u64, u64) {
         cost::arclen_queries(queries, self.rows.len() as u64, self.curves, self.pieces, self.most)
     }
@@ -238,8 +245,10 @@ struct OpenSeg {
 
 impl LenCursor<'_, '_, '_> {
     /// 道の始めからの長さ `s` の点と向き。`s` が 0 から道の長さまでの外（NaN も。丸めの分 [`SNAP`] だけ外なら、端に寄せて受ける：Chrome も、
-    /// 中点が端にちょうど来る字を描く）か、長さ 0 の道なら None。昇順に呼べば、合計の手間は
-    /// [`Arclen::queries_cost`] 以下（昇順でなくても値は同じで、前の区間に戻るたびに分け直す）。
+    /// 中点が端にちょうど来る字を描く）か、長さ 0 の道なら None。昇順か降順に呼べば、合計の手間は
+    /// [`Arclen::queries_cost`] 以下（行き来しても値は同じで、前の区間に戻るたびに分け直す）。
+    ///
+    /// 道を裏返して引くとき、`全長 − s` で引いて向きを反すと、境では裏返した道の後の区間になる。
     pub(crate) fn spot_at(&mut self, s: f64) -> Result<Option<Spot>, Error> {
         let budget = self.sums.budget();
         budget.spend(cost::ARCLEN_QUERY)?;
@@ -248,7 +257,8 @@ impl LenCursor<'_, '_, '_> {
         if !(s >= -near && s <= total + near && total > 0.0) {
             return Ok(None);
         }
-        let s = math::min(math::max(s, 0.0), total);
+        // 終わりの外は、下で終わりの点になる
+        let s = math::max(s, 0.0);
         // 境は前の区間のもの（道の始めだけは、最初の区間のもの）
         let open = match self.open {
             Some(o) if (o.base + near < s || o.no == 0) && s <= o.end + near => o,
@@ -261,14 +271,17 @@ impl LenCursor<'_, '_, '_> {
         let sum = |k: usize| sums.get(k).copied().unwrap_or(0.0);
         let lo = open.base + i.checked_sub(1).map_or(0.0, sum);
         let hi = open.base + sum(i);
-        let u = if s <= lo || hi - s > near {
+        // 区間と弦の終わりは、割合を足さずに、ちょうどの t にする（終わりの点は書いたとおりになり、尖った点の導関数は 0 になる）
+        let u = if s > lo && open.end - s <= near {
+            1.0
+        } else if s > lo && hi - s <= near {
+            (i as f64 + 1.0) / f64::from(open.n)
+        } else {
             // 割合は 1 以下で、足して割った丸めも 1 を越えない
             (i as f64 + (s - lo) / (hi - lo)) / f64::from(open.n)
-        } else {
-            // 弦の終わりは、割合を足さずに、ちょうどの t にする（尖った点の導関数が 0 になる）
-            (i as f64 + 1.0) / f64::from(open.n)
         };
-        let dir = heading(&open.seg, u, lo <= open.base, hi >= open.end).unwrap_or(Point::new(1.0, 0.0));
+        let last = u >= 1.0 || hi >= open.end;
+        let dir = heading(&open.seg, u, lo <= open.base, last).unwrap_or(Point::new(1.0, 0.0));
         Ok(Some(Spot { point: at_part(&open.seg, u), dir }))
     }
 
