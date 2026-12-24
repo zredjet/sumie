@@ -1632,8 +1632,8 @@ fn build_ops_read(data: &[u8], res: &crate::Resources<'_>, opts: &crate::style::
             if !same_tree(t, u) {
                 return out(Check::Violation("同じ入力で木が違う"), &m, false);
             }
-            if !letters_are_finite(t) {
-                return out(Check::Violation("文字の節の値が有限でない"), &m, false);
+            if !letters_are_sound(t) {
+                return out(Check::Violation("文字の節の値か番号が壊れている"), &m, false);
             }
             if wa.work > est.work || wa.peak > est.peak_bytes || t.held_bytes() > est.result_bytes {
                 return out(Check::Violation("木を作る段の見積もりが実際を下回る"), &m, false);
@@ -5621,8 +5621,8 @@ fn flow_parts(
                 ("adjust-metric", f64::from(v.adjust_metric)),
                 ("adjust-from", f64::from(v.adjust_from)),
                 ("adjust-owner", f64::from(v.adjust_owner)),
-                ("letter-spacing", v.letter_spacing()),
-                ("word-spacing", v.word_spacing()),
+                ("letter-spacing", v.letter_spacing(1.0)),
+                ("word-spacing", v.word_spacing(1.0)),
                 ("caps", f64::from(v.variant.caps)),
                 ("ligatures", f64::from(v.variant.ligatures)),
                 ("numeric", f64::from(v.variant.numeric)),
@@ -8266,14 +8266,81 @@ pub fn text_ops(data: &[u8], res: &crate::Resources<'_>, style: &crate::style::S
     text_ops_limited(data, res, &crate::style::ParseOptions { limits: FUZZ_LIMITS, style: *style })
 }
 
-/// 文字の節の線と箱の値がどれも有限か。
-fn letters_are_finite(t: &crate::Tree) -> bool {
-    t.nodes.as_slice().iter().filter(|n| n.shape == crate::tree::SHAPE_GLYPHS).all(|n| {
-        let own = [n.stroke_width, n.dash_offset, n.path_length, n.font_size, n.line_height];
-        let sides = [n.bounds.x0, n.bounds.y0, n.bounds.x1, n.bounds.y1];
-        let mut dashes = t.dash_list(n).iter().filter_map(|&l| t.dash_value(n, l));
-        own.iter().chain(&sides).all(|v| v.is_finite()) && dashes.all(|v| v.is_finite())
-    })
+/// 空か、辺がどれも有限の箱か。
+fn sound_box(r: &crate::geom::Rect) -> bool {
+    r.is_empty() || [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
+}
+
+/// 文字の表の値がどれも有限で、番号と範囲が表の中を指すか。
+fn letter_tables_hold(t: &crate::Tree) -> bool {
+    let x = &t.text;
+    let within = |r: [u32; 2], len: usize| u64::from(r[0]).saturating_add(u64::from(r[1])) <= len as u64;
+    x.linears.as_slice().iter().all(|l| l.0.iter().all(|v| v.is_finite()))
+        && x.coords.as_slice().iter().all(|v| v.is_finite())
+        && x.outlines
+            .as_slice()
+            .iter()
+            .all(|o| sound_box(&o.bounds) && within(o.verbs, x.verbs.len()) && within(o.coords, x.coords.len()))
+        && x.glyphs.as_slice().iter().all(|g| {
+            g.x.is_finite() && g.y.is_finite() && t.outline(g.outline).is_some() && t.linear(g.linear).is_some()
+        })
+}
+
+/// 文字の節 1 つ：線の値と箱が有限で、かけらが字形の範囲をすき間なく分け、箱が描く輪郭の点を覆うか（合成の太字の分と線は見ない。型紙の
+/// 写しの変形は掛け合わせたものなので、値の大きさの 2⁻⁴⁰ までの丸めの差は許す）。
+fn letters_hold(t: &crate::Tree, n: &crate::tree::PathNode) -> bool {
+    use crate::geom::{Point, Transform};
+    let own = [n.stroke_width, n.dash_offset, n.path_length, n.font_size, n.line_height];
+    let mut dashes = t.dash_list(n).iter().filter_map(|&l| t.dash_value(n, l));
+    let Some(run) = t.glyph_run(n) else { return false };
+    let whole = run.glyphs.len() as u64 == u64::from(n.verbs[1]) && run.pieces.len() as u64 == u64::from(n.coords[1]);
+    let mut at = Some(n.verbs[0]);
+    for p in run.pieces {
+        at = at.filter(|&a| a == p.glyphs[0] && p.glyphs[1] != 0).and_then(|a| a.checked_add(p.glyphs[1]));
+    }
+    let covered = run.glyphs.iter().all(|g| {
+        let (Some((rec, path)), Some([a, b, c, d])) = (t.outline(g.outline), t.linear(g.linear)) else { return false };
+        let to = Transform { a, b, c, d, e: g.x, f: g.y };
+        let slant = f64::from(rec.synth.slant) / 65536.0;
+        let mut left = path.coords;
+        core::iter::from_fn(|| match left {
+            &[x, y, ref rest @ ..] => {
+                left = rest;
+                Some((x, y))
+            }
+            _ => None,
+        })
+        .all(|(x, y)| {
+            let q = to.apply(Point { x: x + slant * y, y });
+            let (m, p, b) = (&n.transform, n.transform.apply(q), &n.bounds);
+            let slack = |a: f64, c: f64, e: f64| ((a * q.x).abs() + (c * q.y).abs() + e.abs()) / (1u64 << 40) as f64;
+            let (dx, dy) = (slack(m.a, m.c, m.e), slack(m.b, m.d, m.f));
+            let inside = p.x >= b.x0 - dx && p.x <= b.x1 + dx && p.y >= b.y0 - dy && p.y <= b.y1 + dy;
+            inside || !(p.x.is_finite() && p.y.is_finite())
+        })
+    });
+    own.iter().all(|v| v.is_finite())
+        && n.transform.finite()
+        && !n.bounds.is_empty()
+        && sound_box(&n.bounds)
+        && dashes.all(|v| v.is_finite())
+        && whole
+        && at == n.verbs[0].checked_add(n.verbs[1])
+        && covered
+}
+
+/// 文字のある木の値が有限で、番号が表の中を指すか（文字のない木は見ない）。
+fn letters_are_sound(t: &crate::Tree) -> bool {
+    let mut letters = t.nodes.as_slice().iter().filter(|n| n.shape == crate::tree::SHAPE_GLYPHS).peekable();
+    if letters.peek().is_none() {
+        return true;
+    }
+    letters.all(|n| letters_hold(t, n))
+        && letter_tables_hold(t)
+        && t.groups.as_slice().iter().all(|g| g.transform.finite() && g.opacity.is_finite())
+        && t.effects.as_slice().iter().all(|e| e.transform.finite() && sound_box(&e.bbox))
+        && t.paints.as_slice().iter().all(|p| p.to_node.finite() && p.opacity.is_finite())
+        && t.templates.as_slice().iter().all(|x| x.transform.finite() && x.region.iter().all(|v| v.is_finite()))
 }
 
 /// [`text_ops`] の、上限も渡せるもの（爆弾の試験が既定の上限で回す）。
