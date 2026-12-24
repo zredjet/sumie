@@ -1038,7 +1038,7 @@ fn cusps_at_an_end_keep_their_round_tips() {
             // 外は −u の向き
             let tip = p(on(0).x * 256.0, on(0).y * 256.0);
             if [(3.2, 0.0), (2.1, 2.3), (2.1, -2.3)].iter().any(|&(out, side)| {
-                bold.winding(p(tip.x - u.x * out - u.y * side, tip.y - u.y * out + u.x * side)) == 0
+                bold.winding(p(tip.x - u.x * out - u.y * side, tip.y - u.y * out + u.x * side)).abs() != 5
             }) {
                 bad.push((at, x, y, side, back));
             }
