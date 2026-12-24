@@ -81,7 +81,8 @@ struct Stack {
     size: GlyphBox,
     /// 右から左に組むか
     rtl: bool,
-    /// 基の字形の原点（カーニングのずれは入れない）から、いまの字形の原点まで
+    /// 基の字形の原点から、いまの字形の原点まで。カーニングのずれは、右から左だけに入れる（左から右では、基の字形がずれても記号は動かない。
+    /// `hb-shape` 15.2.0）
     pen: i32,
     /// 前に置いた記号のクラスの置き場と、合字の部分
     last: Option<(u8, u8)>,
@@ -136,7 +137,7 @@ pub(super) fn set_marks<'b>(
                 glyph: *g,
                 size,
                 rtl,
-                pen: 0,
+                pen: if rtl { p.x_offset.saturating_neg() } else { 0 },
                 last: None,
                 top: size.top,
                 bottom: size.bottom,

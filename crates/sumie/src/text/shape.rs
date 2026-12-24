@@ -550,10 +550,11 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
         let settings = docs.book.settings(&numbers);
         wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
-        // ヘブライ文字だけは、`GPOS` にその組がなければ当てない（[`FaceParts::first`]）。`mark` を当てなければ、合成済みの字に合わせる
+        // ヘブライ文字だけは、`GPOS` にその組がなければ当てない（[`FaceParts::first`]。`morx` で置き換える書体では、ほかの文字と同じ）。`mark` を
+        // 当てなければ、合成済みの字に合わせる
         let own_tags = (scripts.as_slice(), row.tags.as_slice());
         let (mut gpos, mut attaches) = (true, true);
-        if item.script.tag() == *b"Hebr" {
+        if item.script.tag() == *b"Hebr" && parts.morx.is_none() {
             let mut found = [false];
             parts.layout.find_features(budget, Side::Gpos, own_tags, &[Tag(*b"mark")], &mut found)?;
             gpos = parts.layout.chosen_script(budget, Side::Gpos, scripts.as_slice())? == Some(Tag(*b"hebr"));

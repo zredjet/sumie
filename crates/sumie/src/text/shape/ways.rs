@@ -166,8 +166,8 @@ impl<'a> FaceParts<'a> {
             || (ways.kern && self.apple_kinds.crosses)
     }
 
-    /// 位置の 1 段目。`gpos` は、この文字の種類に `GPOS` を当てるか：ヘブライ文字には、`GPOS` に `hebr` の組がなければ（`DFLT` や `latn` の組が
-    /// あっても）当てない（`hb-shape` 15.2.0。ほかの文字の種類では、`DFLT` の組も当てる）。
+    /// 位置の 1 段目。`gpos` は、この文字の種類に `GPOS` を当てるか：`morx` のない書体のヘブライ文字には、`GPOS` に `hebr` の組がなければ（`DFLT` や
+    /// `latn` の組があっても）当てない（`hb-shape` 15.2.0。ほかの文字の種類では、`DFLT` の組も当てる）。
     pub(super) fn first(&self, gpos: bool) -> FirstWay {
         let both = self.morx.is_none() && self.layout.has(Side::Gsub) && self.layout.has(Side::Gpos);
         if self.kerx.is_some() && !(both && gpos) {

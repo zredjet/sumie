@@ -7,10 +7,9 @@
 //! [--against hb|harfrust] [--confirm] [--direction ltr|rtl|ttb] [--own sumie|harfrust|hb] [--against-direction <向き>]`
 //!
 //! 違いが出たら、違いが残る間だけ書体の表と字の並びを小さくしてから出す（`--save` で、その書体も書く）。まとまりは字ごとに数え、見えない字は、半分の入力で
-//! 残し、半分で消す。向きは `--direction`（ふつうは左から右）。sumie の `ot_shape` は向きをまだ受け取らないので、ほかの向きは誤りになる
-//! （黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
+//! 残し、半分で消す。向きは `--direction`（ふつうは左から右）。sumie は縦をまだ組まないので、誤りになる（黙って左から右に組まない）。`rtl` では、4 件に 3 件を右から左に書く文字（ターナ。組み方の特別な決めがない）として、表の `latn` を `thaa` に
 //! 替えて組む：左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを裏返して左から右に組むだけで、右から左の道を通らない（残りの
-//! 1 件は、その道を見る）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る
+//! 1 件は、その道を見る。sumie の `ot_shape` は字の並びを裏返さないので、sumie と比べるときは全部をターナにする）。乱数の表には、つなぎの形・`rtla`・`rtlm`・`vert`・縦の送りの表（`vmtx`・`VORG`）がない：それらは `shape-diff` で見る
 //! （シリア文字だけのつなぎの形と `rtla` は、`--method auto --direction rtl` のときだけ入力に出る）。鏡になる字（括弧）も乱数の字にないので、
 //! 鏡の誤りは `shape-diff --direction rtl` で見る。見えない字を消す半分の入力では、まとまりを比べない（付け替えの決めは H のもの。残りの半分で比べる）。`--own` は sumie の代わりに比べるもの、`--against-direction` は相手だけの向き：sumie なしで向きの口を
 //! 確かめる（同じ相手どうしで、向きをわざと違えて、違いが出る）のに使う。同じ組版で向きも同じなら、誤りにする（何も確かめない）。`--confirm` は、harfrust と違ったものだけを本家にも確かめる（`--against harfrust` のとき）。
@@ -274,6 +273,8 @@ struct Pair {
     others: &'static [Engine],
     /// 自分と相手の向き（ふだんは同じ）
     directions: [Direction; 2],
+    /// 左から右に書く文字に右から左を頼む入力も入れるか
+    latin: bool,
 }
 
 const HARFRUST: &[Engine] = &[harfrust];
@@ -532,7 +533,7 @@ fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, pair: Pai
         for _ in 0..jobs {
             s.spawn(|| {
                 while let Some(&k) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    if compare(&case_of(seed, k, want, pair.directions[1]), pair).is_some() {
+                    if compare(&case_of(seed, k, want, pair), pair).is_some() {
                         bad.lock().unwrap_or_else(|e| e.into_inner()).push(k);
                     }
                 }
@@ -544,9 +545,10 @@ fn differing(cases: &[usize], seed: u64, want: &Want<'_>, jobs: usize, pair: Pai
     bad
 }
 
-fn case_of(seed: u64, k: usize, want: &Want<'_>, direction: Direction) -> Case {
+fn case_of(seed: u64, k: usize, want: &Want<'_>, pair: Pair) -> Case {
     let case = random_case(&mut ChaCha::from_u64(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ k as u64), want);
-    if direction == Direction::Rtl && !k.is_multiple_of(4) { case.into_thaana() } else { case }
+    let thaana = pair.directions[1] == Direction::Rtl && !(pair.latin && k.is_multiple_of(4));
+    if thaana { case.into_thaana() } else { case }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -600,7 +602,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some(d) => Direction::parse(name, d),
     };
     let first = direction("--direction", Direction::Ltr)?;
-    let pair = Pair { own, others, directions: [first, direction("--against-direction", first)?] };
+    let latin = arg(args, "--own").is_some_and(|o| o != "sumie");
+    let pair = Pair { own, others, directions: [first, direction("--against-direction", first)?], latin };
     let confirm = args.iter().any(|a| a == "--confirm");
     if confirm && (arg(args, "--against") != Some("harfrust") || arg(args, "--own") == Some("hb")) {
         return Err("--confirm は --against harfrust と使う（--own hb は、本家と必ず同じになるので使えない）".into());
@@ -631,7 +634,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let pair = Pair { others: if confirm { BOTH } else { others }, ..pair };
     for &k in bad.iter().take(num_arg::<usize>(args, "--show", 3)?) {
-        let case = shrink(case_of(seed, k, &want, pair.directions[1]), pair);
+        let case = shrink(case_of(seed, k, &want, pair), pair);
         let (kind, a, b) = compare(&case, pair).unwrap_or_default();
         println!(
             "---- {k} 件目：{kind}\n{:?}（{}・独 {}・座標 {:?}）",
@@ -693,9 +696,9 @@ mod tests {
     #[test]
     fn random_tables_keep_their_results() {
         let mut all = blake3::Hasher::new();
-        let pair = Pair { own: sumie, others: HARFRUST, directions: [Direction::Ltr; 2] };
+        let pair = Pair { own: sumie, others: HARFRUST, directions: [Direction::Ltr; 2], latin: false };
         for k in 0..4000 {
-            let case = case_of(7, k, &ALL, Direction::Ltr);
+            let case = case_of(7, k, &ALL, pair);
             for g in sumie(&Arc::new(font(&case.spec).build()), &case, Direction::Ltr).expect("頭打ちに当たらない")
             {
                 let cluster = if case.hide { 0 } else { g.cluster as i32 };
@@ -717,7 +720,7 @@ mod tests {
         let all = [Direction::Ltr, Direction::Rtl, Direction::Ttb];
         for a in all {
             for b in all {
-                let pair = Pair { own, others: HARFRUST, directions: [a, b] };
+                let pair = Pair { own, others: HARFRUST, directions: [a, b], latin: true };
                 let n = differing(&cases, 7, &ALL, 4, pair).len();
                 if a == b { assert_eq!(n, 0, "{a:?}") } else { assert!(n > 150, "{a:?} {b:?}：{n}") }
             }
@@ -735,7 +738,7 @@ mod tests {
         };
         let n = |direction, step: usize| {
             let cases: Vec<usize> = (0..400usize).filter(|k| k.is_multiple_of(4) == (step == 0)).collect();
-            differing(&cases, 7, &ALL, 4, Pair { own, others: HARFRUST, directions: [direction; 2] }).len()
+            differing(&cases, 7, &ALL, 4, Pair { own, others: HARFRUST, directions: [direction; 2], latin: true }).len()
         };
         assert_eq!([n(Direction::Rtl, 0), n(Direction::Ltr, 0), n(Direction::Ltr, 1)], [0; 3]);
         let found = n(Direction::Rtl, 1);
@@ -745,9 +748,9 @@ mod tests {
     /// sumie に渡せない向きは、左から右に組まずに誤りにする。
     #[test]
     fn sumie_refuses_directions_it_cannot_take() {
-        let case = case_of(7, 0, &ALL, Direction::Ltr);
+        let case = random_case(&mut ChaCha::from_u64(7), &ALL);
         let bytes = Arc::new(font(&case.spec).build());
-        for d in [Direction::Rtl, Direction::Ttb] {
+        for d in [Direction::Auto, Direction::Ttb] {
             assert!(sumie(&bytes, &case, d).is_err(), "{d:?}");
         }
     }
@@ -756,7 +759,6 @@ mod tests {
     #[test]
     fn useless_runs_are_refused() {
         for (list, why) in [
-            ("--count 1 --direction rtl", "向き"),
             ("--count 1 --direction ttb", "向き"),
             ("--count 1 --own hb --against harfrust --confirm", "--confirm"),
             ("--count 1 --own harfrust --against harfrust", "どちらも harfrust"),
