@@ -1,16 +1,20 @@
 //! 字の位置の照らし（M5 の単位 L。道具 `layout-diff` が読む）：`text` 1 つ分を、書体選びから通しで組んで並べ、まとまりごとの位置を渡す。
 
 use super::item::{FallbackLists, ItemSpan, Text};
+use super::{Before, Check, PLACE_SCALES, PlaceBytes, TextLayoutOutcome, layout_digest, settle_layout, verify_layout};
 use crate::budget::Budget;
-use crate::cancel::Never;
+use crate::cancel::{Cancel, Never};
+use crate::cost;
 use crate::error::{Error, Stage};
 use crate::font::fallback::FontSelector;
 use crate::font::var::Variations;
 use crate::mem::MVec;
 use crate::text::book::StyleBook;
+use crate::text::buffer::GlyphPos;
 use crate::text::input::{TextChar, TextInput, TextRange, TextStyle};
 use crate::text::layout::{
-    ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, TextLayout, arrange_text, assign_places, text_scale,
+    ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, TextLayout, arrange_bound, arrange_text, assign_places,
+    places_bound, text_scale,
 };
 use crate::text::shape::{Shaper, TextDocs};
 use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
@@ -293,4 +297,121 @@ fn show_cells(
     }
     // 残った字形があれば、まとまりの順が崩れている
     glyphs.next().is_none()
+}
+
+/// `text` 1 つ分を、割り当て・組版・並べ方まで通して確かめる（対象 `shape`）。要素は、文の全体のものと、その子の `spans` で、位置の指定は `places` の
+/// バイト列から作る。確かめることは [`super::text_layout_ops`] と同じ（組み結果だけが本物）。
+pub fn lay_texts(
+    fonts: &crate::FontSet,
+    defaults: &crate::StyleDefaults<'_>,
+    spans: &[ItemSpan<'_>],
+    places: &[u8],
+) -> TextLayoutOutcome {
+    lay_texts_with(fonts, defaults, spans, places, &Never)
+}
+
+/// [`lay_texts`] を、渡した中止の印で回す。
+pub fn lay_texts_with(
+    fonts: &crate::FontSet,
+    defaults: &crate::StyleDefaults<'_>,
+    spans: &[ItemSpan<'_>],
+    places: &[u8],
+    cancel: &dyn Cancel,
+) -> TextLayoutOutcome {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, cancel);
+    let mut out = TextLayoutOutcome::NONE;
+    let done = run_lay_texts(&budget, fonts, defaults, spans, places, &mut out);
+    settle_layout(&budget, done, true, &mut out);
+    out
+}
+
+fn run_lay_texts<'b>(
+    budget: &'b Budget<'b>,
+    fonts: &crate::FontSet,
+    defaults: &crate::StyleDefaults<'_>,
+    items: &[ItemSpan<'_>],
+    data: &[u8],
+    out: &mut TextLayoutOutcome,
+) -> Result<Check, Error> {
+    let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let (text, lists) = (Text::new(budget, defaults, items)?, FallbackLists::new(budget, defaults)?);
+    let mut chars = MVec::new(budget);
+    for &c in text.input().chars {
+        chars.push(TextChar { placed: false, apart: false, ..c })?;
+    }
+    let mut b = PlaceBytes { data: data.iter(), wild: false };
+    let scale = PLACE_SCALES.get(usize::from(b.byte() & 7)).copied().unwrap_or(1.0);
+    let (mut spans, mut numbers, mut nodes) = (MVec::new(budget), MVec::new(budget), MVec::new(budget));
+    let (mut fitted, mut levels, mut at) = (0u64, 0u64, 0u32);
+    let all = [chars.len()].into_iter().chain(items.iter().map(|i| i.font.text.len()));
+    for (i, count) in all.enumerate() {
+        let (what, more) = (b.byte(), b.byte());
+        let chars = TextRange { from: at, to: at.saturating_add(no(count)) };
+        if i > 0 {
+            nodes.push(at)?;
+            at = chars.to;
+        }
+        let length = if what & 0x20 != 0 { b.number() } else { 0.0 };
+        fitted = fitted.saturating_add(u64::from(length > 0.0));
+        levels = levels.saturating_add(u64::from(length > 0.0 && what & 0x40 != 0));
+        spans.push(PlaceSpan {
+            chars,
+            x: b.list(what & 1 != 0, &mut numbers)?,
+            y: b.list(what & 2 != 0, &mut numbers)?,
+            dx: b.list(what & 4 != 0, &mut numbers)?,
+            dy: b.list(what & 8 != 0, &mut numbers)?,
+            rotate: b.list(what & 16 != 0, &mut numbers)?,
+            length,
+            fit: if what & 0x40 != 0 { LengthFit::SpacingAndGlyphs } else { LengthFit::Spacing },
+            anchor: match more & 3 {
+                0 | 1 => ChunkAnchor::Start,
+                2 => ChunkAnchor::Middle,
+                _ => ChunkAnchor::End,
+            },
+            keeps: match more >> 2 & 3 {
+                0 | 1 => KeptSpaces::None,
+                2 => KeptSpaces::Pre,
+                _ => KeptSpaces::Wrap,
+            },
+            pad: [0; 5],
+        })?;
+    }
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let before = Before::of(budget);
+    let places = assign_places(budget, &place, text.input().styles, chars.as_mut_slice())?;
+    let listed = spans.as_slice().iter().flat_map(|s| [s.x, s.y, s.dx, s.dy]);
+    let listed = listed.fold(0u64, |n, l| n.saturating_add(l.of(numbers.as_slice()).len() as u64));
+    let est = places_bound(chars.len() as u64, spans.len() as u64, listed, nodes.len() as u64);
+    if !before.within(budget, est) {
+        return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
+    }
+    let input = TextInput { chars: chars.as_slice(), ..text.input() };
+    let shaped = shape_once(budget, fonts, &lists, &input)?;
+    if shaped.runs.is_empty() {
+        // 書体が 1 つもない
+        return Ok(Check::Ok);
+    }
+    let before = Before::of(budget);
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    out.digest = layout_digest(chars.as_slice(), places.as_slice(), &laid);
+    let size = cost::ArrangeSize {
+        chars: chars.len() as u64,
+        glyphs: shaped.glyphs.len() as u64,
+        runs: shaped.runs.len() as u64,
+        spans: spans.len() as u64,
+        fitted,
+        levels,
+    };
+    if !before.within(budget, arrange_bound(size)) {
+        return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
+    }
+    // 端の大きさ・間・倍率と、壊れた書体のとても大きい送りは、比べる誤差の幅の外
+    let large = |v: f64, top: f64| !(-top..=top).contains(&v);
+    let wild = |s: &TextStyle| [s.size, s.letter_spacing, s.word_spacing].iter().any(|&v| large(v, 1e3));
+    let wild = input.styles.iter().any(wild) || shaped.runs.as_slice().iter().any(|r| large(r.scale, 8.0));
+    let far = |r: &ShapedRun, v: i32| large(f64::from(v), f64::from(r.em) * 64.0);
+    let strayed = |r: &ShapedRun, p: &GlyphPos| far(r, p.x_advance) || far(r, p.x_offset) || far(r, p.y_offset);
+    let strayed = |r: &ShapedRun| r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| strayed(r, &g.pos));
+    let few = !wild && !shaped.runs.as_slice().iter().any(strayed);
+    verify_layout(budget, &input, &shaped, &place, &laid, (few, fitted > 0, levels), out)
 }

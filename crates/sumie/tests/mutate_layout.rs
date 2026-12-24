@@ -13,11 +13,13 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use sumie::fuzzing::{
-    Check, FontQuery, FontSlope, ItemSpan, ItemValues, TextCase, TextElement, TextLayoutOutcome, text_cells,
-    text_layout_ops, text_layout_ops_with,
+    Check, FontQuery, FontSlope, ItemSpan, ItemValues, TextCase, TextElement, TextLayoutOutcome, lay_texts_with,
+    text_cells, text_layout_ops, text_layout_ops_with,
 };
 use sumie::{Cancel, FontKey, FontLimits, FontSet, FontSource, Never, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
+use sumie_testkit::font_gen::SelectSlope;
+use sumie_testkit::font_gen::shape::{shape_case, shape_seeds};
 use sumie_testkit::mutate::cases;
 use sumie_testkit::stack::on_small_stack;
 
@@ -212,6 +214,93 @@ fn layout_runs_on_a_small_stack() {
         for d in &all {
             assert_eq!(text_layout_ops(d).check, Check::Ok);
         }
+    });
+}
+
+/// 書体の集まりと文の組（対象 `shape` と同じ読み方）を、組版から並べ方まで通す。位置の指定も、同じバイト列から作る。
+fn lay(data: &[u8], cancel: &dyn Cancel) -> (TextLayoutOutcome, Heap) {
+    let case = shape_case(data);
+    let source = |(k, f): (u8, &Vec<u8>)| FontSource { key: FontKey([k; 32]), data: std::sync::Arc::new(f.clone()) };
+    let sources: Vec<_> = (0u8..).zip(&case.item.files).map(source).collect();
+    let set = FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap();
+    let spans: Vec<ItemSpan<'_>> = case
+        .item
+        .spans
+        .iter()
+        .zip(&case.values)
+        .map(|(s, v)| ItemSpan {
+            font: FontQuery {
+                families: &s.families,
+                weight: s.weight,
+                stretch: s.stretch(),
+                slope: match s.slope {
+                    SelectSlope::Normal => FontSlope::Normal,
+                    SelectSlope::Italic => FontSlope::Italic,
+                    SelectSlope::Oblique(a) => FontSlope::Oblique(a),
+                },
+                language: s.language,
+                text: &s.text,
+            },
+            caps: s.caps,
+            trim: s.trim,
+            features: s.features,
+            proportional: s.proportional,
+            spacing: s.spacing,
+            axes: s.axes,
+            synthesis: s.synthesis,
+            placed: &[],
+            apart: &[],
+            values: ItemValues {
+                size: v.size,
+                word_spacing: v.word_spacing,
+                variants: v.variants,
+                kerning: v.kerning,
+                rendering: v.rendering,
+                fixed_optical: v.fixed_optical,
+                adjust: v.adjust,
+            },
+        })
+        .collect();
+    let style = StyleDefaults { fallback: &case.item.fallback, ..StyleDefaults::USVG };
+    measure(|| lay_texts_with(&set, &style, &spans, data, cancel))
+}
+
+/// 組み立てた書体の、本物の組み結果（合字・記号の山・書体の替わり・字形のない字・`trak`）を並べても、いつでも成り立つことが崩れず、素朴な求め方と
+/// 同じ。
+#[test]
+fn shaped_texts_are_laid_out_like_the_naive_way() {
+    let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x5eed_0703);
+    let made = (0..1_500).map(|k| {
+        let n = rng.range(60, 600);
+        (format!("{k} 件目"), (0..n).map(|_| rng.next_u32() as u8).collect())
+    });
+    let [mut count, mut compared, mut fitted, mut many] = [0usize; 4];
+    for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(made) {
+        let (out, heap) = lay(&data, &Never);
+        assert_ok(&out, &heap, &name);
+        assert!(!out.limited && !out.cancelled, "{name}");
+        count += 1;
+        compared += usize::from(out.compared);
+        fitted += usize::from(out.compared && out.fitted);
+        many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
+    }
+    assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
+}
+
+/// 本物の組みから並べ方までを、途中のどこで止めても、勘定が崩れず、確保を全部返す。小さいスタックでも回る。
+#[test]
+fn shaped_texts_survive_cancellation_on_a_small_stack() {
+    let seeds: Vec<Vec<u8>> = shape_seeds().into_iter().map(|(_, d)| d).collect();
+    on_small_stack(move || {
+        let full: Vec<_> = seeds.iter().map(|d| lay(d, &Never).0).collect();
+        let (data, full) = seeds.iter().zip(&full).max_by_key(|(_, o)| o.work).unwrap();
+        let polls = u32::try_from(full.work >> 16).unwrap();
+        for calls in 0..=polls.saturating_add(1) {
+            let (out, heap) = lay(data, &AfterCalls(AtomicU32::new(calls)));
+            assert_ok(&out, &heap, &format!("{calls} 回で中止"));
+            assert!(out.cancelled || out == *full, "{calls} 回");
+        }
+        assert!(polls > 0 && lay(data, &AfterCalls(AtomicU32::new(0))).0.cancelled, "{polls}");
     });
 }
 

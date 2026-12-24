@@ -6780,7 +6780,7 @@ fn run_font_variations(
 mod cells;
 mod item;
 mod shape;
-pub use cells::{CellsDone, TextCase, TextCell, TextElement, text_cells};
+pub use cells::{CellsDone, TextCase, TextCell, TextElement, lay_texts, lay_texts_with, text_cells};
 pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, ItemValues, shape_items, shape_items_with, text_items};
 pub use shape::{
     JoinedText, ShapeOutcome, SpanGlyph, SpanRun, shape_joined, shape_joined_with, shape_spans, shape_texts,
@@ -6812,6 +6812,25 @@ pub struct TextLayoutOutcome {
     pub indented: bool,
     /// 割り当てと並べた結果の、すべての数のビットのダイジェスト（FNV-1a）
     pub digest: u64,
+}
+
+impl TextLayoutOutcome {
+    const NONE: TextLayoutOutcome = TextLayoutOutcome {
+        check: Check::Ok,
+        counted_peak: 0,
+        charged_total: 0,
+        charges: 0,
+        work: 0,
+        limited: false,
+        cancelled: false,
+        chars: 0,
+        spans: 0,
+        pieces: 0,
+        compared: false,
+        fitted: false,
+        indented: false,
+        digest: 0,
+    };
 }
 
 /// 頭の 1 バイトの旗：手間の上限を 2 バイト目で小さくする・端の数（とても大きい数・NaN など）を混ぜる・字の数を 64 倍にする・要素を
@@ -6929,28 +6948,19 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
         1 << 40
     };
     let budget = Budget::new(Stage::Build, limit, 1 << 40, cancel);
-    let mut out = TextLayoutOutcome {
-        check: Check::Ok,
-        counted_peak: 0,
-        charged_total: 0,
-        charges: 0,
-        work: 0,
-        limited: false,
-        cancelled: false,
-        chars: 0,
-        spans: 0,
-        pieces: 0,
-        compared: false,
-        fitted: false,
-        indented: false,
-        digest: 0,
-    };
+    let mut out = TextLayoutOutcome::NONE;
     // 手間の上限に使わなければ、2 バイト目は頭の空白の形
     let indent = if flags & PLACE_LIMIT == 0 { data.get(1).copied().unwrap_or(0) } else { 0 };
     let r = run_text_layout(&budget, data.get(2..).unwrap_or(&[]), flags, indent, &mut out);
+    settle_layout(&budget, r, limit == 1 << 40, &mut out);
+    out
+}
+
+/// 終わりの勘定を確かめて、答えに入れる。`open` は、断るはずのない広い上限か。
+fn settle_layout(budget: &Budget<'_>, r: Result<Check, Error>, open: bool, out: &mut TextLayoutOutcome) {
     out.check = match r {
         Ok(Check::Violation(v)) => Check::Violation(v),
-        Err(Error::Limit(_)) if limit == 1 << 40 => Check::Violation("広い上限で断った"),
+        Err(Error::Limit(_)) if open => Check::Violation("広い上限で断った"),
         _ if budget.over_released() || budget.bytes() != 0 => Check::Violation("数えた確保を返し違えた"),
         _ if budget.max_spend() >= CANCEL_INTERVAL => Check::Violation("1 回の払いが中止の間隔を超えた"),
         Err(Error::Limit(_)) => {
@@ -6966,7 +6976,6 @@ pub fn text_layout_ops_with(data: &[u8], cancel: &dyn Cancel) -> TextLayoutOutco
     };
     (out.charged_total, out.charges) = budget.charged();
     (out.counted_peak, out.work) = (budget.peak(), budget.work());
-    out
 }
 
 /// 前提を破った入力（範囲の重なり・すき間・逆順、短い割り当て）にするか。
@@ -7034,7 +7043,7 @@ fn run_text_layout<'b>(
     use crate::text::buffer::GlyphPos;
     use crate::text::input::{TextChar, TextInput, TextRange, TextRendering};
     use crate::text::layout::{
-        LengthFit, PlaceInput, PlaceSpan, STRETCH_LEVELS, arrange_bound, arrange_text, assign_places, places_bound,
+        LengthFit, PlaceInput, PlaceSpan, arrange_bound, arrange_text, assign_places, places_bound,
     };
     use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
     let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -7275,27 +7284,44 @@ fn run_text_layout<'b>(
     if !before.within(budget, arrange_bound(size)) {
         return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
     }
-    (out.chars, out.spans, out.pieces) = (count, spans.len(), laid.pieces.len());
-    if let Some(v) = check_layout(&laid, count, &shaped) {
+    verify_layout(budget, &input, &shaped, &place, &laid, (!wild, fitted > 0, stretched), out)
+}
+
+/// 並べた結果の、いつでも成り立つことと、段 × 字の素朴な求め方（`few` で、小さい入力のときだけ）との比べ。`few`・解いた `textLength` があるか・伸ばす
+/// 要素の数。
+fn verify_layout<'b>(
+    budget: &'b Budget<'b>,
+    input: &crate::text::input::TextInput<'_>,
+    shaped: &crate::text::shaped::ShapedText<'_>,
+    place: &crate::text::layout::PlaceInput<'_>,
+    laid: &crate::text::layout::TextLayout<'_>,
+    (few, fitted, stretched): (bool, bool, u64),
+    out: &mut TextLayoutOutcome,
+) -> Result<Check, Error> {
+    use crate::text::input::TextRendering;
+    let (chars, scale) = (input.chars, place.scale);
+    (out.chars, out.spans, out.pieces) = (chars.len(), place.spans.len(), laid.pieces.len());
+    if let Some(v) = check_layout(laid, chars.len(), shaped) {
         return Ok(Check::Violation(v));
     }
-    if wild || count > 512 || spans.len() > 96 || stretched > u64::from(STRETCH_LEVELS) {
+    let deep = place.spans.len() > 96 || stretched > u64::from(crate::text::layout::STRETCH_LEVELS);
+    if !few || chars.len() > 512 || deep {
         return Ok(Check::Ok);
     }
     // 組みを切る印：直の親（字を含む終わりの要素）が替わる、文字の節の頭と、U+200C
     let owner = |i: u32| place.spans.iter().rposition(|s| s.chars.from <= i && i < s.chars.to);
-    for (i, c) in (0u32..).zip(chars.as_slice()) {
+    for (i, c) in (0u32..).zip(chars) {
         let inner = i > 0 && place.nodes.contains(&i) && owner(i) != owner(i.saturating_sub(1));
         let auto =
             input.style(c.style).is_some_and(|s| s.rendering != TextRendering::GeometricPrecision && s.size != 0.0);
-        let split = splits_at_joiner(&input, &place, i);
+        let split = splits_at_joiner(input, place, i);
         if c.apart != (inner && auto && scale != 1.0 || split) {
             return Ok(Check::Violation("組みを切る印が、素朴な求め方と違う"));
         }
     }
-    let Some(naive) = naive_layout(budget, &input, &shaped, &place)? else { return Ok(Check::Ok) };
-    (out.compared, out.fitted) = (true, fitted > 0);
-    out.indented = (0..4u32.min(end)).any(|i| splits_after_indent(&input, &place, i));
+    let Some(naive) = naive_layout(budget, input, shaped, place)? else { return Ok(Check::Ok) };
+    (out.compared, out.fitted) = (true, fitted);
+    out.indented = (0u32..).zip(chars).take(4).any(|(i, _)| splits_after_indent(input, place, i));
     let mut sizes = laid.runs.as_slice().iter().zip(naive.sizes.as_slice());
     if naive.sizes.len() != laid.runs.len() || sizes.any(|(r, n)| math::max(r.size - n, n - r.size) > 1e-9) {
         return Ok(Check::Violation("区切りの大きさが、素朴な求め方と違う"));
@@ -7552,6 +7578,11 @@ fn layout_digest(
     h
 }
 
+/// 字の間を足さない字：U+FFFC と、BMP の見えない字（Default_Ignorable）。
+fn unspaced(c: char) -> bool {
+    c == '\u{fffc}' || (u32::from(c) <= 0xffff && crate::unicode::props(c).ignorable())
+}
+
 /// 前の字に付く字か（Grapheme_Extend。書記素の区切りの Extend から、肌の色を除いたもの）。
 fn extends(c: char) -> bool {
     let props = crate::unicode::props(c);
@@ -7676,7 +7707,7 @@ fn naive_layout<'b>(
         let px = if run.marks & marks::SMALL != 0 {
             (f64::from(size as f32 * s as f32 * run.scale as f32) + 0.5).floor()
         } else {
-            f64::from((size * run.scale) as f32 * s as f32 * 100.0_f32).floor() / 100.0
+            f64::from(size as f32 * s as f32 * run.scale as f32 * 100.0_f32).floor() / 100.0
         };
         sizes.push(px / s)?;
         let mine = || run.glyphs.of(glyphs).iter();
@@ -7782,7 +7813,7 @@ fn naive_layout<'b>(
                     // 字の間は、まとまりに 1 度だけ（前の部分で足した）
                 } else if matches!(c, ' ' | '\u{a0}') {
                     gone += space(style.letter_spacing) + space(style.word_spacing);
-                } else if !matches!(c, '\u{200b}'..='\u{200d}' | '\u{fffc}') && run.marks & marks::CURSIVE == 0 {
+                } else if run.marks & marks::CURSIVE == 0 && !unspaced(c) {
                     gone += space(style.letter_spacing);
                 }
                 p.length += gone / s;
