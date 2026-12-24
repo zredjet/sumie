@@ -8408,6 +8408,7 @@ fn later_codes_keep_their_order() {
         Baseline,
         VerticalText,
         Direction,
+        RegisteredProperty,
     ];
     for (i, l) in order.into_iter().enumerate() {
         assert_eq!(crate::tree::code_later(i as u8 + 1), Some(l));
