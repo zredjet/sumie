@@ -374,9 +374,10 @@ fn close_span(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
 }
 
 /// 線の太さと破線の長さを割る数。画面の単位の線（non-scaling-stroke）は、図形と違い、画面への倍率 1 つで割った太さの線を、変形で写す：
-/// 縦と横の倍率が違えば太さも向きで違う（Chrome と同じ。`textLength` の伸びと `rotate` も掛かる）。
-fn line_unit(c: &Computed, scale: f64) -> f64 {
-    if c.line.non_scaling != 0 { scale } else { 1.0 }
+/// 縦と横の倍率が違えば太さも向きで違う（Chrome と同じ。`textLength` の伸びと `rotate` も掛かる）。`geometricPrecision` の字（`exact`）は、
+/// 画面の大きさで組まないので割らない：画面の単位の線も、ふつうの線と同じになる（これも Chrome と同じ）。
+fn line_unit(c: &Computed, exact: bool, scale: f64) -> f64 {
+    if c.line.non_scaling != 0 && !exact { scale } else { 1.0 }
 }
 
 /// 線の箱を外接矩形から広げる量：`text` の要素の線の太さの全部（図形は半分）。中の `tspan`・`a` の線は見ず、`text` の分をそのまま使う。
@@ -485,7 +486,7 @@ fn add_text_part(
         let (x0, y0) = (f32x(b.x0), f32x(b.y0));
         pend_paints(out, &p.grads, b, [x0, y0, f32x(b.x1) - x0, f32x(b.y1) - y0])?;
     }
-    let unit = line_unit(c, scale);
+    let unit = line_unit(c, part.exact != 0, scale);
     let (w, h) = item.viewport.unwrap_or((0.0, 0.0));
     out.nodes.push(PathNode {
         transform: item.ctm,
@@ -502,9 +503,9 @@ fn add_text_part(
         verbs: part.glyphs,
         coords: part.pieces,
         dashes,
-        // 字形はいつも非ゼロの規則で塗る。画面の単位の線は、割った太さのふつうの線にしてある
+        // 字形はいつも非ゼロの規則で塗り、`shape-rendering` は効かない（Chrome と同じ）。画面の単位の線は、割った太さのふつうの線にしてある
         flags: line_flags(item, p.fill.is_some(), p.stroke.is_some())
-            & !(crate::tree::EVEN_ODD | crate::tree::NON_SCALING),
+            & !(crate::tree::EVEN_ODD | crate::tree::NON_SCALING | crate::tree::CRISP),
         cap: cap_of(c.line.cap),
         join: join_of(c.line.join),
         shape: SHAPE_GLYPHS,

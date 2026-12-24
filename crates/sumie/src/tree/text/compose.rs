@@ -27,6 +27,7 @@ use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
+use crate::text::input::TextRendering;
 use crate::text::layout::{
     CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
 };
@@ -71,7 +72,8 @@ pub(in crate::tree) struct BlockPart {
     pub(in crate::tree) bounds: Rect,
     /// 画面での大きさが 0 でない（1 か 0。要素の値で決まる）
     pub(in crate::tree) sized: u32,
-    pad: u32,
+    /// 画面の大きさで組まない（`text-rendering: geometricPrecision`。1 か 0）
+    pub(in crate::tree) exact: u32,
 }
 
 impl Plain for BlockPart {}
@@ -606,13 +608,15 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 let (elem, from) = (head.elem, piece.chars.from);
                 let bounds = Rect::EMPTY;
                 let (glyphs, pieces) = ([glyphs, 0], [pieces, 0]);
-                part = Some(BlockPart { elem, from, glyphs, pieces, bounds, sized: 0, pad: 0 });
+                part = Some(BlockPart { elem, from, glyphs, pieces, bounds, sized: 0, exact: 0 });
             }
             let turn = turn_of(piece.rotate);
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
+            let exact = self.values.input(rows).style(style).map(|s| s.rendering == TextRendering::GeometricPrecision);
             let tall = self.piece_height(rows, style, scale)?;
             if let Some(p) = &mut part {
                 p.sized = u32::from(tall.is_some());
+                p.exact = u32::from(exact == Some(true));
             }
             let shift = tall.map_or((0.0, 0.0), |(up, _, s)| piece_shift(piece, turn, up, s));
             let tall = tall.map_or((0.0, 0.0), |(up, down, s)| (up / s, down / s));

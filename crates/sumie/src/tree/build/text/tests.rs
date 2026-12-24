@@ -168,7 +168,8 @@ fn pieces_start_on_the_grid_of_the_screen() {
     let b = boxes(&svg("<text x='5.03' y='20.03'>ab</text>"))[0];
     assert!((b.x0 - 5.03).abs() < 1e-9 && (b.y0 - 9.03).abs() < 1e-9, "{b:?}");
     // 32 ビットの整数に入らない所は動かず、巨大な数でも有限のまま
-    assert_eq!(at("x='1e9' y='20'")[0], 1e9);
+    let [x, ..] = first("<g transform='translate(-40000000 0)'><text x='40000010.3' y='20'>a</text></g>");
+    assert!((x - 40_000_010.3).abs() < 1e-6, "{x}");
     assert!(at("x='-3e38' y='3e38'").iter().all(|v| v.is_finite()));
 }
 
@@ -557,6 +558,14 @@ fn non_scaling_strokes_are_divided_by_the_scale() {
     assert_eq!((n[0].stroke_width, n[0].dash_offset, dash(&n[0])), (3.0 / s, 1.0 / s, vec![6.0 / s, 3.0 / s]));
     assert_eq!((n[1].stroke_width, n[1].dash_offset, dash(&n[1])), (3.0, 1.0, vec![6.0, 3.0]));
     assert!(n.iter().all(|n| n.flags & crate::tree::NON_SCALING == 0));
+    // `geometricPrecision` の字は割らない（字の直の要素の値で決まる。ほかの値は割る）
+    let t = tree(
+        "<g transform='scale(2)' stroke='red' stroke-width='3' text-rendering='geometricPrecision'>\
+         <text y='20' vector-effect='non-scaling-stroke'>a<tspan text-rendering='optimizeLegibility' \
+         vector-effect='non-scaling-stroke'>b</tspan><tspan text-rendering='auto' vector-effect='non-scaling-stroke'>c\
+         </tspan></text></g>",
+    );
+    assert_eq!(texts(&t).iter().map(|n| n.stroke_width).collect::<Vec<_>>(), [3.0, 1.5, 1.5]);
     // 倍率の使えない変形では、割らない
     let flat = tree("<g transform='scale(0)'><text stroke='red' vector-effect='non-scaling-stroke'>a</text></g>");
     assert!(texts(&flat).iter().all(|n| n.stroke_width == 1.0));
