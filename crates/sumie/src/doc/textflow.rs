@@ -18,7 +18,7 @@ use crate::cost;
 use crate::doc::Document;
 use crate::doc::refs::HIDDEN_SELF;
 use crate::doc::walk::{TextStart, WalkItem, filter_links};
-use crate::error::{Error, Later};
+use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
 use crate::style::text::{
@@ -114,9 +114,6 @@ pub(crate) struct TextFlow<'b> {
     pub(crate) styles: MVec<'b, Computed>,
     pub(crate) nums: MVec<'b, f64>,
     pub(crate) chars: MVec<'b, FlowChar>,
-    /// まだ描かない機能（M6）の種類と、使う要素の節：段落（`text`）の向きと、行の中に作った右から左の部分を先に見て、なければ最初に使う字
-    /// のもの
-    pub(crate) later: Option<(Later, u32)>,
     /// 解けない長さがあった（大きさの決まらない文書の、`vw` など表示の領域の単位。% は既定の領域で解ける）。その値は書いていないとみてある。木を作る段が、変形の
     /// 解けない要素（`WalkItem::ctm_known`）と同じに断る
     pub(crate) unsure: bool,
@@ -193,7 +190,6 @@ pub(crate) fn text_flow<'b>(
             styles: MVec::new(budget),
             nums: MVec::new(budget),
             chars: MVec::new(budget),
-            later: None,
             unsure: false,
         },
         last: LastChar::Start,
@@ -539,7 +535,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         Ok(NumRange { from: from as u32, to: self.out.nums.len() as u32 })
     }
 
-    /// 終わりのまとめる空白を捨てて、まだ描かない機能の印を見る。
+    /// 終わりのまとめる空白を捨てる。
     fn finish(&mut self) -> Result<(), Error> {
         let budget = self.budget;
         if self.last == LastChar::Space {
@@ -557,35 +553,6 @@ impl<'b> FlowWalk<'_, '_, 'b> {
                 if n == 0 {
                     (e.text_length, e.glyphs) = (0.0, 0);
                 }
-            }
-        }
-        // 段落と、行の中に作った右から左の部分は、字の要素の向きに依らず、中の字の全部の並びを変える
-        for (i, e) in self.out.elems.as_slice().iter().enumerate() {
-            budget.spend(cost::OP_STEP)?;
-            let Some(v) = self.out.values.get(e.values as usize).filter(|_| e.from < e.to) else { continue };
-            let what = if i == 0 && v.vertical != 0 {
-                Later::VerticalText
-            } else if v.rtl != 0 && (i == 0 || (v.bidi != 0 && e.boxless == 0)) {
-                Later::Direction
-            } else {
-                continue;
-            };
-            self.out.later = Some((what, e.node));
-            return Ok(());
-        }
-        // 字ごとの機能
-        let mut seen = NONE;
-        for c in self.out.chars.as_slice() {
-            budget.spend(cost::OP_STEP)?;
-            if c.elem == seen {
-                continue;
-            }
-            seen = c.elem;
-            let Some(e) = self.out.elems.get(seen as usize) else { continue };
-            let Some(v) = self.out.values.get(e.values as usize) else { continue };
-            if let Some(l) = later_of(v, e.on_path != 0, e.visible != 0) {
-                self.out.later = Some((l, e.node));
-                break;
             }
         }
         Ok(())
@@ -615,24 +582,6 @@ struct LengthCx {
     max: u32,
     /// 縦書きか（`vi`・`vb` の向き）
     vertical: u8,
-}
-
-/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
-/// 印を付ける）。
-fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
-    if on_path {
-        Some(Later::TextPath)
-    } else if v.vertical != 0 {
-        Some(Later::VerticalText)
-    } else if v.rtl != 0 {
-        Some(Later::Direction)
-    } else if visible && v.baseline != 0 {
-        Some(Later::Baseline)
-    } else if visible && v.lines != 0 {
-        Some(Later::TextDecoration)
-    } else {
-        None
-    }
 }
 
 fn is_space(b: u8) -> bool {

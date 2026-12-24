@@ -15,6 +15,7 @@ use crate::mem::{Frozen, Plain};
 use crate::text::{GlyphItem, LinearNo, OutlineNo};
 
 pub(super) mod compose;
+pub(crate) mod later;
 mod outlines;
 mod values;
 

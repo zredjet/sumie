@@ -9,7 +9,7 @@
 //!   場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
 use super::values::{TextRows, ValueStore, fallbacks, number_words};
-use super::{GlyphPiece, LinearRec, TextParts, outlines::OutlineTable};
+use super::{GlyphPiece, LinearRec, TextParts, later, outlines::OutlineTable};
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
@@ -51,7 +51,7 @@ pub(in crate::tree) struct TextBlock {
     pub(in crate::tree) scale: f64,
     /// 警告の印（[`warn`]）
     warn: u32,
-    /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
+    /// 組んで初めてわかる、まだ描かない機能（[`later::of_runs`] の番号。0 ならなし）
     later: u32,
 }
 
@@ -75,9 +75,6 @@ pub(in crate::tree) struct BlockPart {
 }
 
 impl Plain for BlockPart {}
-
-/// 組んで初めてわかる、まだ描かない機能。
-const BLOCK_LATERS: [(u32, Later); 1] = [(marks::LATER_BIDI, Later::Direction)];
 
 /// 組んだ `text` の警告の印（要素ごとに 1 度ずつ報告に載せる）。
 mod warn {
@@ -327,8 +324,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
         flow: &'r TextFlow<'b>,
     ) -> Result<Composed<'r, 'b>, Error> {
         let budget = self.budget;
-        if flow.later.is_some() || flow.chars.is_empty() {
-            let later = flow.later;
+        let later = later::of_flow(flow, budget)?;
+        if later.is_some() || flow.chars.is_empty() {
             return Ok(Composed { flow, block: EMPTY_BLOCK, later });
         }
         // `text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）
@@ -349,8 +346,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.ends.capacity() < flow.elems.len() {
             self.ends = MVec::with_capacity(budget, flow.elems.len())?;
         }
-        let later = (block.later as usize).checked_sub(1).and_then(|k| BLOCK_LATERS.get(k));
-        Ok(Composed { flow, block, later: later.map(|&(_, l)| (l, item.node)) })
+        Ok(Composed { flow, block, later: later::of_code(block.later).map(|l| (l, item.node)) })
     }
 
     /// 要素の数だけの容量のある、空の積み上げを貸す（使い終わったら [`TextMaker::take_back`] で返す。見積もりの段でも同じ確保になるよう、
@@ -556,8 +552,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
             found |= run.marks;
         }
         // 断る `text` は、使った書体も見つからない字も載せない
-        if let Some(k) = BLOCK_LATERS.iter().position(|(bit, _)| found & bit != 0) {
-            return Ok(TextBlock { later: (k as u32).saturating_add(1), ..EMPTY_BLOCK });
+        if let Some(later) = later::of_runs(found) {
+            return Ok(TextBlock { later, ..EMPTY_BLOCK });
         }
         for run in shaped.runs.as_slice() {
             budget.spend(cost::OP_STEP)?;

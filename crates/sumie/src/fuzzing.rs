@@ -5666,7 +5666,7 @@ fn flow_parts(
         for c in t.chars.as_slice() {
             f(FlowPart::Char { c: c.c, elem: c.elem, first: c.first != 0 });
         }
-        if let Some((what, node)) = t.later {
+        if let Some((what, node)) = crate::tree::text::later::of_flow(&t, budget)? {
             f(FlowPart::Later { what, node });
         }
         if t.unsure {
