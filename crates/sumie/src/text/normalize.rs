@@ -41,7 +41,7 @@ use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Break, Conjunct, Script, props};
+use crate::unicode::{Break, Conjunct, Script, mirror, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
@@ -172,12 +172,13 @@ pub(crate) enum MarkRule {
 }
 
 impl MarkRule {
-    /// 横書きの区切りの、文字の種類から。`hb-shape` は、アラビア文字を縦の向きで組むときと、シリア文字の区切りを `GSUB` の `DFLT` の組で組む書体では、
-    /// 前へ出さない（向きと書体の側を見て決めるのは、縦書きと、単位 J の後半）。ヘブライ文字の入れ替えは、縦の向きでも同じ。
-    pub(crate) fn of(script: Script) -> MarkRule {
+    /// 横書きの区切りの、文字の種類から。シリア文字の区切りを `GSUB` の `DFLT` の組で組む書体（`plain_script`）では、前へ出さない。`hb-shape` は、
+    /// アラビア文字を縦の向きで組むときも前へ出さない（縦書きの単位が見る）。ヘブライ文字の入れ替えは、縦の向きでも同じ。
+    pub(crate) fn of(script: Script, plain_script: bool) -> MarkRule {
         match &script.tag() {
             b"Hebr" => MarkRule::Hebrew,
-            b"Arab" | b"Syrc" => MarkRule::Arabic,
+            b"Arab" => MarkRule::Arabic,
+            b"Syrc" if !plain_script => MarkRule::Arabic,
             _ => MarkRule::Plain,
         }
     }
@@ -323,6 +324,17 @@ pub(crate) struct Ways {
     pub(crate) aat: bool,
     /// 書体の `GSUB` の ScriptList に、タイ文字（`thai`）の記録がある
     pub(crate) thai: bool,
+    /// 区切りの向きが右から左（鏡の字に替える。[`Normalizer::mirrored`]）
+    pub(crate) rtl: bool,
+    /// 書体の `GSUB` に区切りの文字の種類の組がなく、`DFLT` の組で組む（[`MarkRule::of`]）
+    pub(crate) plain_script: bool,
+    /// 書体の `GPOS` の `mark` を、この区切りに当てる（[`ItemWays::hebrew_forms`]）
+    pub(crate) attaches: bool,
+}
+
+impl Ways {
+    /// 左から右の、`mark` を当てる OpenType の書体。
+    pub(crate) const PLAIN: Ways = Ways { aat: false, thai: true, rtl: false, plain_script: false, attaches: true };
 }
 
 /// 区切りが決めるもの（[`Normalizer::use_item`]）。
@@ -339,7 +351,7 @@ pub(crate) struct ItemWays {
     /// 記号の順の直し
     pub(crate) marks: MarkRule,
     /// 合わせ直すときに、[`hebrew_form`] の字も使う：文字の種類がヘブライ文字で、書体の `GPOS` の `mark` をこの区切りに当てない（`GPOS` に `hebr` の組が
-    /// ない〔`DFLT` や `latn` の組に `mark` があっても〕・その組に `mark` がない・`font-feature-settings` で切った）とき。AAT の書体では使わない。いまは単位 J の後半まで、いつも偽
+    /// ない〔`DFLT` や `latn` の組に `mark` があっても〕・その組に `mark` がない・`font-feature-settings` で切った）とき。AAT の書体では使わない
     pub(crate) hebrew_forms: bool,
 }
 
@@ -412,11 +424,12 @@ pub(crate) struct Normalizer<'a, 'b> {
     /// 足している字の [`NormChar::cluster`]
     cluster: u32,
     parts: MVec<'b, NormPart>,
+    /// 鏡の字に替えたまとまりの置き場
+    turned: MVec<'b, CasedChar>,
 }
 
 impl<'a, 'b> Normalizer<'a, 'b> {
     pub(crate) fn new(budget: &'b Budget<'b>, set: &'a FontSet) -> Normalizer<'a, 'b> {
-        let ways = Ways { aat: false, thai: true };
         let item = ItemWays {
             hangul: false,
             thai: false,
@@ -425,8 +438,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             marks: MarkRule::Plain,
             hebrew_forms: false,
         };
-        let parts = MVec::new(budget);
-        Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts }
+        let (ways, parts, turned) = (Ways::PLAIN, MVec::new(budget), MVec::new(budget));
+        Normalizer { budget, set, no: FaceNo(0), face: None, ways, item, toned: false, cluster: 0, parts, turned }
     }
 
     /// 区切りを替える：書体と、その組み方と、区切りが決めるもの。
@@ -441,6 +454,16 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     fn held(&self, c: char) -> Result<Option<GlyphId>, Error> {
         match self.face {
             Some(face) if self.set.has(self.budget, self.no, c)? => face.glyph(self.budget, c),
+            _ => Ok(None),
+        }
+    }
+
+    /// 右から左の区切りで、字 `c` の代わりに組む鏡の字（`(` なら `)`）。書体が鏡の字を持たなければ `None`（`c` のまま組み、`rtlm` を当てる。
+    /// `hb-shape` 15.2.0）。
+    pub(crate) fn mirrored(&self, c: char) -> Result<Option<char>, Error> {
+        self.budget.spend(cost::UNICODE_MIRROR)?;
+        match mirror(c) {
+            Some(m) if self.held(m)?.is_some() => Ok(Some(m)),
             _ => Ok(None),
         }
     }
@@ -461,7 +484,30 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     ///
     /// `letter-spacing` だけは、番号の最初の字が BMP の Default_Ignorable か U+FFFC なら足さず、つながる文字の区切り
     /// （[`marks::CURSIVE`](super::shaped::marks::CURSIVE)）では、語の間も入る空白の番号にだけ足す（L が見る）。
+    ///
+    /// 右から左の区切りでは、分ける前に、字ごとに鏡の字に替える（[`Normalizer::mirrored`]）：`<` ＋ U+0338 は `≯` になる。
     pub(crate) fn put_cluster(
+        &mut self,
+        chars: &[CasedChar],
+        missing: Missing,
+        before: Option<u32>,
+        out: &mut MVec<'_, NormChar>,
+    ) -> Result<(), Error> {
+        if !self.ways.rtl {
+            return self.put_letters(chars, missing, before, out);
+        }
+        let mut turned = core::mem::replace(&mut self.turned, MVec::new(self.budget));
+        turned.clear();
+        for t in chars {
+            turned.push(CasedChar { c: self.mirrored(t.c)?.unwrap_or(t.c), ..*t })?;
+        }
+        self.put_letters(turned.as_slice(), missing, before, out)?;
+        self.turned = turned;
+        Ok(())
+    }
+
+    /// [`Normalizer::put_cluster`] の、鏡の字に替えたあと。
+    fn put_letters(
         &mut self,
         chars: &[CasedChar],
         missing: Missing,

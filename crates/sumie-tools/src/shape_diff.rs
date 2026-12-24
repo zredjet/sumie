@@ -9,8 +9,8 @@
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
 //! - 向き：`--direction` で、どの入力も右から左（`rtl`）・縦（`ttb`）で組む（なければ、文字の種類から決まる向き）。字形は、どの
-//!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。`--against sumie` で右から左に組めるのは `--method aat` だけで、ほかの
-//!   方式と縦は誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
+//!   相手も目に見える順（右から左なら、文の終わりの字が先）で返す。`--against sumie` では、`--method ot` の右から左と、縦は
+//!   誤りになる（黙って左から右に組まない）。左から右に書く文字に右から左を頼むと、本家も harfrust も字の並びを
 //!   裏返して左から右に組むだけなので、`rtl` には右から左に書く字の並びも足す（[`extra_ranges`]）。`--against-direction` は相手だけの
 //!   向き：わざと違えて、この照らしが向きの違いを見つけることを確かめるのに使う。正と相手が同じ組版で向きも同じなら、誤りにする（何も
 //!   確かめていないのに「違い 0」になる）。
@@ -36,7 +36,8 @@
 //!     記号がない）。
 //! - `--items`（`--method auto` だけ）：文の途中を切り出した区切りとして、前後の字と文字の種類を渡した入力も足す（[`cut_items`]）。区切りの境を越える
 //!   つなぎと、約物・数字だけの区切り（向きが文字の種類と逆のとき、裏返すかが分かれる）は、これがないと見えない。前後の字が違うごとに `hb-shape`
-//!   を起こすので、時間がかかる。sumie の `shape_run` は、前後の字も文字の種類もまだ受け取らないので、`--against sumie` と合わせると誤りになる。
+//!   を起こすので、時間がかかる。
+//! - 字の並びを裏返して組む区切り（向きが、文字の種類の本来の向きと逆のもの）は、sumie がまだ組まないので、比べずに数だけ出す。
 //! - 右から左と縦は `--base hb` を正にする（harfrust だけ違うもの。どちらが Chrome と同じかは見ていない）
 //!   - 右から左：インドの文字の記号の並ぶ順（NotoSans の Kannada・Tirhuta・Malayalam、Tamil・Grantha Sangam MN。もともと左から右に書く文字）と、
 //!     SF・New York の一部（数字用など）の送り。ヘブライの記号の横のずれ（Arial Hebrew・Raanana・New Peninim MT など）は、向きを渡さなくても違う。
@@ -308,10 +309,10 @@ pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec
     Ok(out)
 }
 
-/// sumie がまだ組まない文（M6）の印。比べずに数える。
+/// sumie がまだ組まない文（字の並びを裏返して組む区切り）の印。比べずに数える。
 const LATER: Shaped = Shaped { glyph: u32::MAX, cluster: 0, advance: [0; 2], offset: [0; 2] };
 
-const ITEMS_REFUSED: &str = "sumie の shape_run は、前後の字と文字の種類をまだ受け取らない（--items）";
+const ITEMS_REFUSED: &str = "sumie は、方式を決めた照らしでは、前後の字と文字の種類を受け取らない";
 
 /// sumie の組版（`fuzzing::shape_run`）。方式を選べる。登録で飛ばす書体は扱わない。
 pub struct Sumie {
@@ -319,11 +320,11 @@ pub struct Sumie {
 }
 
 impl Sumie {
-    /// 組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。右から左は、AAT の口（`aat_shape`）だけが受け取る。
+    /// 組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。`GSUB`・`GPOS` だけの照らし（`ot`）の右から左は、`ot-diff` で見る。
     fn takes(&self, direction: Direction) -> Result<(), String> {
         match direction {
             Direction::Auto | Direction::Ltr => Ok(()),
-            Direction::Rtl if self.method == ShapeMethod::Aat => Ok(()),
+            Direction::Rtl if self.method != ShapeMethod::OpenType => Ok(()),
             _ => Err(format!("sumie は、方式 {:?} で向き {direction:?} をまだ受け取らない", self.method)),
         }
     }
@@ -342,7 +343,8 @@ impl Engine for Sumie {
         let has = |c: char| map.map(c).is_some();
         let one = |input: &Input| {
             self.takes(input.direction)?;
-            if !(input.before.is_empty() && input.after.is_empty() && input.script.is_empty()) {
+            let auto = self.method == ShapeMethod::Auto;
+            if !(auto || input.before.is_empty() && input.after.is_empty() && input.script.is_empty()) {
                 return Err(ITEMS_REFUSED.into());
             }
             let rtl = input.direction == Direction::Rtl;
@@ -353,7 +355,7 @@ impl Engine for Sumie {
             let mut push = |g: ShapedGlyph| {
                 out.push(Shaped { glyph: g.glyph, cluster: g.cluster, advance: g.advance, offset: g.offset });
             };
-            let shaped = if rtl {
+            let shaped = if rtl && !auto {
                 // 左から右に書く文字は、字の並びを裏返して、本来の向きで組む
                 let mut own = RTL_PLAIN.iter().chain(RTL_JOINED).copied().chain(RTL_MORE.iter().map(|r| r.1));
                 let native = own.any(|(lo, hi)| text.chars().any(|c| (lo..=hi).contains(&(c as u32))));
@@ -364,12 +366,23 @@ impl Engine for Sumie {
                 Ok(aat_shape(&set, no, &input, &sumie::Never, &mut push).check == Check::Ok)
             } else {
                 let (features, variations, point_size) = (&features[..], &variations[..], input.point_size);
-                let input = ShapeInput { text, lang, features, variations, point_size, method: self.method };
+                let input = ShapeInput {
+                    text,
+                    lang,
+                    features,
+                    variations,
+                    point_size,
+                    method: self.method,
+                    rtl: (input.direction != Direction::Auto).then_some(rtl),
+                    script: Some(input.script.as_str()).filter(|s| !s.is_empty()).map(tag_bytes),
+                    before: &input.before,
+                    after: &input.after,
+                };
                 shape_run(&set, no, &input, &mut push)
             };
             match shaped {
                 Ok(true) => Ok(out),
-                // 右から左の字は M6
+                // 字の並びを裏返して組む区切り
                 Err(sumie::Error::Unsupported(sumie::Unsupported {
                     feature: sumie::Feature::NotYet(sumie::Later::Direction),
                     ..
@@ -1067,7 +1080,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         }
     }
     if later > 0 {
-        println!("{name}：{later} / {} は M6 の分なので組まない", inputs.len());
+        println!("{name}：{later} / {} は、字の並びを裏返して組む区切りなので、まだ組まない", inputs.len());
     }
     Ok((name, Some((counted, later)), bad))
 }
@@ -1131,9 +1144,6 @@ fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let items = args.iter().any(|a| a == "--items");
     if items && method != ShapeMethod::Auto {
         return Err("--items は、方式を決めない照らしだけ".into());
-    }
-    if items && names[1] == "sumie" {
-        return Err(ITEMS_REFUSED.into());
     }
     let base: Box<dyn Engine> = match names[0] {
         "harfrust" => Box::new(Harfrust),
@@ -1231,7 +1241,7 @@ fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
         _ => "決めた文だけ".into(),
     };
     say(&format!(
-        "正 {}（{:?}）・相手 {}（{:?}）・方式 {method:?}・{shown}・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}・M6 の分で断った入力 {refused}（全部を断った書体 {all_refused}）",
+        "正 {}（{:?}）・相手 {}（{:?}）・方式 {method:?}・{shown}・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}・裏返して組むので断った入力 {refused}（全部を断った書体 {all_refused}）",
         names[0], directions[0], names[1], directions[1]
     ));
     if method == ShapeMethod::Auto {
@@ -1687,11 +1697,10 @@ mod tests {
         );
     }
 
-    /// `--items` は、sumie がまだ受け取らないので断る。理由の文まで見る。
+    /// 方式を決めた照らしは、前後の字と文字の種類を受け取らない。理由の文まで見る。
     #[test]
     fn items_are_refused_where_they_cannot_be_shaped() {
         let refused = |list: &[&str]| run(&args(list)).unwrap_err();
-        assert_eq!(refused(&["--fonts", TEST_FONTS, "--items", "--against", "sumie"]), ITEMS_REFUSED);
         let e = refused(&["--fonts", TEST_FONTS, "--items", "--against", "sumie", "--method", "ot"]);
         assert!(e.contains("方式を決めない"), "{e}");
         let bytes = Arc::new(std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap());

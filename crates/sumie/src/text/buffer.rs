@@ -318,7 +318,6 @@ impl<'b> GlyphBuffer<'b> {
 }
 
 /// 並びを逆順にする。字形の並びは [`GlyphBuffer::reverse`] で、同じ数の位置の並びはこれで裏返す。
-#[allow(dead_code, reason = "右から左の並び（M6）で、位置の並びに使う")]
 pub(crate) fn reversed<T>(items: &mut [T], budget: &Budget<'_>) -> Result<(), Error> {
     budget.spend(cost::OP_STEP)?;
     let half = items.len() >> 1;

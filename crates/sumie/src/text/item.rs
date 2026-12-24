@@ -20,7 +20,7 @@ use super::book::{StyleBook, StyleNumbers};
 use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle, single};
 use super::normalize::{ItemWays, MarkRule, NON_JOINER, NormChar, Normalizer, Ways};
-use super::script::{ScriptRun, script_runs};
+use super::script::{ScriptRun, script_runs, turns};
 use super::shaped::marks;
 use crate::budget::Budget;
 use crate::cost;
@@ -145,6 +145,16 @@ pub(crate) struct CapsQuery {
     pub(crate) caps: CapsVariant,
 }
 
+/// 書体を選ばずに 1 つの区切りにする字（[`TextItems::whole_text`]）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WholeItem {
+    pub(crate) chars: TextRange,
+    pub(crate) face: FaceNo,
+    pub(crate) script: Script,
+    /// 向きが右から左
+    pub(crate) rtl: bool,
+}
+
 /// `text` 1 つ分の区切り。
 pub(crate) struct TextItems<'b> {
     pub(crate) items: MVec<'b, TextItem>,
@@ -214,33 +224,32 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
-    /// 書体を選ばずに、全体を書体 `face` の 1 つの区切りにする（組み手だけを照らす口が使う）。
+    /// 書体を選ばずに、`whole` の字を 1 つの区切りにする（組み手だけを照らす口が使う）。字の並びを裏返して組む区切り（[`turns`]）には、断る印を付ける。
     pub(crate) fn whole_text(
         budget: &'b Budget<'b>,
         input: &TextInput<'_>,
         set: &FontSet,
-        face: FaceNo,
-        script: Script,
+        WholeItem { chars, face, script, rtl }: WholeItem,
     ) -> Result<TextItems<'b>, Error> {
         let mut out = TextItems { items: MVec::new(budget), clusters: MVec::new(budget), cased: None };
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
-        let mut found = if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 };
+        let later = turns(budget, script, rtl, chars.of(input.chars), |c| c.c)?;
+        let found = (if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 })
+            | if later { marks::LATER_BIDI } else { 0 };
         let mut breaker = Breaker::new();
         let mut no_marks = false;
-        for (i, c) in input.chars.iter().enumerate() {
+        for (i, c) in (chars.from..).zip(chars.of(input.chars)) {
             budget.spend(cost::ITEM_CHAR)?;
             let p = props(c.c);
-            if breaker.next(p) && i > 0 {
+            if breaker.next(p) && i > chars.from {
                 let missing = core::mem::take(&mut no_marks);
-                out.clusters.push(TextCluster { end: number(i)?, no_base: false, no_marks: missing, pad: [0; 2] })?;
+                out.clusters.push(TextCluster { end: i, no_base: false, no_marks: missing, pad: [0; 2] })?;
             }
             no_marks |= counts(c.c, p) && !set.has(budget, face, c.c)?;
-            found |= if p.rtl() { marks::LATER_BIDI } else { 0 };
         }
-        let end = number(input.chars.len())?;
-        out.clusters.push(TextCluster { end, no_base: false, no_marks, pad: [0; 2] })?;
+        out.clusters.push(TextCluster { end: chars.to, no_base: false, no_marks, pad: [0; 2] })?;
         out.items.push(TextItem {
-            chars: TextRange { from: 0, to: end },
+            chars,
             clusters: TextRange { from: 0, to: number(out.clusters.len())? },
             face,
             style: 0,
@@ -271,8 +280,9 @@ impl<'b> TextItems<'b> {
         out: &mut MVec<'_, NormChar>,
     ) -> Result<Beside, Error> {
         let (hangul, thai) = (item.script == Script::HANG, item.script.tag() == *b"Thai");
-        let (opens, joins, marks) = (item.opens, item.joins, MarkRule::of(item.script));
-        let own = ItemWays { hangul, thai, opens, joins, marks, hebrew_forms: false };
+        let (opens, joins, marks) = (item.opens, item.joins, MarkRule::of(item.script, ways.plain_script));
+        let hebrew_forms = marks == MarkRule::Hebrew && !ways.attaches;
+        let own = ItemWays { hangul, thai, opens, joins, marks, hebrew_forms };
         normalizer.use_item(item.face, ways, own);
         let all = self.clusters.as_slice();
         let end = |k: Option<u32>| {

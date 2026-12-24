@@ -22,15 +22,16 @@ mod ways;
 mod wish;
 
 use super::aat::{self, DELETED, classed};
+use super::arabic::{JoinForm, copies_form, join_forms, takes_joins};
 use super::book::{StyleBook, StyleNumbers};
-use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, WIDE, ZWJ, ZWNJ};
+use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, WIDE, ZWJ, ZWNJ, reversed};
 use super::caps::CapsWay;
 use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange, TextStyle, single};
-use super::item::{CapsQuery, TextItem, TextItems, synth_marks};
+use super::item::{CapsQuery, TextItem, TextItems, WholeItem, synth_marks};
 use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
 use super::ot::gdef::{Combining, MARK};
-use super::ot::gpos::{self, MarkWidths};
+use super::ot::gpos::{self, MarkWidths, Order};
 use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side, VALUE_BITS};
 use super::ot::{Layout, gsub};
 use super::script::{ScriptTags, font_scripts};
@@ -55,6 +56,7 @@ use crate::mem::MVec;
 use crate::unicode::{Break, Script, props};
 use place::GlyphBox;
 use ways::{FaceParts, FirstWay, MarkTime, ScriptWays, script_ways};
+use wish::{CharForm, FeatureWays, Joins};
 
 /// 覚える書体の表と計画の数（多ければ古いものから捨てる。答えは変わらない）。計画は 1 つで 1 MB ほどになりうる。
 const FACES: usize = 4;
@@ -160,6 +162,9 @@ struct Room<'b> {
     asked: MVec<'b, FeatureValue>,
     features: MVec<'b, FontFeature>,
     ranges: MVec<'b, FeatureRange>,
+    /// 組む前の字（もとの字の番号の順）の形と、`norm` の字ごとに当てる形
+    joined: MVec<'b, JoinForm>,
+    forms: MVec<'b, CharForm>,
 }
 
 /// 区切り 1 つの組み方。
@@ -175,6 +180,10 @@ struct RunWay<'a, 'x> {
     /// 書いた言語の札
     lang: &'x [u8],
     ways: ScriptWays,
+    /// 位置の 1 段目
+    first: FirstWay,
+    /// 右から左に組むか（文字の種類の本来の向き。区切りの向きが逆なら、字の並びを裏返してから渡す）
+    backward: bool,
     /// `font-kerning: none` でない
     kern: bool,
     /// 送りとずれに掛ける数（1 か [`EM_PARTS`]）
@@ -185,6 +194,17 @@ struct RunWay<'a, 'x> {
     wide_space: Option<GlyphId>,
     /// `morx` に求める設定
     wanted: &'x [aat::feature::Wanted],
+}
+
+/// 組む区切り 1 つ。
+#[derive(Clone, Copy)]
+struct ItemRun<'x> {
+    item: &'x TextItem,
+    coords: CoordsNo,
+    /// 出力に残す字
+    keep: TextRange,
+    /// 区切りの向きが右から左
+    rtl: bool,
 }
 
 /// 組む字の範囲と、出力に残すもとの字の範囲。
@@ -216,6 +236,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 asked: MVec::new(budget),
                 features: MVec::new(budget),
                 ranges: MVec::new(budget),
+                joined: MVec::new(budget),
+                forms: MVec::new(budget),
             },
             forgetful: false,
         }
@@ -283,29 +305,31 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let keeps = self.settle_borders(docs, input, &mut items, coords.as_slice())?;
         let trims = self.trims(docs, input, &items, coords.as_slice())?;
         for ((item, &at), &keep) in items.items.as_slice().iter().zip(coords.as_slice()).zip(keeps.as_slice()) {
-            self.shape_item(docs, input, &items, (item, at, keep), trims.as_slice(), &mut out)?;
+            // 右から左の区切りは、まだ来ない（単位 Y）
+            let run = ItemRun { item, coords: at, keep, rtl: false };
+            self.shape_item(docs, input, &items, run, trims.as_slice(), &mut out)?;
         }
         Ok(out)
     }
 
-    /// 書体を選ばずに、`input` の全体を書体 `face` でひと続きに組む（組み手だけを照らす口が使う）。
+    /// 書体を選ばずに、`input` の `whole` の字をひと続きに組む（組み手だけを照らす口が使う）。右から左なら、字形は見える順（左から）に並ぶ。
     pub(crate) fn shape_whole(
         &mut self,
         docs: &mut TextDocs<'_, 'a, 'b>,
         input: &TextInput<'_>,
-        face: FaceNo,
-        script: Script,
+        whole: WholeItem,
     ) -> Result<ShapedText<'b>, Error> {
         let budget = self.budget;
         let mut out = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
-        let items = TextItems::whole_text(budget, input, self.set, face, script)?;
+        let items = TextItems::whole_text(budget, input, self.set, whole)?;
         for item in items.items.as_slice() {
             budget.spend(cost::ITEM)?;
             let Some(style) = input.style(item.style) else { break };
             let numbers = docs.book.numbers(input, docs.selector, style)?;
             let coords =
                 self.item_coords((docs.book, docs.variations), input, (item.face, item.substitute), style, &numbers)?;
-            self.shape_item(docs, input, &items, (item, coords, item.chars), &[], &mut out)?;
+            let run = ItemRun { item, coords, keep: item.chars, rtl: whole.rtl };
+            self.shape_item(docs, input, &items, run, &[], &mut out)?;
         }
         Ok(out)
     }
@@ -466,13 +490,50 @@ impl<'a, 'b> Shaper<'a, 'b> {
         Ok(self.plans.remember(KnownPlan { face: no, coords, script, langs, features, plan }))
     }
 
+    /// `room.norm` の字ごとに当てる形（[`wish::ranged_features`]）を `room.forms` に入れる（どれも要らなければ空）。
+    ///
+    /// 形は、正規化の前の字の並びで決めて、もとの字の番号で写す（[`join_forms`]）。分けて出た記号には付けない。
+    fn char_forms(&mut self, input: &TextInput<'_>, item: &TextItem, ways: FeatureWays) -> Result<(), Error> {
+        let Shaper { budget, room, normalizer, .. } = self;
+        let budget = *budget;
+        room.forms.clear();
+        room.joined.clear();
+        let joins = ways.joins != Joins::None;
+        if !(joins || ways.rtl) {
+            return Ok(());
+        }
+        // 隣のまとまりの字も入れた範囲
+        let mut range = TextRange { from: u32::MAX, to: 0 };
+        for n in room.norm.as_slice() {
+            budget.spend(1)?;
+            range = TextRange { from: range.from.min(n.source), to: range.to.max(n.source.saturating_add(1)) };
+        }
+        if joins && range.from < range.to {
+            let selectors = item.script.tag() == *b"Mong";
+            join_forms(budget, input.chars, range, |c| (c.c, c.placed), selectors, &mut room.joined)?;
+        }
+        for n in room.norm.as_slice() {
+            budget.spend(cost::SHAPE_CHAR)?;
+            let mark = props(n.c).category().is_mark() && !copies_form(n.c);
+            let at = usize::try_from(n.source.saturating_sub(range.from)).ok().filter(|_| !mark);
+            let form = at.and_then(|k| room.joined.get(k)).copied().unwrap_or(JoinForm::Unjoined);
+            let plain = usize::try_from(n.source).ok().and_then(|k| input.chars.get(k)).filter(|_| ways.rtl);
+            let asks_mirror = match plain {
+                Some(c) => normalizer.mirrored(c.c)?.is_none(),
+                None => false,
+            };
+            room.forms.push(CharForm { form, asks_mirror })?;
+        }
+        Ok(())
+    }
+
     /// 区切り 1 つを組んで、字 `keep` の字形を `out` の後ろに足す。
     fn shape_item(
         &mut self,
         docs: &mut TextDocs<'_, 'a, 'b>,
         input: &TextInput<'_>,
         items: &TextItems<'b>,
-        (item, coords, keep): (&TextItem, CoordsNo, TextRange),
+        ItemRun { item, coords, keep, rtl }: ItemRun<'_>,
         trims: &[bool],
         out: &mut ShapedText<'b>,
     ) -> Result<(), Error> {
@@ -484,10 +545,43 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let (Some(style), Some(parts)) = (input.style(item.style), self.parts(item.face)?) else { return Ok(()) };
         let numbers = docs.book.numbers(input, docs.selector, style)?;
         let row = punct_row(input, docs.selector, docs.book, item)?;
+        let scripts = font_scripts(item.script);
+        let chosen = parts.layout.chosen_script(budget, Side::Gsub, scripts.as_slice())?;
+        let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
+        let settings = docs.book.settings(&numbers);
+        wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
+        // ヘブライ文字だけは、`GPOS` にその組がなければ当てない（[`FaceParts::first`]）。`mark` を当てなければ、合成済みの字に合わせる
+        let own_tags = (scripts.as_slice(), row.tags.as_slice());
+        let (mut gpos, mut attaches) = (true, true);
+        if item.script.tag() == *b"Hebr" {
+            let mut found = [false];
+            parts.layout.find_features(budget, Side::Gpos, own_tags, &[Tag(*b"mark")], &mut found)?;
+            gpos = parts.layout.chosen_script(budget, Side::Gpos, scripts.as_slice())? == Some(Tag(*b"hebr"));
+            let asked = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"mark"))?;
+            attaches = gpos && found == [true] && asked.is_none_or(|v| v & VALUE_BITS != 0);
+        }
+        let mut joins = Joins::None;
+        if parts.morx.is_none() && takes_joins(item.script, chosen) {
+            joins = if matches!(&item.script.tag(), b"Arab" | b"Syrc") {
+                let mut rclt = false;
+                // 手間：決まった 2 回
+                for side in [Side::Gsub, Side::Gpos] {
+                    let mut found = [false];
+                    parts.layout.find_features(budget, side, own_tags, &[Tag(*b"rclt")], &mut found)?;
+                    rclt |= found == [true];
+                }
+                Joins::Arabic { syriac: item.script.tag() == *b"Syrc", rclt }
+            } else {
+                Joins::Clustered
+            };
+        }
+        let features = FeatureWays { rtl, joins };
         self.room.norm.clear();
-        let ways = Ways { aat: parts.morx.is_some(), thai: parts.thai };
+        let plain_script = chosen == Some(Tag(*b"DFLT"));
+        let ways = Ways { aat: parts.morx.is_some(), thai: parts.thai, rtl, plain_script, attaches };
         // 隣のまとまりの字の数は、番号が `item.chars` の外かで見分けるので使わない
         let _ = items.normalize(input, item, ways, &mut self.normalizer, &mut self.room.norm)?;
+        self.char_forms(input, item, features)?;
 
         let upem = parts.face.record().upem;
         let (mut fine, mut spaced) = (false, false);
@@ -498,11 +592,6 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         let wide_space =
             if spaced { self.wide_space(numbers.font(input, docs.selector, style)?.main, item.face)? } else { None };
-        let scripts = font_scripts(item.script);
-        let chosen = parts.layout.chosen_script(budget, Side::Gsub, scripts.as_slice())?;
-        let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
-        let settings = docs.book.settings(&numbers);
-        wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
         let kern = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"kern"))?;
         let kern = kern.is_none_or(|v| v & VALUE_BITS != 0);
         let wanted = match parts.morx {
@@ -522,6 +611,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
             synth: item.marks & SYNTH,
             lang: input.lang(style),
             ways: script_ways(item.script, chosen),
+            first: parts.first(gpos),
+            // 裏返す区切りは、組まずに断っている（[`turns`](super::script::turns)）
+            backward: rtl,
             kern,
             fine: if fine { EM_PARTS } else { 1 },
             tracked: parts.trak.is_some(),
@@ -531,9 +623,10 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 詰める字。書体の `GPOS` に `chws` があれば、範囲の中の組はそちらに任せて、端の字だけに `halt` を当てる
         let own = self.puncts_in(docs.variations, item, coords, &row, trims, &way)?;
         self.room.ranges.clear();
-        wish::ranged_features(budget, item, self.room.norm.as_slice(), trims, own, &mut self.room.ranges)?;
-        let Room { asked, ranges, features, .. } = &mut self.room;
-        wish::plan_features(budget, asked.as_slice(), ranges.as_slice(), features)?;
+        let Room { norm, asked, ranges, features: wanted, forms, .. } = &mut self.room;
+        let forms = (forms.as_slice(), way.backward);
+        wish::ranged_features(budget, item, norm.as_slice(), trims, own, forms, ranges)?;
+        wish::plan_features(budget, features, asked.as_slice(), ranges.as_slice(), wanted)?;
         let plan = self.plan(docs.variations, (item.face, &parts), coords, item.script, row.tags)?;
         if let Some(p) = self.plans.rows.get(plan).and_then(|p| p.as_ref()) {
             wish::settle_ranges(budget, &p.plan, self.room.asked.as_slice(), self.room.ranges.as_mut_slice())?;
@@ -543,21 +636,27 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let mut found = item.marks | if docs.book.cuts(&numbers) { marks::CAPPED } else { 0 };
         let len = self.room.norm.len();
         let each = if item.single { 1 } else { len.max(1) };
-        let mut from = 0usize;
+        let mut done = 0usize;
         let mut tracks = 0u32;
         // 右から左の字のある区切りは、描かずに断る（M6）
-        while from < len && found & marks::LATER_BIDI == 0 {
-            let to = from.saturating_add(each).min(len);
+        while done < len && found & marks::LATER_BIDI == 0 {
+            let next = done.saturating_add(each).min(len);
+            // 右から左では、終わりの字から（見える順）
+            let (from, to) =
+                if way.backward { (len.saturating_sub(next), len.saturating_sub(done)) } else { (done, next) };
             let part = RunPart { from, to, keep };
             found |= self.shape_part(docs.variations, &way, plan, part, &mut tracks, &mut out.glyphs)?;
-            from = to;
+            done = next;
         }
         // 並びの頭の字の字形がなければ（書体が消した字・大文字にすると落ちる印）、そのまとまりは次の字形に移す
         let head = keep.from.max(item.chars.from);
         let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
-        if let Some(first) = rest.first().map(|g| g.cluster).filter(|&c| c > head) {
-            for g in rest {
+        let first = if way.backward { rest.last() } else { rest.first() };
+        if let Some(first) = first.map(|g| g.cluster).filter(|&c| c > head) {
+            for k in 0..rest.len() {
                 budget.spend(1)?;
+                let k = if way.backward { rest.len().saturating_sub(k).saturating_sub(1) } else { k };
+                let Some(g) = rest.get_mut(k) else { break };
                 if g.cluster != first {
                     break;
                 }
@@ -612,7 +711,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             budget.spend(1)?;
             any |= t;
         }
-        if !any || way.parts.first() != FirstWay::Gpos {
+        if !any || way.first != FirstWay::Gpos {
             return Ok(None);
         }
         let has = match self.chws.get(&[item.face.0, u32::from(way.script.number())])? {
@@ -620,7 +719,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
             None => {
                 let mut found = [false];
                 let wanted = [Tag(*b"chws")];
-                way.parts.layout.find_features(budget, Side::Gpos, way.scripts.as_slice(), &wanted, &mut found)?;
+                way.parts.layout.find_features(
+                    budget,
+                    Side::Gpos,
+                    (way.scripts.as_slice(), &[]),
+                    &wanted,
+                    &mut found,
+                )?;
                 let [has] = found;
                 self.chws.put(has)?;
                 has
@@ -650,9 +755,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         put_glyphs(budget, &way.parts.layout, norm, part.from, &mut buffer)?;
 
         // 置き換え
-        let first = way.parts.first();
+        let (first, backward) = (way.first, way.backward);
         if let Some(morx) = way.parts.morx {
-            let asked = aat::feature::Asked { wanted: way.wanted, lang: way.lang, ltag: way.parts.ltag, rtl: false };
+            let asked = aat::feature::Asked { wanted: way.wanted, lang: way.lang, ltag: way.parts.ltag, rtl: backward };
             let count = way.parts.face.record().glyphs;
             // 途中でやめたか（偽）は、下の `capped` で見る
             aat::morx::substitute(morx, count, &asked, &mut buffer, &mut steps, budget)?;
@@ -670,9 +775,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         } else {
             gsub::substitute(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice(), &mut buffer)?;
         }
-        let glyphs = buffer.glyphs();
 
         // 送り
+        let glyphs = buffer.glyphs();
         let mut pos: MVec<'b, GlyphPos> = MVec::with_capacity(budget, glyphs.len())?;
         // 送りの、書体の単位に入らない端数（1 em を `EM_PARTS` 倍に分けた単位）と、`trak` を足すか
         let mut extra: MVec<'b, i32> = MVec::with_capacity(budget, glyphs.len())?;
@@ -708,9 +813,15 @@ impl<'a, 'b> Shaper<'a, 'b> {
             owns.push((way.tracked && takes).into())?;
         }
 
-        // 位置
-        let (owns_out, extra_out) = (owns.as_mut_slice(), extra.as_mut_slice());
+        // 位置。右から左は、`GPOS` のあと・`kern` と `kerx` の前に、見える順に裏返す（[`gpos`] の頭の注）
+        let order = Order::of(backward, true);
+        let glyphs;
         let roots = if first == FirstWay::Kerx || (first == FirstWay::Nothing && way.parts.apple_kern.is_some()) {
+            if backward {
+                turn(budget, &mut buffer, &mut pos, [&mut extra, &mut owns])?;
+            }
+            glyphs = buffer.glyphs();
+            let (owns_out, extra_out) = (owns.as_mut_slice(), extra.as_mut_slice());
             let mut placing = aat::Placing {
                 glyphs,
                 pos: pos.as_mut_slice(),
@@ -728,25 +839,35 @@ impl<'a, 'b> Shaper<'a, 'b> {
             }
             let links = placing.links;
             if let Some((widths, pull)) = way.zeroed(first, false) {
-                gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, |k| {
-                    forget(owns_out, extra_out, pull, k)
+                gpos::drop_marks(budget, glyphs, pos.as_mut_slice(), widths, pull, order, |k| {
+                    forget(owns_out, extra_out, pull && !backward, k)
                 })?;
             }
             gpos::drop_ignored(budget, glyphs, pos.as_mut_slice())?;
             links.settle(pos.as_mut_slice())?
         } else {
-            let mut placing = gpos::Placing::new(budget, glyphs, pos.as_mut_slice())?;
+            let mut placing = gpos::Placing::new(budget, buffer.glyphs(), pos.as_mut_slice(), backward)?;
             let gpos_on = first == FirstWay::Gpos;
             let gpos_kern = gpos_on && plan.has(budget, Side::Gpos, Tag(*b"kern"))?;
             let zeroed = way.zeroed(first, gpos_kern && way.kern);
             let early = way.ways.marks == MarkTime::Before;
             if let Some((widths, pull)) = zeroed.filter(|_| early) {
                 let (glyphs, pos) = placing.parts();
-                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, extra_out, pull, k))?;
+                let (owns, extra) = (owns.as_mut_slice(), extra.as_mut_slice());
+                gpos::drop_marks(budget, glyphs, pos, widths, pull, Order::of(backward, false), |k| {
+                    forget(owns, extra, pull && !backward, k)
+                })?;
             }
             if gpos_on {
                 placing.place(budget, &mut steps, &way.parts.layout, plan, room.ranges.as_slice())?;
             }
+            if backward {
+                let mut links = placing.pause();
+                links.reverse(budget)?;
+                turn(budget, &mut buffer, &mut pos, [&mut extra, &mut owns])?;
+                placing = gpos::Placing::resume(budget, buffer.glyphs(), pos.as_mut_slice(), true, links);
+            }
+            glyphs = buffer.glyphs();
             // 2 段目
             if !gpos_kern {
                 let pairs = way.parts.kerx.is_some() || way.parts.apple_kern.is_some();
@@ -772,7 +893,10 @@ impl<'a, 'b> Shaper<'a, 'b> {
             }
             if let Some((widths, pull)) = zeroed.filter(|_| !early) {
                 let (glyphs, pos) = placing.parts();
-                gpos::drop_marks(budget, glyphs, pos, widths, pull, |k| forget(owns_out, extra_out, pull, k))?;
+                let (owns, extra) = (owns.as_mut_slice(), extra.as_mut_slice());
+                gpos::drop_marks(budget, glyphs, pos, widths, pull, order, |k| {
+                    forget(owns, extra, pull && !backward, k)
+                })?;
             }
             placing.drop_hidden(budget)?;
             placing.finish(budget)?
@@ -780,13 +904,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 位置を決める表がなければ、結合の記号を箱から置く
         let roots = if way.ways.by_char && !way.parts.places_marks(first, way.ways) {
             // 送りを 0 にするとき左へずらすのは、`RunWay::zeroed` と同じ
-            let pull = way.parts.morx.is_none();
+            let pull = way.parts.morx.is_none() && !backward;
             let gap = i32::from(way.parts.face.record().upem).checked_div(16).unwrap_or(0);
             let class = |g: &Glyph| {
                 let k = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
                 (!way.parts.removes(g)).then(|| k.map_or(0, |n| props(n.c).ccc()))
             };
-            place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull), class, |id| {
+            place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull, backward), class, |id| {
                 boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords, way.synth), id)
             })?
         } else {
@@ -806,7 +930,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let capped = steps.exhausted() || buffer.capped() || plan.complex();
         let done = Placed {
             parts: &way.parts,
-            glyphs: buffer.glyphs(),
+            glyphs,
             pos: pos.as_slice(),
             roots: roots.as_slice(),
             extra: extra.as_slice(),
@@ -815,6 +939,22 @@ impl<'a, 'b> Shaper<'a, 'b> {
         done.write(budget, room.norm.as_slice(), way.fine, part.keep, tracks, out)?;
         Ok(if capped { marks::CAPPED } else { 0 })
     }
+}
+
+/// 字形の並びと、それと同じ数の並び（位置・送りの端数・`trak` の回数）を、一緒に裏返す。
+fn turn(
+    budget: &Budget<'_>,
+    buffer: &mut GlyphBuffer<'_>,
+    pos: &mut MVec<'_, GlyphPos>,
+    more: [&mut MVec<'_, i32>; 2],
+) -> Result<(), Error> {
+    buffer.reverse()?;
+    reversed(pos.as_mut_slice(), budget)?;
+    // 手間：2 つ（中で払う）
+    for list in more {
+        reversed(list.as_mut_slice(), budget)?;
+    }
+    Ok(())
 }
 
 /// 全角空白。
@@ -906,7 +1046,7 @@ fn caps_way<'a, 'b>(
     let wanted = [*b"smcp", *b"c2sc", *b"pcap", *b"c2pc", *b"unic"].map(Tag);
     let mut found = [false; 5];
     let scripts = font_scripts(q.script);
-    parts.layout.find_features(budget, Side::Gsub, scripts.as_slice(), &wanted, &mut found)?;
+    parts.layout.find_features(budget, Side::Gsub, (scripts.as_slice(), &[]), &wanted, &mut found)?;
     let [mut smcp, c2sc, pcap, c2pc, unic] = found;
     if !smcp && let Some(feat) = parts.feat.filter(|_| parts.morx.is_some()) {
         smcp = match small.get(&[q.face.0])? {
@@ -1031,7 +1171,7 @@ fn put_glyphs(
 impl RunWay<'_, '_> {
     /// 結合の記号の送りを 0 にするか：どの字形を記号とみるかと、0 にした分だけ左へずらすか。`gpos_kern` は、`GPOS` の `kern` を当てるか。
     fn zeroed(&self, first: FirstWay, gpos_kern: bool) -> Option<(MarkWidths, bool)> {
-        let ScriptWays { marks, by_char, kern } = self.ways;
+        let ScriptWays { marks, by_char, kern, keeps_aat } = self.ways;
         match first {
             // `kerx` で位置を決める書体は、文字の種類によらず残す
             FirstWay::Kerx => None,
@@ -1041,7 +1181,7 @@ impl RunWay<'_, '_> {
             _ if self.parts.apple_kinds.machine && kern && !gpos_kern => None,
             // `morx` で置き換える書体は、ふつうの文字の種類だけ。左へはずらさない
             _ if self.parts.morx.is_some() => {
-                (marks == MarkTime::After && by_char).then_some((MarkWidths { by_class: true, by_char: false }, false))
+                (!keeps_aat).then_some((MarkWidths { by_class: true, by_char: false }, false))
             }
             _ => {
                 let pull = !self.parts.places_marks(first, self.ways);

@@ -15,7 +15,7 @@ fn parts(font: FontBuilder, text: &str, missing: Missing) -> Vec<NormChar> {
 }
 
 /// ふつうの OpenType の書体。
-const PLAIN: Ways = Ways { aat: false, thai: true };
+const PLAIN: Ways = Ways::PLAIN;
 
 /// 文の区切り（ハングルか声点があれば、ハングルの区切り）。
 fn item_of(text: &str) -> ItemWays {
@@ -226,7 +226,7 @@ fn old_thai_fonts() {
     let letters: String = ('\u{e01}'..='\u{e3a}').chain('\u{e40}'..='\u{e5b}').chain(['\u{200d}']).collect();
     let windows: String = ('\u{f700}'..='\u{f71a}').collect();
     let mac: String = ('\u{f884}'..='\u{f89e}').collect();
-    let old = Ways { aat: false, thai: false };
+    let old = Ways { thai: false, ..PLAIN };
     let look = |held: &str, text: &str, ways: Ways| {
         let out = parts_with(char_font("A", "Regular", 400, held), text, Missing::Nothing, ways);
         let one = |n: &NormChar| match usize::from(n.glyph.0).checked_sub(1).and_then(|k| held.chars().nth(k)) {
@@ -279,7 +279,7 @@ fn old_thai_fonts() {
         assert_eq!(look(&format!("{letters}{windows}"), text, old), want, "{text:?}");
         assert_eq!(look(&both, text, old), want, "{text:?}");
         // `GSUB` に `thai` のある書体と、AAT の書体では替えない
-        for ways in [PLAIN, Ways { aat: true, thai: false }] {
+        for ways in [PLAIN, Ways { aat: true, thai: false, ..PLAIN }] {
             assert!(look(&both, text, ways).split(' ').all(|w| !w.starts_with('F')), "{text:?}");
         }
     }
@@ -335,7 +335,7 @@ fn hangul_tones_without_a_syllable() {
             assert_eq!(show(&parts(font(&flat, false), text, Missing::Marks)), none, "{text:?}：丸なし");
         }
         // 丸は、AAT の書体と、ほかの文字の種類の区切りでは足さない
-        let aat = parts_with(font(held, false), text, Missing::Marks, Ways { aat: true, thai: true });
+        let aat = parts_with(font(held, false), text, Missing::Marks, Ways { aat: true, ..PLAIN });
         let written = text.chars().filter(|&c| c == '\u{25cc}').count();
         assert_eq!(aat.iter().filter(|n| n.c == '\u{25cc}').count(), written, "{text:?}：AAT");
     }
@@ -356,7 +356,7 @@ fn hangul_items_do_not_compose() {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
         let mut n = Normalizer::new(&b, &set);
         let item = ItemWays { hangul, thai: false, ..item_of("") };
-        n.use_item(FaceNo(0), Ways { aat, thai: true }, item);
+        n.use_item(FaceNo(0), Ways { aat, ..PLAIN }, item);
         let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
         let mut out = MVec::new(&b);
         n.put_cluster(&chars, Missing::Nothing, None, &mut out).unwrap();
@@ -387,8 +387,12 @@ fn letters_are_left_to_morx() {
         ("\u{1112}\u{1161}하한\u{11ab}", "\u{1112}\u{1161}\u{11ab}", "1112=1 1161=2 11AB=5"),
         ("e\u{301}é", "e\u{301}", "E9=3"),
     ] {
-        let out =
-            parts_with(char_font("A", "Regular", 400, held), text, Missing::Marks, Ways { aat: true, thai: false });
+        let out = parts_with(
+            char_font("A", "Regular", 400, held),
+            text,
+            Missing::Marks,
+            Ways { aat: true, thai: false, ..PLAIN },
+        );
         assert_eq!(show(&out), want, "{text:?}");
     }
 }
@@ -430,7 +434,7 @@ fn sources_and_clusters() {
 /// Noto Sans Myanmar など 23 家）。
 #[test]
 fn numbers_of_positions() {
-    let aat = Ways { aat: true, thai: true };
+    let aat = Ways { aat: true, ..PLAIN };
     let held = "abx\u{301}\u{323}กข\u{e48}\u{e4d}\u{e32}\u{e33}가\u{1112}\u{1161}\u{119e}\u{11ab}\u{302e}👩\u{1f3fb}\
         क\u{94d}ष\u{93f}က\u{102c}\u{1038}\u{103c}";
     let numbers = |text: &str, ways: Ways| {
@@ -703,7 +707,7 @@ fn source_of_a_whole_cluster() {
 /// 小さなまとまりの手間を、数のまま照らす（払いの抜けを見つけるため）。
 #[test]
 fn work_of_small_clusters() {
-    let old = Ways { aat: false, thai: false };
+    let old = Ways { thai: false, ..PLAIN };
     let held = "가각\u{1100}\u{1161}\u{11a8}\u{e01}\u{e48}\u{e4d}\u{e32}\u{e1b}\u{f70a}e\u{301}é";
     let texts = [
         "각",
@@ -732,7 +736,7 @@ fn work_of_small_clusters() {
 fn marks_of(held: &str, item: ItemWays, aat: bool, texts: impl Iterator<Item = String>) -> Vec<Vec<NormChar>> {
     let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
     let mut n = Normalizer::new(&b, &set);
-    n.use_item(FaceNo(0), Ways { aat, thai: true }, item);
+    n.use_item(FaceNo(0), Ways { aat, ..PLAIN }, item);
     let one = |text: String| {
         let chars: Vec<_> = (0..).zip(text.chars()).map(|(source, c)| CasedChar { c, source }).collect();
         let mut out = MVec::new(&b);
@@ -1015,11 +1019,15 @@ fn long_runs_keep_their_order() {
 #[test]
 fn mark_rules_of_scripts() {
     for s in Script::all() {
-        let want = match &s.tag() {
-            b"Hebr" => MarkRule::Hebrew,
-            b"Arab" | b"Syrc" => MarkRule::Arabic,
-            _ => MarkRule::Plain,
-        };
-        assert_eq!(MarkRule::of(s), want);
+        for plain_script in [false, true] {
+            let want = match &s.tag() {
+                b"Hebr" => MarkRule::Hebrew,
+                b"Arab" => MarkRule::Arabic,
+                // `DFLT` の組で組むシリア文字は、前へ出さない
+                b"Syrc" if !plain_script => MarkRule::Arabic,
+                _ => MarkRule::Plain,
+            };
+            assert_eq!(MarkRule::of(s, plain_script), want);
+        }
     }
 }

@@ -8,6 +8,7 @@
 //! - 合字（`GDEF` に分類があれば、その分類が合字のもの）では、記号の付く部分の幅だけを使う（部分の幅は、送りを部分の数で割ったもの。付く部分が分からなければ、終わりの部分）
 //! - 基の字形がカーニングで横にずれていても、記号はずらさない（Chrome 159 の絵。`hb-shape` は同じだけずらす）
 //! - 縦は 1/16 em 離して、同じ置き場の記号を外へ積む。置き場か部分が替わると、基の字形の箱から積み直す
+//! - 右から左に組む並びでは、見える順で基の字形の左に記号が並ぶ：2 字にかかる記号は幅の左の端をまたぎ、合字の部分は右から数える
 //! - 上に置く記号が、箱の置き場より上にもとから描いてあれば、下げる量を半分にする。下に置く記号は、上げない
 
 use crate::budget::Budget;
@@ -37,7 +38,7 @@ enum Across {
     Center,
     Left,
     Right,
-    /// 幅の右の端をまたぐ（2 字にかかる記号）
+    /// 幅の終わりの端（左から右なら右、右から左なら左）をまたぐ（2 字にかかる記号）
     Double,
 }
 
@@ -78,6 +79,8 @@ struct Stack {
     base: usize,
     glyph: Glyph,
     size: GlyphBox,
+    /// 右から左に組むか
+    rtl: bool,
     /// 基の字形の原点（カーニングのずれは入れない）から、いまの字形の原点まで
     pen: i32,
     /// 前に置いた記号のクラスの置き場と、合字の部分
@@ -87,7 +90,7 @@ struct Stack {
 }
 
 /// 記号を置く。`gap` は積む間、`pull` は、箱の読めない基の後ろの記号を、0 にした送りの分だけ左へずらすか、`class` は字形のもとの字の結合の
-/// クラス（消した字形なら `None`）、`size` は字形の箱（読めなければ `None`。基がそうなら、後ろの記号を置かない。記号がそうなら、基の原点に置く）。
+/// クラス（消した字形なら `None`）、`rtl` は右から左に組むか（並びは見える順：記号は基の前）、`size` は字形の箱（読めなければ `None`。基がそうなら、後ろの記号を置かない。記号がそうなら、基の原点に置く）。
 /// 送りは、カーニングと見えない字の分まで決まっていること。
 ///
 /// 返すのは、字形ごとの、置いた先の字形の番号（置かなければ自分。1 つも置かなければ空。[`super::Placed`] の `roots`）。
@@ -95,7 +98,7 @@ pub(super) fn set_marks<'b>(
     budget: &'b Budget<'b>,
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
-    (gap, pull): (i32, bool),
+    (gap, pull, rtl): (i32, bool, bool),
     class: impl Fn(&Glyph) -> Option<u8>,
     mut size: impl FnMut(GlyphId) -> Result<Option<GlyphBox>, Error>,
 ) -> Result<MVec<'b, u32>, Error> {
@@ -108,23 +111,31 @@ pub(super) fn set_marks<'b>(
     if !any {
         return Ok(roots);
     }
+    // 手間：`push` が 1 つずつ
+    for k in 0..glyphs.len() {
+        roots.push(u32::try_from(k).unwrap_or(u32::MAX))?;
+    }
     let mut now: Option<Stack> = None;
     // 箱の読めない基の字形の後ろか
     let mut lost = false;
-    for (k, (g, p)) in glyphs.iter().zip(pos.iter_mut()).enumerate() {
+    for n in 0..glyphs.len() {
         budget.spend(cost::SHAPE_CHAR)?;
-        roots.push(u32::try_from(k).unwrap_or(u32::MAX))?;
+        // もとの字の順に見る
+        let k = if rtl { glyphs.len().saturating_sub(n).saturating_sub(1) } else { n };
+        let (Some(g), Some(p)) = (glyphs.get(k), pos.get_mut(k)) else { continue };
+        let mut fresh = false;
         // 消した字形（`morx` の合字の 2 つ目からの部品など）は、もとの字が記号でも、見えない字と同じに扱う
         let ccc = class(g);
         let mark = is_combining(g) && ccc.is_some();
         let hidden = ccc.is_none() || g.flags & (IGNORABLE | HIDDEN) != 0;
         if !mark && (!hidden || (now.is_none() && !lost)) {
             let found = size(g.id)?;
-            lost = found.is_none();
+            (lost, fresh) = (found.is_none(), true);
             now = found.map(|size| Stack {
                 base: k,
                 glyph: *g,
                 size,
+                rtl,
                 pen: 0,
                 last: None,
                 top: size.top,
@@ -146,11 +157,16 @@ pub(super) fn set_marks<'b>(
             (p.x_offset, p.y_offset) =
                 size(g.id)?.map_or((pen.saturating_neg(), 0), |own| stack.seat(g, own, ccc, gap));
             (p.x_advance, p.y_advance) = (0, 0);
-            if let Some(root) = roots.last_mut() {
+            if let Some(root) = roots.get_mut(k) {
                 *root = u32::try_from(stack.base).unwrap_or(u32::MAX);
             }
         }
-        stack.pen = stack.pen.saturating_add(p.x_advance);
+        // 右から左では、字形の左に次の字形が来るので、離れるのは次の字形の送りの分（基の送りは入らない）
+        if !rtl {
+            stack.pen = stack.pen.saturating_add(p.x_advance);
+        } else if !fresh {
+            stack.pen = stack.pen.saturating_sub(p.x_advance);
+        }
     }
     Ok(roots)
 }
@@ -179,7 +195,11 @@ impl Stack {
         };
         let share = |n: i32| n.checked_div(i32::from(parts)).unwrap_or(0);
         let (from, width) = match part.checked_sub(1) {
-            Some(before) => (share(whole.saturating_mul(before.into())), share(whole)),
+            Some(before) => {
+                // 右から左では、1 つ目の部分がいちばん右
+                let before = if self.rtl { parts.saturating_sub(part) } else { before };
+                (share(whole.saturating_mul(before.into())), share(whole))
+            }
             None => (0, whole),
         };
         if self.last.replace((ccc, part)).is_some_and(|(c, n)| seat_of(c) != (across, along) || n != part) {
@@ -190,7 +210,7 @@ impl Stack {
             Across::Center => half(width.saturating_sub(wide)),
             Across::Left => 0,
             Across::Right => width.saturating_sub(wide),
-            Across::Double => width.saturating_sub(half(wide)),
+            Across::Double => (if self.rtl { 0 } else { width }).saturating_sub(half(wide)),
         };
         let x = from.saturating_add(shift).saturating_sub(own.left).saturating_sub(self.pen);
         let space = |on: bool| if on { gap } else { 0 };

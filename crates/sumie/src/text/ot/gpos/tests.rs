@@ -430,7 +430,7 @@ fn scripts_choose_which_marks_lose_their_advance() {
             let mut glyphs = [Glyph::new(GlyphId(1), 0), Glyph::new(GlyphId(3), 1)];
             (glyphs[0].flags, glyphs[1].flags) = (BASE, class | COMBINING);
             let mut pos = [503, 509].map(|x_advance| GlyphPos { x_advance, ..GlyphPos::default() });
-            let mut placing = Placing::new(&budget, &glyphs, &mut pos).unwrap();
+            let mut placing = Placing::new(&budget, &glyphs, &mut pos, false).unwrap();
             placing.drop_mark_advances(&budget, MarkWidths { by_class, by_char }, pull).unwrap();
             placing.finish(&budget).unwrap();
             assert_eq!(pos[0].x_advance, 503);

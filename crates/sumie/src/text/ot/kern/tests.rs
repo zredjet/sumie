@@ -189,7 +189,7 @@ fn cross_stream_needs_no_gpos() {
         let plan = Plan::new(&budget, &layout, &ask).unwrap();
         let glyphs = [1, 2, 1].map(|g| Glyph::new(GlyphId(g), 0));
         let mut pos = [GlyphPos::default(); 3];
-        let mut placing = Placing::new(&budget, &glyphs, &mut pos).unwrap();
+        let mut placing = Placing::new(&budget, &glyphs, &mut pos, false).unwrap();
         placing.kern(&budget, &mut Steps::new(3), &layout, &plan, &[], gpos).unwrap();
         placing.finish(&budget).unwrap();
         (pos.map(|p| p.y_offset), layout.places_marks(gpos, true))

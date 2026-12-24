@@ -9,7 +9,8 @@
 //!    `drop_marks` を `place` の前に呼ぶ（[`gpos::MarkWidths`]）。`trak` は、ここでは送りに足さない（`text::shaped` の `RunGlyph::tracks`）
 //!
 //! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
-//! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。
+//! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。横書きだけを作る（縦書きは M6 の単位 V1）。右から左では、4 の `place` のあとで並びを裏返す
+//! （[`gpos`] の頭の注）。
 
 mod context;
 pub(crate) mod gdef;
@@ -83,18 +84,19 @@ impl<'a> Layout<'a> {
         self.side_table(side).map_or(Ok(None), |t| t.chosen(budget, scripts))
     }
 
-    /// `scripts` から選ばれる文字の種類の、既定の言語の系（`langs` が空なら）に、名前 `wanted` の feature があるか（`found` の同じ番目を立てる）。
+    /// `scripts` から選ばれる文字の種類の、`langs` から選ばれる言語の系（空なら既定の系）に、名前 `wanted` の feature があるか（`found` の同じ
+    /// 番目を立てる）。
     pub(crate) fn find_features(
         &self,
         budget: &Budget<'_>,
         side: Side,
-        scripts: &[Tag],
+        (scripts, langs): (&[Tag], &[Tag]),
         wanted: &[Tag],
         found: &mut [bool],
     ) -> Result<(), Error> {
         let Some(table) = self.side_table(side) else { return Ok(()) };
         let Some(script) = table.script(budget, scripts)? else { return Ok(()) };
-        let Some(lang) = LayoutTable::lang_sys(budget, script, &[])? else { return Ok(()) };
+        let Some(lang) = LayoutTable::lang_sys(budget, script, langs)? else { return Ok(()) };
         for r in 0..lang.features.len() {
             budget.spend(cost::OP_STEP.saturating_mul(2))?;
             let tag = lang.features.get(r).and_then(|r| u16_at(r, 0)).and_then(|i| table.feature_tag(i));

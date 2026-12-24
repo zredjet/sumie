@@ -207,7 +207,7 @@ fn hb_shape(bytes: &[u8], case: &Case, direction: Direction) -> Vec<Shaped> {
 
 /// sumie が組める向きか（組めない向きは、黙って左から右に組まずに誤りにする）。
 fn sumie_takes(direction: Direction) -> Result<(), String> {
-    if direction == Direction::Ltr {
+    if matches!(direction, Direction::Ltr | Direction::Rtl) {
         return Ok(());
     }
     Err(format!("sumie の ot_shape は、向き {direction:?} をまだ受け取らない"))
@@ -246,6 +246,7 @@ fn sumie(bytes: &Arc<Vec<u8>>, case: &Case, direction: Direction) -> Result<Vec<
         coords: &case.coords,
         join_marks: false,
         hide: case.hide,
+        rtl: direction == Direction::Rtl,
     };
     let mut out = Vec::new();
     let seen = ot_shape(&set, 0, &input, &sumie::Never, &mut |g| {

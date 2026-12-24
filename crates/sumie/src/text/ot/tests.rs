@@ -52,7 +52,7 @@ pub(super) fn shape(spec: &Spec, text: &str, by: Try<'_>) -> (Vec<ShapedGlyph>, 
     let seen = ot_shape(
         &set,
         0,
-        &OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide: false },
+        &OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide: false, rtl: false },
         &Never,
         &mut |g| {
             out.push(g);
@@ -68,7 +68,7 @@ pub(super) fn shape_font(data: Vec<u8>, text: &str, hide: bool) -> Vec<(u32, i32
     let data = Arc::new(data);
     let set = FontSet::new(&[FontSource { key: FontKey([0; 32]), data }], &FontLimits::DEFAULT, &Never).unwrap();
     let Try { scripts, langs, features, ranges, coords } = PLAIN;
-    let input = OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide };
+    let input = OtInput { text, scripts, langs, features, ranges, coords, join_marks: false, hide, rtl: false };
     let mut out = Vec::new();
     let seen = ot_shape(&set, 0, &input, &Never, &mut |g| out.push((g.glyph, g.advance[0], g.offset)));
     assert_eq!((seen.check, seen.limited, seen.cancelled), (Check::Ok, false, false));
@@ -144,7 +144,7 @@ fn a_remembered_plan_pays_for_every_lookup() {
     let mut buffer = GlyphBuffer::new(&budget, 0);
     gsub::substitute(&budget, &mut steps, &layout, &plan, &[], &mut buffer).unwrap();
     let middle = budget.work();
-    let mut placing = gpos::Placing::new(&budget, &[], &mut []).unwrap();
+    let mut placing = gpos::Placing::new(&budget, &[], &mut [], false).unwrap();
     placing.place(&budget, &mut steps, &layout, &plan, &[]).unwrap();
     assert!(middle - before >= least && budget.work() - middle >= least, "{before} {middle} {}", budget.work());
     assert_eq!(steps.left(), Steps::new(0).left());
@@ -448,7 +448,7 @@ fn chosen_scripts_and_their_features() {
     let see = |side, script: &[u8; 4]| {
         let mut found = [false; 3];
         let wanted = [*b"cccc", *b"bbbb", *b"aaaa"].map(Tag);
-        layout.find_features(&budget, side, &[Tag(*script)], &wanted, &mut found).unwrap();
+        layout.find_features(&budget, side, (&[Tag(*script)], &[]), &wanted, &mut found).unwrap();
         (layout.chosen_script(&budget, side, &[Tag(*script)]).unwrap().map(|t| t.0), found)
     };
     assert_eq!(see(Side::Gsub, b"kana"), (Some(*b"kana"), [false, true, false]));

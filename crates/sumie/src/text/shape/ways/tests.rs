@@ -14,7 +14,7 @@ use crate::text::tests::{budget, digest, font_set};
 #[test]
 fn first_stage_by_tables() {
     let empty = || Some(LayoutSpec::simple(&[], vec![]));
-    let first = |tables: &str| {
+    let first = |tables: &str, gpos: bool| {
         let has = |t: &str| tables.split(' ').any(|x| x == t);
         let spec =
             Spec { gsub: empty().filter(|_| has("GSUB")), gpos: empty().filter(|_| has("GPOS")), ..Spec::default() };
@@ -26,7 +26,7 @@ fn first_stage_by_tables() {
         }
         let (b, set) = (budget(), font_set(&[font]));
         let face = set.face(FaceNo(0)).unwrap();
-        FaceParts::new(&b, face, Layout::for_face(&face, &b).unwrap(), false).unwrap().first()
+        FaceParts::new(&b, face, Layout::for_face(&face, &b).unwrap(), false).unwrap().first(gpos)
     };
     for (tables, want) in [
         ("", FirstWay::Nothing),
@@ -44,7 +44,16 @@ fn first_stage_by_tables() {
         // GSUB と GPOS の両方を当てる書体だけ、GPOS が先
         ("GSUB GPOS kerx", FirstWay::Gpos),
     ] {
-        assert_eq!(first(tables), want, "{tables}");
+        assert_eq!(first(tables, true), want, "{tables}");
+    }
+    // ヘブライ文字の区切りで、`GPOS` に `hebr` の組がないとき
+    for (tables, want) in [
+        ("GPOS", FirstWay::Nothing),
+        ("GSUB GPOS kern", FirstWay::Nothing),
+        ("GSUB GPOS kerx", FirstWay::Kerx),
+        ("morx GPOS", FirstWay::Nothing),
+    ] {
+        assert_eq!(first(tables, false), want, "{tables}");
     }
 }
 
@@ -63,12 +72,12 @@ fn tables_that_place_marks() {
         let all: Vec<_> = bits.iter().map(|&bit| (bit, aat::kern0(&[(1, 1, 5)]))).collect();
         font().table(b"kern", aat::kern(&all))
     };
-    let places = |p: FaceParts<'_>| p.places_marks(p.first(), PLAIN);
+    let places = |p: FaceParts<'_>| p.places_marks(p.first(true), PLAIN);
     assert!(!parts(font(), &places));
     assert!(!parts(apple(&[0, 0]), &places));
     assert!(parts(apple(&[0, aat::KERN_CROSS_STREAM]), &places));
     // タイ・ラオなどの種類は `kern` 表を使わないので、数えない
-    assert!(!parts(apple(&[aat::KERN_CROSS_STREAM]), &|p| p.places_marks(p.first(), THAI)));
+    assert!(!parts(apple(&[aat::KERN_CROSS_STREAM]), &|p| p.places_marks(p.first(true), THAI)));
     assert!(parts(font().table(b"kerx", aat::kerx(2, &[])), &places));
     assert!(!parts(font().table(b"trak", track()), &|p| p.trak.is_some()));
     assert!(parts(font().table(b"trak", track()).table(b"STAT", stat()), &|p| p.trak.is_some()));
@@ -96,6 +105,12 @@ fn ways_of_scripts() {
         (b"Mymr", Some(b"mymr"), PLAIN),
         (b"Sinh", None, CLUSTERED),
         (b"Tibt", Some(b"latn"), PLAIN),
+        (b"Hebr", None, SEMITIC),
+        (b"Hebr", Some(b"DFLT"), SEMITIC),
+        (b"Arab", Some(b"DFLT"), SEMITIC),
+        (b"Syrc", Some(b"syrc"), SEMITIC),
+        (b"Thaa", Some(b"thaa"), PLAIN),
+        (b"Samr", None, PLAIN),
     ] {
         assert_eq!(of(script, chosen), want, "{script:?} {chosen:?}");
     }

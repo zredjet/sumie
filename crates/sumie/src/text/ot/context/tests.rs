@@ -41,6 +41,7 @@ fn written(spec: &Spec, chars: &[char], tag: [u8; 4], text: &str) -> Vec<ShapedG
         coords: &[],
         join_marks: false,
         hide: false,
+        rtl: false,
     };
     let mut out = Vec::new();
     let _ = ot_shape(&set, 0, &input, &Never, &mut |g| out.push(g));

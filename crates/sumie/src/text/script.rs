@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::font::sfnt::Tag;
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
-use crate::unicode::{Category, Props, Script, props};
+use crate::unicode::{Break, Category, Props, Script, props};
 
 /// 同じ種類の字の並び。
 #[repr(C)]
@@ -50,6 +50,46 @@ const ORDER_TAGS: [[u8; 4]; 76] = [
 
 /// [`ORDER_TAGS`] を種類の番号にしたもの。
 pub(crate) static ORDER: [Script; 76] = Script::all_named(&ORDER_TAGS);
+
+/// 本来が右から左の文字の種類（ここにないものは、左から右）。`hb-shape` 15.2.0 の実測（単位 M）。
+#[rustfmt::skip]
+static RIGHTWARD: [Script; 36] = Script::all_named(&[
+    *b"Adlm", *b"Arab", *b"Armi", *b"Avst", *b"Chrs", *b"Cprt", *b"Elym", *b"Gara", *b"Hatr", *b"Hebr", *b"Khar", *b"Lydi", *b"Mand", *b"Mani", *b"Mend", *b"Merc", *b"Mero",
+    *b"Narb", *b"Nbat", *b"Nkoo", *b"Orkh", *b"Ougr", *b"Palm", *b"Phli", *b"Phlp", *b"Phnx", *b"Prti", *b"Rohg", *b"Samr", *b"Sarb", *b"Sidt", *b"Sogd", *b"Sogo", *b"Syrc",
+    *b"Thaa", *b"Yezi",
+]);
+
+/// どちらの向きの区切りでも、その向きのまま組む文字の種類。
+static EITHER_WAY: [Script; 4] = Script::all_named(&[*b"Hung", *b"Ital", *b"Runr", *b"Tfng"]);
+
+/// 文字の種類の本来の向きが、右から左か（どちらの向きでも組むものは偽）。
+#[allow(dead_code, reason = "向きの区切りをつなぐ単位（B2・Y）が呼ぶ。いまは試しの口だけ")]
+pub(crate) fn rightward(script: Script) -> bool {
+    RIGHTWARD.contains(&script)
+}
+
+/// 向き `rtl`（右から左か）の区切り `chars` を、字の並びを裏返してから、文字の種類 `script` の本来の向きで組むか（`hb-shape` 15.2.0）。右から左の
+/// 種類を左から右に組む区切りに、十進の数字か国旗の字があって、字（L の分類）がなければ、裏返さずに左から右のまま組む（`א12` の `12`）。
+#[allow(dead_code, reason = "組む本体からは、向きの区切りをつなぐ単位（B2・Y）が呼ぶ。いまは試しの口だけ")]
+pub(crate) fn turns<T>(
+    budget: &Budget<'_>,
+    script: Script,
+    rtl: bool,
+    chars: &[T],
+    read: impl Fn(&T) -> char,
+) -> Result<bool, Error> {
+    if EITHER_WAY.contains(&script) || rightward(script) == rtl {
+        return Ok(false);
+    }
+    let (mut letter, mut number) = (false, false);
+    for c in chars.iter().filter(|_| !rtl) {
+        budget.spend(cost::UNICODE_PROPS)?;
+        let p = props(read(c));
+        letter |= matches!(p.category(), Category::Lu | Category::Ll | Category::Lt | Category::Lm | Category::Lo);
+        number |= p.category() == Category::Nd || p.grapheme_break() == Break::RegionalIndicator;
+    }
+    Ok(letter || !number)
+}
 
 /// 開き括弧の積み上げの深さ（版に入る定数。Chrome 159 の実測。超えたら、いちばん外の括弧から忘れる）。これがないと、対を探す手間が
 /// 字の数の 2 乗になる。

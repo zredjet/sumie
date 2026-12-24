@@ -409,6 +409,7 @@ fn hit_their_marks(size: Size) {
                 coords: &[0, 0],
                 join_marks: true,
                 hide: false,
+                rtl: false,
             };
             let ot = ot_shape(&set, 0, &input, &Never, &mut |_| ());
             let aat = aat_shape(&set, 0, &AatInput { text, ..AatInput::default() }, &Never, &mut |_| ());
@@ -531,6 +532,7 @@ fn have_the_sizes_they_say(size: Size) {
             coords,
             join_marks: true,
             hide: false,
+            rtl: false,
         };
         let mut clusters = Vec::new();
         let done = ot_shape(&font_set(&i.fonts).unwrap(), 0, &base, &Never, &mut |g| clusters.push(g.cluster));
@@ -563,6 +565,7 @@ fn have_the_sizes_they_say(size: Size) {
             coords: &[],
             join_marks: true,
             hide: false,
+            rtl: false,
         };
         let mut out = Vec::new();
         ot_shape(&font_set(&i.fonts).unwrap(), 0, &base, &Never, &mut |g| out.push((g.advance, g.offset)));

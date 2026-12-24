@@ -35,7 +35,18 @@ impl Font {
 
     /// [`shape_run`] が文を断る機能（断らなければ `None`）。
     fn refusal(&self, text: &str, method: ShapeMethod) -> Option<Later> {
-        let input = ShapeInput { text, lang: "", features: &[], variations: &[], point_size: None, method };
+        let input = ShapeInput {
+            text,
+            lang: "",
+            features: &[],
+            variations: &[],
+            point_size: None,
+            method,
+            rtl: None,
+            script: None,
+            before: "",
+            after: "",
+        };
         match shape_run(&self.0, 0, &input, &mut |_| {}) {
             Ok(_) => None,
             Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(later), position: None })) => Some(later),

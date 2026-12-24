@@ -2432,6 +2432,12 @@ pub struct ShapeInput<'a> {
     /// `trak` に使う大きさ
     pub point_size: Option<f32>,
     pub method: ShapeMethod,
+    /// 右から左に組むか。`None` なら、文字の種類の本来の向き（`hb-shape` と同じ）。方式を選ぶ [`ShapeMethod::Auto`] だけが見る（ほかの方式は左から右）
+    pub rtl: Option<bool>,
+    /// 文字の種類の名前（`None` なら、種類の決まった初めの字のもの）と、前後の字（つなぎの形が見る）。[`ShapeMethod::Auto`] だけが見る
+    pub script: Option<[u8; 4]>,
+    pub before: &'a str,
+    pub after: &'a str,
 }
 
 /// 組んだ字形 1 つ（書体の単位）。
@@ -5768,6 +5774,8 @@ pub struct OtInput<'a> {
     pub join_marks: bool,
     /// 見えない字の送りを 0 にして、字形も返さないか（でなければ、ふつうの字形と同じに残す）
     pub hide: bool,
+    /// 右から左に組むか（字形は、見える順に返す）
+    pub rtl: bool,
 }
 
 /// [`ot_shape`] の結果。
@@ -5876,8 +5884,8 @@ pub fn ot_shape_most(seen: &OtOutcome) -> u64 {
 pub const OT_TAIL: usize = 20;
 
 /// 集まりの 1 つ目の書体で、`tail` の決める字の並び（320 字まで）と feature・字の範囲・座標を、OpenType の表だけで組む（ファズと変異の
-/// 試験）。確かめること：字形の数と歩数が頭打ちの内、手間が歩数と字の数の式の内、まとまりの番号が小さい順で字の数の内、計画が
-/// 頭打ちを超えたら字形の数が変わらない。
+/// 試験）。向きも `tail` で決まる。確かめること：字形の数と歩数が頭打ちの内、手間が歩数と字の数の式の内、まとまりの番号が小さい順（右から左なら
+/// 大きい順）で字の数の内、計画が頭打ちを超えたら字形の数が変わらない。
 pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cancel) -> OtOutcome {
     use crate::text::steps::{Steps, glyph_limit};
 
@@ -5900,7 +5908,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         }
     }
     let bit = |k: u32| on.checked_shr(k).unwrap_or(0) & 1 != 0;
-    let hide = value & 4 != 0;
+    let (hide, rtl) = (value & 4 != 0, value & 8 != 0);
     let set = |t: &[u8; 4], stage: u32| (*t, 1u32, stage, false);
     let coord = |a, b| i16::from_be_bytes([a, b]).checked_div(2).unwrap_or(0);
     let (start, end) = (u32::from(start.min(end)), u32::from(start.max(end)));
@@ -5924,11 +5932,13 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         coords: &[coord(a, b), coord(c, d)],
         join_marks: bit(7),
         hide,
+        rtl,
     };
-    let (mut count, mut last, mut ordered) = (0usize, 0u32, true);
+    let (mut count, mut last, mut most, mut ordered) = (0usize, None, 0u32, true);
     let mut seen = ot_shape(fonts, 0, &input, cancel, &mut |g| {
-        ordered &= last <= g.cluster;
-        last = g.cluster;
+        let before = last.replace(g.cluster).unwrap_or(g.cluster);
+        ordered &= if rtl { before >= g.cluster } else { before <= g.cluster };
+        most = if most < g.cluster { g.cluster } else { most };
         count = count.saturating_add(1);
     });
     if seen.check != Check::Ok || seen.cancelled || seen.limited {
@@ -5941,7 +5951,7 @@ pub fn shape_ot(fonts: &crate::FontSet, tail: &[u8; OT_TAIL], cancel: &dyn Cance
         "歩数が持ち分を超えた"
     } else if seen.work > ot_shape_most(&seen) {
         "手間が式を超えた"
-    } else if !ordered || count > 0 && u64::from(last) >= n {
+    } else if !ordered || count > 0 && u64::from(most) >= n {
         "まとまりの番号が崩れた"
     } else if seen.complex && seen.glyphs != seen.chars {
         "頭打ちを超えた計画が、字形の数を変えた"
@@ -5961,7 +5971,7 @@ fn ot_run<'b>(
 ) -> Result<(), Error> {
     use crate::font::sfnt::Tag;
     use crate::font::{Coord, GlyphId};
-    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ, invisible};
+    use crate::text::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, ZWJ, ZWNJ, invisible, reversed};
     use crate::text::ot::gpos::{MarkWidths, Placing};
     use crate::text::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side};
     use crate::text::ot::{Layout, gdef::Combining, gsub};
@@ -6046,16 +6056,23 @@ fn ot_run<'b>(
     }
     gsub::substitute(budget, &mut steps, &layout, &plan, ranges.as_slice(), &mut buffer)?;
     seen.capped = buffer.capped();
-    let glyphs = buffer.glyphs();
-    seen.glyphs = glyphs.len();
-    let mut pos: MVec<'b, GlyphPos> = MVec::with_capacity(budget, glyphs.len())?;
-    for g in glyphs {
+    seen.glyphs = buffer.rest();
+    let mut pos: MVec<'b, GlyphPos> = MVec::with_capacity(budget, seen.glyphs)?;
+    for g in buffer.glyphs() {
         budget.spend(cost::OP_STEP)?;
         let advance = face.advance(g.id).unwrap_or(0);
         pos.push(GlyphPos { x_advance: i32::from(advance), ..GlyphPos::default() })?;
     }
-    let mut placing = Placing::new(budget, glyphs, pos.as_mut_slice())?;
+    let mut placing = Placing::new(budget, buffer.glyphs(), pos.as_mut_slice(), input.rtl)?;
     placing.place(budget, &mut steps, &layout, &plan, ranges.as_slice())?;
+    if input.rtl {
+        // 右から左は、ここで見える順にする（`text::ot::gpos` の頭の注）
+        let mut links = placing.pause();
+        links.reverse(budget)?;
+        buffer.reverse()?;
+        reversed(pos.as_mut_slice(), budget)?;
+        placing = Placing::resume(budget, buffer.glyphs(), pos.as_mut_slice(), true, links);
+    }
     // GPOS に `kern` がなければ `kern` 表も当てる（ADR-42）
     if !plan.has(budget, Side::Gpos, Tag(*b"kern"))? {
         placing.kern(budget, &mut steps, &layout, &plan, ranges.as_slice(), true)?;
@@ -6071,7 +6088,7 @@ fn ot_run<'b>(
     placing.finish(budget)?;
     seen.exhausted = steps.exhausted();
     seen.steps = whole.saturating_sub(steps.left());
-    for (g, p) in glyphs.iter().zip(pos.as_slice()) {
+    for (g, p) in buffer.glyphs().iter().zip(pos.as_slice()) {
         budget.spend(cost::OP_STEP)?;
         if input.hide && g.flags & IGNORABLE != 0 {
             continue;
@@ -6142,6 +6159,7 @@ fn ot_shape_run(
         coords: &[],
         join_marks: true,
         hide: true,
+        rtl: false,
     };
     ot_shape(fonts, face, &ask, &Never, out)
 }

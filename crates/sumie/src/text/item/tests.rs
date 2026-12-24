@@ -51,7 +51,7 @@ fn with_way<T>(doc: &Doc, set: &FontSet, way: CapsWay, f: impl FnOnce(&TextItems
 }
 
 /// ふつうの OpenType の書体。
-const OPEN_TYPE: Ways = Ways { aat: false, thai: true };
+const OPEN_TYPE: Ways = Ways::PLAIN;
 
 /// 区切りを「書体の番号:字」で並べる。
 fn show(doc: &Doc, set: &FontSet) -> String {
@@ -1391,7 +1391,9 @@ fn gaps_between_checks() {
             let items = TextItems::new(&b, &input, &set, &mut selector, &mut book, way).unwrap();
             let (mut normalizer, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&input, i, Ways { aat, thai: !aat }, &mut normalizer, &mut out).unwrap();
+                let _ = items
+                    .normalize(&input, i, Ways { aat, thai: !aat, ..Ways::PLAIN }, &mut normalizer, &mut out)
+                    .unwrap();
             }
             trimmed(&b, &input, &mut book, |_| PunctShapes::new(|_| Ok(None))).unwrap();
             gaps.cancelled();
@@ -1479,7 +1481,8 @@ fn old_thai_shapes_only_in_thai_items() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, Ways { aat: false, thai: false }, &mut n, &mut out).unwrap();
+                let _ =
+                    items.normalize(&doc.input(), i, Ways { thai: false, ..Ways::PLAIN }, &mut n, &mut out).unwrap();
             }
             out.as_slice().iter().map(|g| g.glyph.0).collect::<Vec<_>>()
         })

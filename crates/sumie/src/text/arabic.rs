@@ -192,7 +192,7 @@ pub(crate) fn join_forms<T>(
 }
 
 /// モンゴル文字の異体字セレクタ（すぐ前の字の形を写すもの）。
-fn copies_form(c: char) -> bool {
+pub(crate) fn copies_form(c: char) -> bool {
     matches!(c, '\u{180b}'..='\u{180d}' | '\u{180f}')
 }
 

@@ -5,7 +5,7 @@
 //! 後ろの書体）。区切り（[`super::super::item`]）は組む前に決めるので、ここで 1 度組んでみて、境を動かす。後ろの書体がその字を持たなければ、合字に
 //! せずに、前の書体で描く（移す字が長すぎるとき〔[`MOST_MOVED`]〕も同じ）。
 
-use super::{Budget, Error, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
+use super::{Budget, Error, ItemRun, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
 use crate::cost;
 use crate::font::CoordsNo;
 use crate::font::fallback::counts;
@@ -44,7 +44,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let Some(item) = items.items.get(k).copied().filter(|i| i.beside != 0 && !i.single) else { continue };
             let at = coords.get(k).copied().unwrap_or(CoordsNo(0));
             let mut tried = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
-            self.shape_item(docs, input, items, (&item, at, ALL), &[], &mut tried)?;
+            let run = ItemRun { item: &item, coords: at, keep: ALL, rtl: false };
+            self.shape_item(docs, input, items, run, &[], &mut tried)?;
             let glyphs = tried.glyphs.as_slice();
             // 手間：決まった 2 回
             for (side, near) in [(beside::AFTER, k.checked_add(1)), (beside::BEFORE, k.checked_sub(1))] {
@@ -146,7 +147,7 @@ pub(super) fn join_touching(
 }
 
 /// `item` の境を 1 つのまとまりの字形がまたいでいれば、そのまとまりの反対の端と、足りない字があるか（またがなければ `None`）。`glyphs` は、隣の
-/// まとまりと一緒に組んだもの。
+/// まとまりと一緒に組んだもの（まとまりの番号の順は、小さい順でも大きい順でもよい）。
 pub(super) fn crossed(
     budget: &Budget<'_>,
     glyphs: &[RunGlyph],
@@ -163,13 +164,13 @@ pub(super) fn crossed(
             return Ok(None);
         }
         if g.cluster > edge {
-            next = next.or(Some(g.cluster));
+            next = Some(next.map_or(g.cluster, |n: u32| n.min(g.cluster)));
             continue;
         }
-        if joined != Some(g.cluster) {
+        if joined.is_none_or(|j| j < g.cluster) {
             (joined, missing) = (Some(g.cluster), false);
         }
-        missing |= g.flags & glyph_flags::MISSING != 0;
+        missing |= joined == Some(g.cluster) && g.flags & glyph_flags::MISSING != 0;
     }
     let border = if after { joined } else { Some(next.unwrap_or(item.chars.to)) };
     Ok(border.map(|border| (border, missing)))

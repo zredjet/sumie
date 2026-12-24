@@ -958,7 +958,7 @@ fn with_gpos(font: Vec<u8>, text: &str) -> String {
     };
     let features = [on(b"mark"), on(b"mkmk")];
     let plan = Plan::new(&b, &layout, &Ask { scripts: &[], langs: &[], features: &features, coords: &[] }).unwrap();
-    let mut placing = gpos::Placing::new(&b, line, &mut pos).unwrap();
+    let mut placing = gpos::Placing::new(&b, line, &mut pos, false).unwrap();
     placing.place(&b, &mut steps, &layout, &plan, &[]).unwrap();
     placing.drop_mark_advances(&b, MarkWidths { by_class: true, by_char: true }, false).unwrap();
     placing.finish(&b).unwrap();

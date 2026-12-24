@@ -37,15 +37,19 @@ pub(super) struct ScriptWays {
     pub(super) by_char: bool,
     /// `kern` 表を当てる（`kerx` にはかからない）
     pub(super) kern: bool,
+    /// `morx` で置き換える書体では、結合の記号の送りを残す
+    pub(super) keeps_aat: bool,
 }
 
 /// ほとんどの文字の種類（ラテン・ギリシャ・キリル・漢字・かななど）。
-const PLAIN: ScriptWays = ScriptWays { marks: MarkTime::After, by_char: true, kern: true };
-const HANGUL: ScriptWays = ScriptWays { marks: MarkTime::Never, by_char: true, kern: true };
-const THAI: ScriptWays = ScriptWays { marks: MarkTime::After, by_char: false, kern: false };
-const KHMER: ScriptWays = ScriptWays { marks: MarkTime::Never, by_char: false, kern: false };
+const PLAIN: ScriptWays = ScriptWays { marks: MarkTime::After, by_char: true, kern: true, keeps_aat: false };
+/// ヘブライ文字・アラビア文字・シリア文字（ターナとサマリアは [`PLAIN`]）。
+const SEMITIC: ScriptWays = ScriptWays { keeps_aat: true, ..PLAIN };
+const HANGUL: ScriptWays = ScriptWays { marks: MarkTime::Never, by_char: true, kern: true, keeps_aat: true };
+const THAI: ScriptWays = ScriptWays { marks: MarkTime::After, by_char: false, kern: false, keeps_aat: true };
+const KHMER: ScriptWays = ScriptWays { marks: MarkTime::Never, by_char: false, kern: false, keeps_aat: true };
 /// ミャンマー・チベット・シンハラなど。
-const CLUSTERED: ScriptWays = ScriptWays { marks: MarkTime::Before, by_char: false, kern: false };
+const CLUSTERED: ScriptWays = ScriptWays { marks: MarkTime::Before, by_char: false, kern: false, keeps_aat: true };
 
 /// インド系の 9 種類（古い組み方の名前か、2 つ目の名前で組むとき、クメールと同じ）。
 static INDIC: [Script; 9] =
@@ -71,6 +75,8 @@ pub(super) fn script_ways(script: Script, chosen: Option<Tag>) -> ScriptWays {
         b"Hang" => return HANGUL,
         b"Thai" | b"Laoo" => return THAI,
         b"Khmr" => return KHMER,
+        b"Hebr" | b"Arab" => return SEMITIC,
+        b"Syrc" if chosen != Some(Tag(*b"DFLT")) => return SEMITIC,
         _ => {}
     }
     let (indic, other) = (INDIC.contains(&script), OTHERS.contains(&script));
@@ -160,11 +166,13 @@ impl<'a> FaceParts<'a> {
             || (ways.kern && self.apple_kinds.crosses)
     }
 
-    pub(super) fn first(&self) -> FirstWay {
+    /// 位置の 1 段目。`gpos` は、この文字の種類に `GPOS` を当てるか：ヘブライ文字には、`GPOS` に `hebr` の組がなければ（`DFLT` や `latn` の組が
+    /// あっても）当てない（`hb-shape` 15.2.0。ほかの文字の種類では、`DFLT` の組も当てる）。
+    pub(super) fn first(&self, gpos: bool) -> FirstWay {
         let both = self.morx.is_none() && self.layout.has(Side::Gsub) && self.layout.has(Side::Gpos);
-        if self.kerx.is_some() && !both {
+        if self.kerx.is_some() && !(both && gpos) {
             FirstWay::Kerx
-        } else if self.layout.has(Side::Gpos) {
+        } else if gpos && self.layout.has(Side::Gpos) {
             FirstWay::Gpos
         } else {
             FirstWay::Nothing

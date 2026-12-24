@@ -1,11 +1,15 @@
-//! GPOS：字形の位置（OpenType の「GPOS」の章）。型 1〜6 をここで当て、7・8 は [`super::context`]、9 は表の読みが開く。左から右の横書き
-//! だけ（右から左と縦書きは M6）。
+//! GPOS：字形の位置（OpenType の「GPOS」の章）。型 1〜6 をここで当て、7・8 は [`super::context`]、9 は表の読みが開く。横書きだけ（縦書きは
+//! M6 の単位 V1）。
 //!
 //! 順は [`Placing::place`]（計画の lookup を全部）→ [`Placing::kern`]（GPOS に `kern` がないとき）→ [`drop_marks`]（結合の
 //! 記号の送りを 0 に。するかは H が決める）→ [`Placing::drop_hidden`]（見えない字）→ [`Placing::finish`]（つなぎと記号の位置を、相手の
 //! 位置に足し込む）。記号の横の位置は「相手の原点からのずれ」で覚え、間の送りは最後に
 //! 引く：あとの lookup か 2 段目で送りが変わっても、記号は相手からずれない。縦の位置は、付けた時点の相手の位置で決める：あとの lookup で
 //! 相手が上下しても、記号は動かない（本家の HarfBuzz 15.2.0 と Chrome 159 を動かした結果。harfrust は記号も動かす）。
+//!
+//! 右から左では、[`Placing::place`] までをもとの字の順で当て、[`Placing::pause`] で結びを取り出し、呼び手が字形と位置を裏返してから
+//! [`Placing::resume`] で続ける：`kern` と、送りを 0 にする段と、結びを足し込む段は、見える順（左から右）の並びを見る（`hb-shape` 15.2.0）。向きで
+//! 式が変わるのは、筆記体のつなぎの横だけ（[`Placing::cursive`]）。
 //!
 //! 数は書体の単位の整数。ヒンティングの表（Device）は見ず、可変の差分（VariationIndex）だけを足す。
 
@@ -20,7 +24,7 @@ use crate::error::Error;
 use crate::font::bytes::{Records, i16_at, offset16_at, tail, u16_at};
 use crate::font::varstore::round_delta;
 use crate::mem::{MVec, Plain};
-use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, WIDE, ZWJ};
+use crate::text::buffer::{Glyph, GlyphPos, IGNORABLE, WIDE, ZWJ, reversed};
 use crate::text::steps::Steps;
 
 /// 値の記録の形のうち、意味のある桁。
@@ -38,6 +42,26 @@ struct Link {
 
 impl Plain for Link {}
 
+/// 並びを裏返す間の、結び（[`Placing::pause`]）。
+pub(crate) struct Links<'b> {
+    links: MVec<'b, Link>,
+    linked: bool,
+}
+
+impl Links<'_> {
+    /// 字形の並びを裏返すのに合わせて、結びも裏返す（相手の番号も写し替える）。
+    pub(crate) fn reverse(&mut self, budget: &Budget<'_>) -> Result<(), Error> {
+        let after = short(self.links.len()).saturating_add(1);
+        for l in self.links.as_mut_slice() {
+            budget.spend(1)?;
+            if l.to != 0 {
+                l.to = after.saturating_sub(l.to);
+            }
+        }
+        reversed(self.links.as_mut_slice(), budget)
+    }
+}
+
 /// どの字形を、送りを 0 にする記号とみるか（文字の種類ごとに H が決める。`hb-shape` 15.2.0 の動き：ラテン・ギリシャ・漢字などは両方、ハングルは
 /// `by_char` だけ、デーヴァナーガリー・クメールなどはどちらもしない、タイ・ラオ・チベット・ミャンマー・シンハラ・ジャワなどは `by_class` だけ）。
 /// `by_class` だけの種類のうち、タイとラオのほかは、[`Placing::place`] の前に 0 にする（GPOS が足した送りは残る）。
@@ -54,8 +78,31 @@ pub(crate) struct MarkWidths {
     pub(crate) by_char: bool,
 }
 
+/// 区切りの向きと、並びの順。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// 左から右（もとの字の順）
+    Forward,
+    /// 右から左の区切りの、もとの字の順
+    Backward,
+    /// 右から左の区切りの、裏返した順（見える順）
+    Turned,
+}
+
+impl Order {
+    /// 右から左に組む（`rtl`）区切りの、裏返す前（`turned` が偽）か、あとか。
+    pub(crate) fn of(rtl: bool, turned: bool) -> Order {
+        match (rtl, turned) {
+            (false, _) => Order::Forward,
+            (true, false) => Order::Backward,
+            (true, true) => Order::Turned,
+        }
+    }
+}
+
 /// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
-/// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの始めのものも 0 に
+/// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。右から左に組む区切りでは、
+/// ずらさない（記号が前の字の左に来るので。`hb-shape` 15.2.0）。GDEF の記号は、並びの始めのものも 0 に
 /// する（HarfBuzz を動かした結果と同じ）。ふつうは [`Placing::kern`] のあとに、文字の種類によっては [`Placing::place`] の前に呼ぶ。AAT の位置の
 /// 決め方でも使う。0 にした字形の番号を `dropped` に渡す。
 pub(crate) fn drop_marks(
@@ -64,16 +111,19 @@ pub(crate) fn drop_marks(
     pos: &mut [GlyphPos],
     widths: MarkWidths,
     pull: bool,
+    order: Order,
     mut dropped: impl FnMut(usize),
 ) -> Result<(), Error> {
-    // 前に、もとの字が結合の記号（Mn・Mc・Me）でない字形があったか
+    // もとの字の順で前に、結合の記号（Mn・Mc・Me）でない字形があったか
     let mut based = false;
-    for (k, (g, p)) in glyphs.iter().zip(pos).enumerate() {
+    for n in 0..glyphs.len() {
         budget.spend(1)?;
+        let k = if order == Order::Turned { glyphs.len().saturating_sub(n).saturating_sub(1) } else { n };
+        let (Some(g), Some(p)) = (glyphs.get(k), pos.get_mut(k)) else { continue };
         let combining = g.flags & (COMBINING | WIDE) == COMBINING;
         based |= g.flags & (COMBINING | SPACING) == 0;
         if (widths.by_class && g.flags & MARK != 0) || (widths.by_char && pull && combining && based) {
-            if pull {
+            if pull && order == Order::Forward {
                 p.x_offset = p.x_offset.saturating_sub(p.x_advance);
             }
             (p.x_advance, p.y_advance) = (0, 0);
@@ -102,6 +152,8 @@ pub(crate) struct Placing<'g, 'b> {
     links: MVec<'b, Link>,
     /// 結びを足し込むことが要るか（結びを作ったか、並びと交わる向きに動かしたか）
     linked: bool,
+    /// 右から左に組むか（[`Placing::place`] の間、並びはもとの字の順のまま）
+    rtl: bool,
     /// 今の lookup で最後に見つけた、記号の付く相手の番号と、探し終えた位置（記号ごとに頭までさかのぼると、記号の長い並びで 2 乗に
     /// なる）
     base: Option<usize>,
@@ -116,10 +168,27 @@ impl<'g, 'b> Placing<'g, 'b> {
         budget: &'b Budget<'b>,
         glyphs: &'g [Glyph],
         pos: &'g mut [GlyphPos],
+        rtl: bool,
     ) -> Result<Placing<'g, 'b>, Error> {
         let mut links = MVec::new(budget);
         links.resize_to(glyphs.len(), Link::default())?;
-        Ok(Placing { glyphs, pos, at: 0, links, linked: false, base: None, searched: 0, path: MVec::new(budget) })
+        Ok(Placing::resume(budget, glyphs, pos, rtl, Links { links, linked: false }))
+    }
+
+    /// 結びを取り出して、いったん終える（並びを裏返す間）。
+    pub(crate) fn pause(self) -> Links<'b> {
+        Links { links: self.links, linked: self.linked }
+    }
+
+    /// [`Placing::pause`] の続き。`links` は、並びと一緒に裏返したもの。
+    pub(crate) fn resume(
+        budget: &'b Budget<'b>,
+        glyphs: &'g [Glyph],
+        pos: &'g mut [GlyphPos],
+        rtl: bool,
+        Links { links, linked }: Links<'b>,
+    ) -> Placing<'g, 'b> {
+        Placing { glyphs, pos, at: 0, links, linked, rtl, base: None, searched: 0, path: MVec::new(budget) }
     }
 
     /// 計画の GPOS の lookup を全部当てる。歩数の頭打ちに当たれば、そこまでの位置で終わる。
@@ -193,7 +262,8 @@ impl<'g, 'b> Placing<'g, 'b> {
         widths: MarkWidths,
         pull: bool,
     ) -> Result<(), Error> {
-        drop_marks(budget, self.glyphs, self.pos, widths, pull, |_| {})
+        let order = Order::of(self.rtl, self.rtl);
+        drop_marks(budget, self.glyphs, self.pos, widths, pull, order, |_| {})
     }
 
     /// 見えない字（[`IGNORABLE`]。置き換えた字形は除く）の送りと横のずれを 0 にする。[`Placing::finish`] の前に呼ぶ：あとで 0 に
@@ -352,12 +422,14 @@ impl<'g, 'b> Placing<'g, 'b> {
         let Some(other) = covered(cx.budget, sub(d, 2), before)? else { return Ok(false) };
         let Some(exit) = point(cx, other, 2)? else { return Ok(false) };
         let (i, j) = (self.at.saturating_sub(k).saturating_sub(1), self.at);
-        // 横：前の字形の送りを出口までにし、今の字形を入口の分だけ引く
-        if let Some(p) = self.pos.get_mut(i) {
-            p.x_advance = round_delta(exit[0]).saturating_add(p.x_offset);
+        // 横：左に描く字形の送りをその点までにし、右に描く字形を点の分だけ引く。左から右なら左が前の字形（点は出口）、右から左なら左が今の字形
+        // （点は入口）
+        let (left, right) = if self.rtl { ((j, entry[0]), (i, exit[0])) } else { ((i, exit[0]), (j, entry[0])) };
+        if let Some(p) = self.pos.get_mut(left.0) {
+            p.x_advance = round_delta(left.1).saturating_add(p.x_offset);
         }
-        if let Some(p) = self.pos.get_mut(j) {
-            let d = round_delta(entry[0]).saturating_add(p.x_offset);
+        if let Some(p) = self.pos.get_mut(right.0) {
+            let d = round_delta(right.1).saturating_add(p.x_offset);
             p.x_advance = p.x_advance.saturating_sub(d);
             p.x_offset = p.x_offset.saturating_sub(d);
         }

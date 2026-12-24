@@ -9,7 +9,6 @@
 //! 数の決まり（architecture.md §7.2）：字形の送りとずれは書体の単位の i32。画面の px にして足すのは L（`text::layout`）。
 
 pub(crate) mod aat;
-#[allow(dead_code, reason = "M6 の単位 J の後半が使う")]
 pub(crate) mod arabic;
 pub(crate) mod book;
 pub(crate) mod buffer;
