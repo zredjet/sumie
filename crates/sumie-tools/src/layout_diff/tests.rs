@@ -1,14 +1,25 @@
 //! 理由の仕分けと測り直しの試験：Chrome は使わず、sumie の並べ方を曲げて作った答えを、DOM の答えの代わりに渡す。
 
+use super::retest::extra;
 use super::*;
 
 /// 並べ方の曲げ方。
 type Bend = dyn Fn(&mut [TextCell], &Walked);
 
+/// まとまりの選び方。
+type Pick = dyn Fn(&TextCell, &Walked) -> bool;
+
 /// DOM の答えの代わり：sumie の並べ方を `bend` で曲げ、Chrome と同じ丸めをしたもの。ハングルは、渡していない書体で描いたことにする。
 fn drawn(fonts: &Fonts, s: &Sample, bend: &Bend) -> DomText {
+    drawn_wide(fonts, s, &|_, _| 0.0, bend)
+}
+
+/// [`drawn`] に、まとまりごとに `add` だけ送りを広げて並べることを足したもの。
+fn drawn_wide(fonts: &Fonts, s: &Sample, add: &dyn Fn(&TextCell, &Walked) -> f64, bend: &Bend) -> DomText {
     let w = s.walk().unwrap();
-    let mut cells = lay(fonts, &w, s.matrix).unwrap();
+    let more = lay(fonts, &w, s.matrix).unwrap().iter().map(|c| (c.chars[0], add(c, &w))).collect::<Vec<_>>();
+    let more: Vec<_> = more.into_iter().filter(|m| m.1 != 0.0).collect();
+    let mut cells = lay_with(fonts, &w, s.matrix, &more).unwrap();
     bend(&mut cells, &w);
     let heads = grapheme_heads(&cells, &w);
     let mut chars = Vec::new();
@@ -21,7 +32,13 @@ fn drawn(fonts: &Fonts, s: &Sample, bend: &Bend) -> DomText {
             (if up { v.ceil() } else { v.floor() }) / 64.0 / x.scale
         };
         let point = |u: f64| [x.origin[0] + x.stretch * u * cos, x.origin[1] + u * sin];
-        let (start, end) = (point(grid(x.from, false)), point(grid(x.to, true)));
+        // 負の幅：1 字だけのかけらは点、2 字以上は左右が入れ替わる
+        let (from, to) = match (x.to < x.from, x.piece_chars == 1) {
+            (false, _) => (x.from, x.to),
+            (true, true) => (x.from, x.from),
+            (true, false) => (x.to, x.from),
+        };
+        let (start, end) = (point(grid(from, false)), point(grid(to, from != to)));
         chars.extend((0..c.len_utf16()).map(|_| DomChar { start, end, extent: [0.0; 4], rotation: x.rotate }));
     }
     let mut used: BTreeMap<String, u64> = BTreeMap::new();
@@ -69,8 +86,19 @@ fn read_file(svg: &str) -> Result<Sample, String> {
 
 /// 答え合わせの理由と、測り直しまで済ませたあとに、合わない文が残ったか。
 fn settle(fonts: &Fonts, s: &Sample, bend: &Bend) -> (Option<Reason>, bool) {
+    follow(fonts, s, judge(fonts, s, &drawn(fonts, s, bend)).unwrap(), bend)
+}
+
+/// [`settle`] の、送りの当てはめでは決められない文の道：測り直しだけで確かめる。当てはめまでしても残ることも確かめる。
+fn dig_only(fonts: &Fonts, s: &Sample, bend: &Bend) -> (Option<Reason>, bool) {
+    let found = follow(fonts, s, reason_of(fonts, s, &drawn(fonts, s, bend)).unwrap(), bend);
+    assert_eq!(settle(fonts, s, bend).1, found.1, "{}", s.svg());
+    found
+}
+
+fn follow(fonts: &Fonts, s: &Sample, found: Verdict, bend: &Bend) -> (Option<Reason>, bool) {
     let d = drawn(fonts, s, bend);
-    let (reason, v) = match judge(fonts, s, &d).unwrap() {
+    let (reason, v) = match found {
         Verdict::Near(..) => return (None, false),
         Verdict::Bad(..) => return (None, true),
         Verdict::Known(reason, v) => (reason, v),
@@ -132,8 +160,8 @@ fn a_reason_does_not_hide_a_wide_error() {
     ];
     for (matrix, text, by) in cases {
         let s = read(matrix, &text);
-        assert!(!settle(&fonts, &s, &as_is).1, "{text}");
-        let (reason, left) = settle(&fonts, &s, &drift(by));
+        assert!(!dig_only(&fonts, &s, &as_is).1, "{text}");
+        let (reason, left) = dig_only(&fonts, &s, &drift(by));
         assert!(reason.is_some() && left, "{text}：{reason:?}・{left}");
     }
 }
@@ -306,7 +334,7 @@ fn the_rules_survive_the_retest() {
     ];
     for (reason, text, bend) in cases {
         let s = read(ONE, &text);
-        assert_eq!(settle(&fonts, &s, &bend), (Some(reason), true), "{text}");
+        assert_eq!(dig_only(&fonts, &s, &bend), (Some(reason), true), "{text}");
     }
 }
 
@@ -340,7 +368,7 @@ fn an_adjusted_gap_is_found_beside_axes_and_other_faces() {
     for (fonts, text, reason) in cases {
         let s = read(ONE, &text);
         assert_eq!(settle(fonts, &s, &as_is), (None, false), "{text}");
-        assert_eq!(settle(fonts, &s, &grown), (reason, true), "{text}");
+        assert_eq!(dig_only(fonts, &s, &grown), (reason, true), "{text}");
     }
 }
 
@@ -399,6 +427,119 @@ fn an_upright_joiner_in_a_turned_text_is_the_same() {
     assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Near(..)));
     (d.chars[2].start[1], d.chars[2].end[1]) = (next[1] + 0.05, next[1] + 0.05);
     assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Bad(..)));
+}
+
+/// 前へ動く記号のある音節の前の、見えない U+200C だけのまとまりは、次のかけらの頭にあってもよい。
+#[test]
+fn a_joiner_may_sit_at_the_next_head() {
+    let fonts = Fonts::embedded().unwrap();
+    let s = read(ONE, &format!("{HANGUL}>ab\u{200c}<tspan dx=\"30\">cd</tspan></text>"));
+    let mut d = drawn(&fonts, &s, &as_is);
+    let next = d.chars[3].start;
+    (d.chars[2].start, d.chars[2].end) = (next, next);
+    assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Near(..)));
+    (d.chars[2].start[0], d.chars[2].end[0]) = (next[0] + 3.0, next[0] + 3.0);
+    assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Bad(..)));
+}
+
+/// 違う書体で描いた字があっても、並びに書いた書体で描いた、合っているはずの字の幅は、違ってよいことにしない。
+#[test]
+fn a_listed_face_is_not_free() {
+    let web = Fonts::embedded().unwrap();
+    // システムの書体と同じく、並びのどれの書体かが分からない
+    let mut system = Fonts::embedded().unwrap();
+    system.kinds.clear();
+    let of = |from: char, to: char, by: f64| {
+        move |c: &TextCell, w: &Walked| {
+            if (from..to).contains(&w.chars[c.chars[0] as usize]) { by } else { 0.0 }
+        }
+    };
+    let (kana, hangul) = (('\u{3041}', '\u{3100}'), ('\u{ac00}', '\u{d7a4}'));
+    let list = "<text x=\"20\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono','Mplus 1p'\"";
+    let both = read(ONE, &format!("{list}>A\u{3042}\u{d55c}V</text>"));
+    for fonts in [&web, &system] {
+        let fine = drawn_wide(fonts, &both, &of(hangul.0, hangul.1, 5.0), &as_is);
+        assert!(matches!(judge(fonts, &both, &fine).unwrap(), Verdict::Known(Reason::Fallback, _)));
+        let wrong = drawn_wide(fonts, &both, &of(kana.0, hangul.1, 5.0), &as_is);
+        assert!(matches!(judge(fonts, &both, &wrong).unwrap(), Verdict::Bad(..)));
+    }
+    // 倍率は、並びに書いた書体なら合うはず（システムの書体）
+    let sized = read(ONE, &format!("{list} style=\"font-size-adjust:0.6\">A\u{3042}V</text>"));
+    let wrong = drawn_wide(&system, &sized, &of(kana.0, kana.1, 5.0), &as_is);
+    assert!(matches!(judge(&system, &sized, &wrong).unwrap(), Verdict::Bad(..)));
+    // 並びに書いていない書体（ハングルは、どれも持たない字なので、並べ方の答えだけを替える）
+    let w = sized.walk().unwrap();
+    let cells = lay(&system, &w, ONE).unwrap();
+    assert!(unlisted(&system, &sized, &w, &cells).unwrap().is_empty());
+    let other = read(ONE, "<text x=\"20\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\">A\u{3042}V</text>");
+    let (w, cells) = (other.walk().unwrap(), cells);
+    let found: Vec<u32> = unlisted(&system, &other, &w, &cells).unwrap().iter().map(|c| c.chars[0]).collect();
+    assert_eq!(found, [1]);
+}
+
+/// 節の境の残りで切れ目が消える文でも、切り過ぎと、残りの後ろの決まりの間違いは、残りを 1 字にした文で見つかる。
+#[test]
+fn a_cut_too_many_is_found_beside_leftovers() {
+    let fonts = Fonts::embedded().unwrap();
+    let head = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Mplus 1p','Noto Sans'\">abe";
+    let s = read(ONE, &format!("{head}<tspan>\u{323}\u{302}</tspan><tspan dx=\"7 5\">xyz</tspan></text>"));
+    // Chrome と同じに、残りが 2 字以上なら、後ろの切れ目が消える
+    fn gone(cells: &mut [TextCell], w: &Walked) {
+        let fused = fuse(cells, w);
+        cells.copy_from_slice(&fused);
+    }
+    assert_eq!(settle(&fonts, &s, &gone), (Some(Reason::Shifted), false));
+    // sumie の方が、書いていない所でも切って、5 px ずらす間違い（残りが 1 字になると、消えずに見える）
+    let more = |cells: &mut [TextCell], w: &Walked| {
+        gone(cells, w);
+        if bare_chars(cells).len() < 2 {
+            cells.last_mut().unwrap().origin[0] -= 5.0;
+        }
+    };
+    assert_eq!(settle(&fonts, &s, &more), (Some(Reason::Shifted), true));
+    // 切れ目が多いと、切り上げの分だけで 1 px を超えるので、32 個までにして確かめる
+    let many = read(
+        ONE,
+        &format!("{head}<tspan dx=\"1.5\">\u{323}</tspan><tspan rotate=\"0\">{}</tspan></text>", "n".repeat(130)),
+    );
+    let w = many.walk().unwrap();
+    let cut = extra(&lay(&fonts, &w, ONE).unwrap(), &w);
+    assert_eq!((cut.first(), cut.last()), (Some(&36), Some(&133)));
+}
+
+/// 幅が 1/64 px の境にあるかは、色の表のある書体では、書体の 1 単位の長さの丸めの分だけ広く見る。
+#[test]
+fn a_color_font_reaches_the_edge_earlier() {
+    let mut fonts = Fonts::embedded().unwrap();
+    let text = "\u{1cf51}\u{1cf01}\u{1cf30} \u{1cf50}";
+    let head = "<text x=\"563\" y=\"99\" font-size=\"41\" font-family=\"'Noto Znamenny Musical Notation'\"";
+    let s = read(ONE, &format!("{head}><tspan>{text}</tspan></text>"));
+    let found = |fonts: &Fonts| {
+        let cells = lay(fonts, &s.walk().unwrap(), ONE).unwrap();
+        let ticks = cells.last().unwrap().to * 64.0;
+        ((ticks - ticks.round()).abs(), edges(fonts, &cells).len())
+    };
+    let (far, count) = found(&fonts);
+    assert!(far > 0.006 && far < 0.03, "{far}");
+    assert_eq!(count, 1);
+    fonts.kinds.iter_mut().for_each(|k| k.1 = false);
+    assert_eq!(found(&fonts).1, 0);
+}
+
+/// 描かない要素の字は、替える字の番号に数えない。
+#[test]
+fn hidden_characters_are_not_counted() {
+    let s = read(
+        ONE,
+        &format!(
+            "{HANGUL}>AV<tspan style=\"display:none\">xx</tspan>\u{d55c}n<tspan display=\"none\">y</tspan>c</text>"
+        ),
+    );
+    let w = s.walk().unwrap();
+    let mut root = s.root.clone();
+    change_chars(&mut root, &w, [2u32, 4].into_iter(), Some('n'));
+    let s = Sample { root, ..s };
+    assert_eq!(s.walk().unwrap().chars.iter().collect::<String>(), "AVnnn");
 }
 
 /// 書体の名前は、続きのある別の書体の名前と取り違えない。
@@ -502,4 +643,206 @@ fn values_that_are_not_numbers_are_kept_as_written() {
         cells.iter().map(|c| (c.origin, c.stretch, c.from, c.to)).collect::<Vec<_>>()
     };
     assert_eq!(origins(&em), origins(&px));
+    // 属性と `style` の両方に書いたもの・`style` では効かない位置の属性
+    let cases = [
+        ("letter-spacing=\"0.1em\" style=\"letter-spacing:3px\"", "letter-spacing=\"3\""),
+        ("letter-spacing=\"3\" style=\"letter-spacing:0.1em\"", "style=\"letter-spacing:0.1em\""),
+        ("style=\"word-spacing:0.2em;word-spacing:3px\"", "word-spacing=\"3\""),
+        ("font-size=\"20\" style=\"font-size:30\"", "font-size=\"30\""),
+        ("font-size=\"20\" style=\"x:100px;dx:9\"", "font-size=\"20\""),
+        ("x=\"5\" style=\"letter-spacing:0\"", "x=\"5\" letter-spacing=\"0\""),
+    ];
+    for (written, same) in cases {
+        let [a, b] = [written, same].map(|v| origins(&read(ONE, &format!("<text y=\"40\" {v}>ab c</text>"))));
+        assert_eq!(a, b, "{written}");
+    }
+}
+
+/// 送りの当てはめは、違ってよい字の幅だけの違い（後ろの字・寄せ・`textLength` への響きも）を認め、ほかの所の違いが重なれば認めない。
+#[test]
+fn only_the_free_widths_are_fitted() {
+    let fonts = Fonts::embedded().unwrap();
+    let hangul = |c: &TextCell, w: &Walked| w.chars[c.chars[0] as usize] > '\u{ac00}';
+    let kana = |c: &TextCell, w: &Walked| ('\u{3041}'..'\u{3100}').contains(&w.chars[c.chars[0] as usize]);
+    let head = "<text x=\"300\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono','Mplus 1p'\"";
+    let adjust = "style=\"font-size-adjust:0.6\"";
+    let glyphs = "lengthAdjust=\"spacingAndGlyphs\"";
+    let cases: [(String, Reason, &Pick); 7] = [
+        (format!("{head}>AV\u{d55c}\u{ae00}To</text>"), Reason::Fallback, &hangul),
+        (
+            format!("{head} text-anchor=\"middle\">AV\u{d55c}<tspan dx=\"3\">\u{ae00}T</tspan>o</text>"),
+            Reason::Fallback,
+            &hangul,
+        ),
+        (format!("{head} textLength=\"400\">AV\u{d55c}\u{ae00}To</text>"), Reason::Fallback, &hangul),
+        (format!("{head} textLength=\"400\" {glyphs}>AV\u{d55c}\u{ae00}To</text>"), Reason::Fallback, &hangul),
+        (format!("{head} letter-spacing=\"-30\">AV\u{d55c}\u{ae00}To</text>"), Reason::Fallback, &hangul),
+        (format!("{head} rotate=\"40\">AV\u{d55c}\u{ae00}To</text>"), Reason::Fallback, &hangul),
+        (
+            format!("{head} {adjust}>AV\u{3042}<tspan textLength=\"200\" {glyphs}>\u{3044}To</tspan></text>"),
+            Reason::Adjusted,
+            &kana,
+        ),
+    ];
+    for (text, reason, free) in cases {
+        let s = read(ONE, &text);
+        for by in [4.0, -3.0, 25.0] {
+            let add = |c: &TextCell, w: &Walked| if free(c, w) { by } else { 0.0 };
+            let d = drawn_wide(&fonts, &s, &add, &as_is);
+            let found = judge(&fonts, &s, &d).unwrap();
+            assert!(matches!(found, Verdict::Known(r, _) if r == reason), "{by}：{text}");
+            assert_eq!(fitted(&fonts, &s, &d, &found).unwrap(), Fit::Good, "{by}：{text}");
+            // 違ってはいけない 1 字の幅・終わりの字だけ・全部の字の並び（寄せなど）のずれ
+            let wrong =
+                |c: &TextCell, w: &Walked| if free(c, w) { by } else { f64::from(u8::from(c.chars[0] == 0)) * 1.4 };
+            let last = |cells: &mut [TextCell], _: &Walked| cells.last_mut().unwrap().origin[0] += 1.2;
+            let all = |cells: &mut [TextCell], _: &Walked| cells.iter_mut().for_each(|c| c.origin[0] += 1.2);
+            for (no, d) in [
+                drawn_wide(&fonts, &s, &wrong, &as_is),
+                drawn_wide(&fonts, &s, &add, &last),
+                drawn_wide(&fonts, &s, &add, &all),
+            ]
+            .iter()
+            .enumerate()
+            {
+                assert!(matches!(judge(&fonts, &s, d).unwrap(), Verdict::Bad(..)), "{no}・{by}：{text}");
+            }
+        }
+    }
+    // 送りが負の 1 字だけのかけらは、答えが点になるので決められない
+    let s = read(ONE, &format!("{head} dx=\"0 9 9\" letter-spacing=\"-40\">\u{d55c}\u{ae00}\u{d55c}</text>"));
+    let d = drawn_wide(&fonts, &s, &|_, _| 6.0, &as_is);
+    let found = reason_of(&fonts, &s, &d).unwrap();
+    assert_eq!(fitted(&fonts, &s, &d, &found).unwrap(), Fit::Unsure);
+}
+
+/// 測り直す文は、理由ごとに、元を 1 つずつ抜いたもの：どの抜き方も欠けず、ほかの字と宣言は残る。
+#[test]
+fn every_way_takes_out_one_cause() {
+    let fonts = Fonts::embedded().unwrap();
+    let mono = "font-family=\"'Noto Mono','Mplus 1p'\"";
+    let flex = "font-family=\"'Roboto Flex','Mplus 1p'\"";
+    let color = "font-family=\"'Noto Znamenny Musical Notation','Noto Sans'\"";
+    let plus = "font-family=\"'Mplus 1p','Noto Sans'\"";
+    let axes = "font-variation-settings:'wght' 555";
+    // 理由・行列・文・抜いた文の全部
+    let cases: [(Reason, [f64; 4], String, Vec<String>); 14] = [
+        (
+            Reason::Matrix,
+            [0.3, 0.0, 0.0, 1.7],
+            format!("<text x=\"9\" {mono}>AV</text>"),
+            vec![
+                format!("<g transform=\"matrix(0.3125 0 0 1.703125 0 0)\"><text x=\"9\" {mono}>AV</text></g>"),
+                format!("<g transform=\"matrix(1 0 0 1 0 0)\"><text x=\"9\" {mono}>AV</text></g>"),
+            ],
+        ),
+        (Reason::Edge, ONE, format!("<text {mono}>AV</text>"), vec![]),
+        // 残りを抜いた文と、1 字にした文
+        (
+            Reason::Shifted,
+            ONE,
+            format!("<text {plus}>abe<tspan>&#x323;&#x302;</tspan><tspan dx=\"2 2\">xy</tspan></text>"),
+            vec![
+                format!("<text {plus}>abe<tspan></tspan><tspan dx=\"2 2\">xy</tspan></text>"),
+                format!("<text {plus}>abe<tspan>&#x323;</tspan><tspan dx=\"2 2\">xy</tspan></text>"),
+            ],
+        ),
+        // 残りを抜いた文と、きっかけ（入れ子の伸び）を抜いた文
+        (
+            Reason::Pulled,
+            ONE,
+            format!("<text {plus} letter-spacing=\"-40\">abe<tspan>&#x323;</tspan>x&#x200c;y</text>"),
+            vec![
+                format!("<text letter-spacing=\"-40\" {plus}>abe<tspan></tspan>x&#x200c;y</text>"),
+                format!("<text letter-spacing=\"40\" {plus}>abe<tspan>&#x323;</tspan>xy</text>"),
+            ],
+        ),
+        (
+            Reason::Renumbered,
+            ONE,
+            format!("<text {plus}>abe<tspan>&#x323;&#x3042;</tspan>x</text>"),
+            vec![
+                format!("<text {plus}>abe<tspan>&#x3042;</tspan>x</text>"),
+                format!("<text {plus}>abe<tspan>&#x323;n</tspan>x</text>"),
+            ],
+        ),
+        // 前の字を替えた文と、見えない字を抜いた文
+        (
+            Reason::Veiled,
+            ONE,
+            format!("<text style=\"font-variant-caps:small-caps;\" {mono}>a&#x200c;b</text>"),
+            vec![
+                format!("<text style=\"font-variant-caps:small-caps;\" {mono}>1&#x200c;b</text>"),
+                format!("<text style=\"font-variant-caps:small-caps;\" {mono}>ab</text>"),
+            ],
+        ),
+        (
+            Reason::Veiled,
+            ONE,
+            format!("<text {mono}>&#x3042;&#x200c;b</text>"),
+            vec![
+                "<text font-family=\"'Noto Mono'\">n&#x200c;b</text>".into(),
+                format!("<text {mono}>&#x3042;b</text>"),
+            ],
+        ),
+        (Reason::Foreign, ONE, format!("<text {mono}>a&#x3099;b</text>"), vec![format!("<text {mono}>anb</text>")]),
+        // 書体を減らした文と、倍率を抜いた文
+        (
+            Reason::Adjusted,
+            ONE,
+            format!("<text style=\"font-size-adjust:0.6;{axes};\" {flex}>A&#x3042;</text>"),
+            vec![
+                "<text style=\"font-size-adjust:0.6;\" font-family=\"'Roboto Flex'\">An</text>".into(),
+                format!("<text style=\"{axes};\" {flex}>A&#x3042;</text>"),
+            ],
+        ),
+        // 要素ごとの軸の値も
+        (
+            Reason::Varied,
+            ONE,
+            format!("<text style=\"{axes};\" {flex}>A<tspan style=\"font-weight:300;\">V</tspan></text>"),
+            vec![format!("<text style=\"font-optical-sizing:none;\" {flex}>A<tspan>V</tspan></text>")],
+        ),
+        // カーニングを、どの書き方でも切る
+        (
+            Reason::Halved,
+            ONE,
+            format!(
+                "<text style=\"font-kerning:normal;\" {mono}>AV<tspan style=\"font-feature-settings:'kern' 1;\">To</tspan></text>"
+            ),
+            vec![format!("<text style=\"font-kerning:none;\" {mono}>AV<tspan>To</tspan></text>")],
+        ),
+        // 大きさを丸めた文と、色の表のある書体の字を替えた文
+        (
+            Reason::Colored,
+            ONE,
+            format!("<text style=\"font-size-adjust:0.6;\" font-size=\"20.3\" {color}>AV</text>"),
+            vec![
+                format!("<text font-size=\"20.25002025\" {color}>AV</text>"),
+                format!("<text style=\"font-size-adjust:0.6;\" font-size=\"20.3\" {color}>nn</text>"),
+            ],
+        ),
+        // 違う書体で描いた字だけ（ほかの、主でない書体の字は残す）
+        (
+            Reason::Fallback,
+            ONE,
+            format!("<text {mono}>A&#x3042;&#xd55c;V</text>"),
+            vec![format!("<text {mono}>A&#x3042;nV</text>")],
+        ),
+        (Reason::Neighbor, ONE, format!("<text {mono}>AV</text>"), vec![]),
+    ];
+    for (reason, matrix, text, expect) in cases {
+        let s = read(matrix, &text);
+        let d = drawn(&fonts, &s, &as_is);
+        let Next::Again(next) = step(&fonts, &Retry::new(&s), &d, reason, 9.0).unwrap() else {
+            assert!(expect.is_empty(), "{reason:?}");
+            continue;
+        };
+        let next: Vec<String> = next.iter().map(|t| t.s.svg()).collect();
+        let whole = |t: &String| match t.starts_with("<g") {
+            true => t.clone(),
+            false => format!("<g transform=\"matrix(1 0 0 1 0 0)\">{t}</g>"),
+        };
+        assert_eq!(next, expect.iter().map(whole).collect::<Vec<_>>(), "{reason:?}");
+    }
 }

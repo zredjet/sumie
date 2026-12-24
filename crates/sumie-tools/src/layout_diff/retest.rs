@@ -62,13 +62,16 @@ pub(super) struct Dug {
 
 /// 理由 `reason` で差 `v`（ユーザー単位）のあった文 `t` に、次にすること。
 pub(super) fn step(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason, v: f64) -> Result<Next, String> {
+    let small = v * on_screen(t.s.matrix) < WIDE;
     let settled = match reason {
-        Reason::Matrix | Reason::Edge | Reason::Neighbor => true,
+        Reason::Edge | Reason::Neighbor => true,
         // 違いの大きさを、量では決めていない
-        Reason::Shifted | Reason::Pulled | Reason::Renumbered | Reason::Veiled | Reason::Foreign => false,
-        Reason::Varied | Reason::Halved | Reason::Colored => v * on_screen(t.s.matrix) < WIDE,
+        Reason::Pulled | Reason::Renumbered | Reason::Veiled | Reason::Foreign => false,
+        // 残りを 1 字にした文では、切り上げが増えるだけ
+        Reason::Shifted => small && t.done.contains(&reason) && bares(fonts, &t.s)? < 2,
+        Reason::Matrix | Reason::Varied | Reason::Halved | Reason::Colored => small,
         // 書体の違いだけを見て、量は見ていない。元を抜いてもまだ出るなら、小さくなった別の誤りかもしれない
-        Reason::Fallback | Reason::Adjusted => t.done.is_empty() && v * on_screen(t.s.matrix) < WIDE,
+        Reason::Fallback | Reason::Adjusted => small && t.done.is_empty(),
     };
     if settled {
         return Ok(Next::Fine);
@@ -154,8 +157,26 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
         |s: &Sample| Ok::<_, String>(if t.faces < Faces::First { fewer(fonts, s, Faces::First)? } else { s.clone() });
     let least = t.faces.max(Faces::First);
     Ok(match reason {
-        Reason::Matrix | Reason::Edge | Reason::Neighbor => Vec::new(),
-        Reason::Shifted => vec![(relieve(fonts, s.clone())?, t.faces)],
+        Reason::Edge | Reason::Neighbor => Vec::new(),
+        // 倍率を、近くの、どう読んでも同じ数だけのものにした文と、1 倍にした文
+        Reason::Matrix => {
+            let steady = |v: f64| {
+                let near = (0..64).flat_map(|k| [k, -k]).map(|k| ((v * 64.0).round() + f64::from(k)) / 64.0);
+                near.into_iter().find(|&v| chrome_number(v) == v).unwrap_or(v.round())
+            };
+            let of = |matrix| Sample { matrix, transform: None, ..s.clone() };
+            vec![(of(s.matrix.map(steady)), t.faces), (of([1.0, 0.0, 0.0, 1.0]), t.faces)]
+        }
+        // 残りを抜いた文と、残りを 1 字だけにした文（切れ目が消えないので、切り過ぎも切り足りないのも見える）
+        Reason::Shifted => {
+            let mut out = vec![(relieve(fonts, s.clone())?, t.faces)];
+            for matrix in [s.matrix, chrome_matrix(s)] {
+                let mut lone = s.clone();
+                drop_chars(&mut lone.root, &w, extra(&lay(fonts, &w, matrix)?, &w).into_iter());
+                out.push((lone, t.faces));
+            }
+            out
+        }
         // 残りを抜いた文と、残りはそのままで、すぐ後ろの区切りの替わり目をなくした文
         Reason::Renumbered => {
             let mut after = Vec::new();
@@ -220,23 +241,8 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             each(&mut out.root, &|e| e.size = e.size.map(|v| if v == 0.0 { v } else { whole(v) }));
             vec![(out, t.faces), (to_n(&only(&|c| fonts.colored(c))), t.faces)]
         }
-        // どの書体も持たない字・Chrome の使わなかった書体の字・プロポーショナルにする全角空白・U+FE0F の付いた字（Chrome は、カラーの絵文字の書体で
-        // 描く）。どれもなければ、Chrome の方が字形の少ない書体の字（初めの字の書体のほか）
         Reason::Fallback => {
-            let (ours, theirs) = font_names_of(fonts, &cells, d);
-            let gone = |c: &TextCell| ours.contains(name_of(fonts, c)) && !theirs.contains(name_of(fonts, c));
-            let mut found = only(&|c| c.missing || gone(c) || wide_space(&w, c) || emoji(&w, c));
-            if found.is_empty() {
-                let count = |c: &TextCell| {
-                    let own = |x: &&TextCell| x.face == c.face;
-                    cells.iter().filter(own).map(|x| u64::from(x.glyphs)).sum::<u64>()
-                };
-                let drawn = |c: &TextCell| {
-                    let own = |f: &&DomFont| is_face(f, name_of(fonts, c));
-                    d.fonts.iter().filter(own).map(|f| f.glyphs).sum::<u64>()
-                };
-                found = only(&|c| c.face != cells[0].face && count(c) > drawn(c));
-            }
+            let found = replaced(fonts, s, &w, d, &cells)?;
             vec![(to_n(&found), t.faces)]
         }
     })
@@ -249,14 +255,9 @@ pub(super) fn unadjusted(s: &Sample) -> Sample {
     out
 }
 
-/// まとまりの書体の名前。
-fn name_of<'a>(fonts: &'a Fonts, c: &TextCell) -> &'a String {
-    &fonts.names[c.face as usize]
-}
-
 /// 節の境をまたいだまとまりの残りは残して、[`Reason::Pulled`] のきっかけを抜いた文：残りの後ろの、自分だけのまとまりになった付く字を抜き、負の間を
-/// 正に、`spacingAndGlyphs` の入れ子を外の 1 つだけにする。`spacing` の `textLength` と 2 つ以上の残りが重なるときは、`textLength` を抜いた文と、
-/// 残りを 1 つにした文の 2 つ。
+/// 正に、`spacingAndGlyphs` の入れ子を外の 1 つだけにする。残りが 2 字以上なら、残りを 1 字にした文も。`spacing` の `textLength` が残りの後ろまで
+/// あるときは、初めの文からは、それも抜く。
 fn calmed(s: &Sample, w: &Walked, cells: &[TextCell]) -> Vec<Sample> {
     let bare = bare_chars(cells);
     let Some(&first) = bare.first() else { return Vec::new() };
@@ -271,21 +272,38 @@ fn calmed(s: &Sample, w: &Walked, cells: &[TextCell]) -> Vec<Sample> {
         });
     }
     outermost(&mut out.root, &mut false);
-    let spread = |s: &Span| !s.glyphs && s.length > 0.0 && s.to > first;
-    if bare.len() < 2 || !w.spans.iter().any(spread) {
+    if bare.len() < 2 {
         drop_chars(&mut out.root, w, lone.into_iter());
         return vec![out];
     }
     let (mut loose, mut single) = (out.clone(), out);
-    each(&mut loose.root, &|e| {
-        if !e.glyphs {
-            e.length = None;
-            e.attrs.retain(|a| a.0 != "textLength");
-        }
-    });
+    if w.spans.iter().any(|s| !s.glyphs && s.length > 0.0 && s.to > first) {
+        each(&mut loose.root, &|e| {
+            if !e.glyphs {
+                e.length = None;
+                e.attrs.retain(|a| a.0 != "textLength");
+            }
+        });
+    }
     drop_chars(&mut loose.root, w, lone.iter().copied());
-    drop_chars(&mut single.root, w, lone.into_iter().chain(bare.into_iter().skip(1)));
+    drop_chars(&mut single.root, w, lone.into_iter().chain(extra(cells, w)));
     vec![loose, single]
+}
+
+/// 字形のないかけらの字を 1 字だけにし、その後ろの切れ目を 32 個までにするために抜く字（切り上げが 1 回ずつ増えても、画面で半 px まで）。
+pub(super) fn extra(cells: &[TextCell], w: &Walked) -> Vec<u32> {
+    let bare = bare_chars(cells);
+    let Some(&first) = bare.first() else { return Vec::new() };
+    let mut cuts = cells.iter().filter(|c| c.head && c.chars[0] > first && !bare.contains(&c.chars[0]));
+    let end = cuts.nth(32).map_or(w.chars.len() as u32, |c| c.chars[0]);
+    bare.into_iter().skip(1).filter(|&i| i < end).chain(end..w.chars.len() as u32).collect()
+}
+
+/// 字形のないかけらの字の数（書いた行列と、Chrome の読み方の行列の、多い方）。
+fn bares(fonts: &Fonts, s: &Sample) -> Result<usize, String> {
+    let w = s.walk()?;
+    let count = |matrix| Ok::<_, String>(bare_chars(&lay(fonts, &w, matrix)?).len());
+    Ok(count(s.matrix)?.max(count(chrome_matrix(s))?))
 }
 
 /// 横に伸ばす `textLength` を、文書の順で初めの 1 つだけ残す。
@@ -327,16 +345,33 @@ fn fewer(fonts: &Fonts, s: &Sample, faces: Faces) -> Result<Sample, String> {
         }
     } else {
         each(&mut out.root, &|e| {
-            let css = e.css.iter_mut().filter(|c| matches!(c.0.as_str(), "font" | "font-family")).map(|c| &mut c.1);
+            let css = e.css.iter_mut().filter(|c| c.0 == "font-family").map(|c| &mut c.1);
             for list in e.families.iter_mut().chain(css) {
-                list.truncate(list.split(',').next().map_or(0, |first| first.trim_end().len()));
+                *list = main_family(fonts, list).into();
+            }
+            for (_, font) in e.css.iter_mut().filter(|c| c.0 == "font") {
+                font.truncate(font.split(',').next().map_or(0, |first| first.trim_end().len()));
             }
         });
     }
     let w = out.walk()?;
-    let others = strangers(fonts, &out, &w, &lay(fonts, &w, out.matrix)?)?;
+    let others = others(fonts, &w, &lay(fonts, &w, out.matrix)?, &with_n(&out, &w, None)?, out.matrix)?;
     change_chars(&mut out.root, &w, others.iter().flat_map(|c| c.chars[0]..c.chars[1]), Some('n'));
     Ok(out)
+}
+
+/// 書体の並びのうち、`n` を持つ初めの 1 つ（埋め込んだ書体。`n` のない書体だけにすると、`n` に替えた字を、Chrome が渡していない書体で描く）。
+fn main_family<'a>(fonts: &Fonts, list: &'a str) -> &'a str {
+    let families = || list.split(',').map(str::trim);
+    let own = |family: &&str| {
+        let root = Elem { families: Some((*family).into()), kids: vec![node("n")], ..Elem::default() };
+        let matrix = [1.0, 0.0, 0.0, 1.0];
+        let s = Sample { name: String::new(), root, matrix, transform: None, precise: false, aim: None };
+        let cells = s.walk().and_then(|w| lay(fonts, &w, s.matrix));
+        let name = family.trim_matches(['\'', '"']);
+        cells.is_ok_and(|c| fonts.kinds.get(c[0].face as usize).is_none_or(|k| k.0 == name))
+    };
+    families().find(own).or(families().next()).unwrap_or(list)
 }
 
 /// U+FE0F の付いた字か。
@@ -344,11 +379,68 @@ fn emoji(w: &Walked, c: &TextCell) -> bool {
     w.chars[c.chars[0] as usize..c.chars[1] as usize].contains(&'\u{fe0f}')
 }
 
-/// 要素の主な書体（`n` を描く書体で分かる）で描かないまとまり（Chrome がカラーの絵文字の書体で描く字も）。
-pub(super) fn strangers(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]) -> Result<Vec<TextCell>, String> {
-    let mut plain = s.clone();
-    change_chars(&mut plain.root, w, 0..w.chars.len() as u32, Some('n'));
-    let mains = lay(fonts, &plain.walk()?, s.matrix)?;
+/// Chrome が違う書体で描いたとみてよいまとまり：どの書体も持たない字・プロポーショナルにする全角空白・U+FE0F の付いた字（Chrome は、カラーの
+/// 絵文字の書体で描く）と、要素の主な書体で描かない字のうち、その書体の字形が Chrome の方が少ないもの。
+pub(super) fn replaced(
+    fonts: &Fonts,
+    s: &Sample,
+    w: &Walked,
+    d: &DomText,
+    cells: &[TextCell],
+) -> Result<Vec<TextCell>, String> {
+    let ours = |c: &TextCell| cells.iter().filter(|x| x.face == c.face).map(|x| u64::from(x.glyphs)).sum::<u64>();
+    let theirs = |c: &TextCell| {
+        let own = |f: &&DomFont| is_face(f, &fonts.names[c.face as usize]);
+        d.fonts.iter().filter(own).map(|f| f.glyphs).sum::<u64>()
+    };
+    let other: BTreeSet<u32> =
+        others(fonts, w, cells, &with_n(s, w, None)?, s.matrix)?.iter().map(|c| c.chars[0]).collect();
+    let odd = |c: &&TextCell| {
+        c.missing || wide_space(w, c) || emoji(w, c) || other.contains(&c.chars[0]) && ours(c) > theirs(c)
+    };
+    Ok(cells.iter().filter(odd).copied().collect())
+}
+
+/// 要素の `font-family` に書いたどの書体でも描かないまとまり（書いた書体は、`n` を 1 つずつの書体で描いて見分ける）。
+pub(super) fn unlisted(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]) -> Result<Vec<TextCell>, String> {
+    let mut left = cells.to_vec();
+    let mut before = String::new();
+    for at in 0.. {
+        let one = with_n(s, w, Some(at))?;
+        // 足りない並びは終わりの 1 つのままなので、いちばん長い並びの先では、文が変わらない
+        if left.is_empty() || one.svg() == before {
+            break;
+        }
+        (left, before) = (others(fonts, w, &left, &one, s.matrix)?, one.svg());
+    }
+    Ok(left)
+}
+
+/// 全部の字を `n` にした文。`only` があれば、書体の並びの、その番号の 1 つ（足りなければ終わりの 1 つ）だけにする。
+fn with_n(s: &Sample, w: &Walked, only: Option<usize>) -> Result<Sample, String> {
+    let mut out = s.clone();
+    change_chars(&mut out.root, w, 0..w.chars.len() as u32, Some('n'));
+    if let Some(at) = only {
+        each(&mut out.root, &|e| {
+            let css = e.css.iter_mut().filter(|c| c.0 == "font-family").map(|c| &mut c.1);
+            for list in e.families.iter_mut().chain(css) {
+                let names: Vec<&str> = list.split(',').map(str::trim).collect();
+                *list = names[at.min(names.len() - 1)].into();
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// `cells` のうち、同じ字を `plain` で描く書体と違う書体のもの。
+fn others(
+    fonts: &Fonts,
+    w: &Walked,
+    cells: &[TextCell],
+    plain: &Sample,
+    matrix: [f64; 4],
+) -> Result<Vec<TextCell>, String> {
+    let mains = lay(fonts, &plain.walk()?, matrix)?;
     let main = |i: u32| mains.iter().find(|c| (c.chars[0]..c.chars[1]).contains(&i)).map(|c| c.face);
     let other = |c: &&TextCell| c.missing || emoji(w, c) || main(c.chars[0]) != Some(c.face);
     Ok(cells.iter().filter(other).copied().collect())
