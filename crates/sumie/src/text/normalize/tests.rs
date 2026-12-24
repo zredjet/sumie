@@ -502,6 +502,11 @@ fn numbers_of_positions() {
         ("ก\u{e33}\u{e48}", aat, [10, 11, 11]),
         ("\u{1112}\u{1161}\u{11ab}", PLAIN, [10, 10, 10]),
         ("\u{1112}\u{1161}\u{11ab}", aat, [10, 11, 12]),
+        // 前置きの字の後ろは、自分の番号で始まる（書式の字でないものは AAT の書体だけ）
+        ("\u{600}ب\u{64b}", PLAIN, [10, 11, 11]),
+        ("\u{600}ب\u{64b}", aat, [10, 11, 11]),
+        ("\u{d4e}ക\u{d3e}", PLAIN, [10, 10, 10]),
+        ("\u{d4e}ക\u{d3e}", aat, [10, 11, 11]),
     ] {
         let out = parts_with(char_font("A", "Regular", 400, "a"), text, Missing::Base, ways);
         assert_eq!(out.iter().map(|n| n.cluster).collect::<Vec<_>>(), want, "{text:?} {}", ways.aat);
