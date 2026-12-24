@@ -472,6 +472,8 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     for (d, dash, dot) in [
         ("M10 15H35.00003v.00005", "15 10", "l.0003 .0005"),
         ("M10 15H35.00003v.00005V45", "15 10 .00005 500", "l.0003 .0002"),
+        // 短い線分がなくても、角をまたぐ短い部分は同じ
+        ("M10 15H35V45", "15 9.99997 .00005 500", "l.0003 .0002"),
     ] {
         let want = format!("{head}{}", solid(&format!("M35 15{dot}")));
         assert!(furthest(&wide(d, dash), &want) <= 4, "{d}");
@@ -485,6 +487,18 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     for (dash, want) in [("27.00006 500", "M10 15H37"), ("27.00008 500", "M10 15H37v.0005")] {
         assert!(furthest(&butt("M10 15H37v.00005V45", dash), &butt(want, "1000")) <= 4, "{dash}");
     }
+    // 短くない先で終わるときも、始めの点からそこまでの 1 本の線（先の角でちょうど終わっても）
+    for (d, dash) in [
+        ("M12 12L42 52V12", "4 45.999963379 .000158691 500"),
+        ("M12 12L42 52v-.00012207H52", "4 45.999963379 .000158691 500"),
+    ] {
+        let want = format!("{}{}", solid("M12 12l2.4 3.2"), solid("M42 52l.0036 -.0152"));
+        let gap = furthest(&wide(d, dash), &want);
+        assert!(gap <= 16, "{d} {gap}");
+    }
+    // 角から出る曲線のすぐ先で終わる部分は、曲線の向きで終わる（角の継ぎ目が残る）
+    let past = |e: f64| butt("M12 20H40C50 40 40 50 20 50", &format!("{} 500", 28.0 + e));
+    assert!(furthest(&past(5e-5), &past(5e-4)) <= 4 && furthest(&past(5e-5), &past(0.0)) > 200);
     // 角のすぐ手前で始まる部分では、短さを部分の始めの点から見る：同じ向きの短い線分を足して長くなれば、角の継ぎ目が残る
     for (d, dash, want) in [
         ("M10 15H36.99996h.00005V45", "10 16.99992 500", "M10 15H20M36.999 15H37V45"),
@@ -494,6 +508,19 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     ] {
         assert!(furthest(&butt(d, dash), &butt(want, "1000")) <= 4, "{d} {dash}");
     }
+    // 始めの短い線分の中で終わる最初の部分は、最後の部分につながず、別の短い線として描く
+    let ring = wide("M12 12v.00005H42V42H12z", ".00003 100 40 500");
+    assert!(furthest(&ring, &solid("M12 32V12M12 12v.0003")) <= 4);
+    // 短い線分のあとに曲線で始まる部分は、曲線の始めの向き
+    let dashed = |s: &str| wide(&format!("M20 20{s}c0 5 7 5 7 0"), "100 1");
+    assert!(furthest(&dashed("h.00005"), &dashed("")) <= 2);
+    // 残した短い線分のすぐ先で終わる部分は、その線分の向きで終わる
+    let ends = path(
+        "M10 15H36.99996l.00005 .00006V45",
+        "stroke-width=\"12\" stroke-linecap=\"square\" stroke-dasharray=\"10 16.9999 .000158 500\"",
+        "",
+    );
+    assert!(furthest(&ends, &solid("M10 15H20M36.9999 15l.0011 .0006")) <= 8);
     // 角で始まる破線の部分は、前に落とした線分があっても、残した角から次の弦の向きで始まる（閉じの線分が行き過ぎても）
     for (d, want) in [
         ("M10 10L34 42l.00003 -.00004H55", "M10 10L34 42H55"),
@@ -577,6 +604,24 @@ fn a_dash_boundary_next_to_the_start_corner() {
         let at = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"0 30 0 30 70 10\"");
         let [a, want] = ["M12 12h.00005H42v.00005V42H12z", "M12 12H42V42H12z"].map(|d| path(d, &at, ""));
         assert!(furthest(&a, &want) <= 4, "{cap} {}", furthest(&a, &want));
+    }
+    // 最後の部分がすぐ手前で始まり、最初の部分が点か短い線なら、合わせて 1 本の線（点は最後の辺の向き）
+    let at = "stroke-width=\"8\" stroke-linecap=\"square\"";
+    let sevenths =
+        |d: &str, v: &str| path(d, &format!("{at} pathLength=\"100\" stroke-dasharray=\"0 {v} {v} {v}\""), "");
+    for d in ["M42 14L70 66H14z", "M42 18L66 42L42 66L18 42z"] {
+        assert!(furthest(&sevenths(d, "14.28571"), &sevenths(d, "14.2857")) <= 8, "{d}");
+    }
+    // 手前と先の長さを 1/16384 の .6 倍と、.8・2 倍にした、周が 120 の三角の始めの角
+    for (dash, dot) in
+        [(".000048828 119.999914551 500 1", "l-.0012 -.0064"), (".000122070 119.999841309 500 1", "l.006 -.016")]
+    {
+        let d = "M12 52L42 12V52z";
+        let gap = furthest(
+            &path(d, &format!("{at} stroke-dasharray=\"{dash}\""), ""),
+            &path(&format!("M12 52{dot}"), at, ""),
+        );
+        assert!(gap <= 16, "{dash} {gap}");
     }
 }
 

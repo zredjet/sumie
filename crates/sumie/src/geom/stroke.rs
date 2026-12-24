@@ -1136,16 +1136,16 @@ pub(crate) fn dash_polyline(
     let mut loose: Option<Point> = None;
     // 閉じた部分パスの最初の部分が、落とした閉じの線分の手前までの全体か、始めの点のすぐ先までの短い線だけか
     let (mut head_ends, mut head_loose) = (false, false);
-    // 始めの点だけの部分（間の線分は落とした）が弦 k に入る：端の向きは、角から始まるか曲線なら弦の頭の向き、でなければ点から
-    let enter_chord = |buf: &mut PolyBuf<'_>, k: usize, turns: bool| -> Result<(), Error> {
+    // いまの部分が、始めの点だけを残して角をまたいで入った直線 1 本だけか（終わりの向きも、始めの点からの向き）
+    let mut across = false;
+    // 始めの点だけの部分（間の線分は落とした）が弦 k に入る：曲線なら端の向きを弦の頭の向きにする。直線なら点から決める
+    let enter_chord = |buf: &mut PolyBuf<'_>, k: usize, curved: bool| -> Result<bool, Error> {
         (buf.start_dir, buf.first_behind) = (None, None);
-        if turns || buf.pts.last() == pts.get(k) {
+        if curved {
             buf.start_dir = tangent(k, 0.0)?;
-            if k > 0 {
-                buf.first_behind = behind_of(k)?;
-            }
+            buf.first_behind = if k > 0 { behind_of(k)? } else { None };
         }
-        Ok(())
+        Ok(!curved)
     };
     let mut chord = 0usize;
     loop {
@@ -1284,15 +1284,13 @@ pub(crate) fn dash_polyline(
                     buf.push(last, false)?;
                     buf.end_dir = if last == corner { tangent(ring_prev(k, np), 1.0)? } else { None };
                     head_ends = holding && k == np;
-                } else if buf.len() == 1 && (skip.is_some() || (loose.is_some() && (u == 0.0 || short))) {
+                } else if buf.len() == 1 && (skip.is_some() || (loose.is_some() && short)) {
                     // 落とした線分だけの部分：始めから終わりまでの 1 本の線（端の向きもその向き。[`stroke_polyline`] が点から決める）
                     brief = true;
                     buf.push(if u == 0.0 { a } else { at }, false)?;
                     (buf.start_dir, buf.first_behind) = (None, None);
                 } else {
-                    if loose.is_some() {
-                        enter_chord(buf, k, curved)?;
-                    }
+                    across = loose.is_some() && enter_chord(buf, k, curved)?;
                     // 閉じた部分パスの始めの角のすぐ先で終わるなら、最後の部分は角で終わる
                     brief = short;
                     buf.push(at, false)?;
@@ -1308,7 +1306,10 @@ pub(crate) fn dash_polyline(
                         buf.last_ahead = ahead_of(k)?;
                     }
                 }
-                loose = None;
+                if across {
+                    buf.end_dir = None;
+                }
+                (loose, across) = (None, false);
                 if holding {
                     head_loose = brief;
                     head.append_from(buf.view(), 0, budget)?;
@@ -1357,12 +1358,10 @@ pub(crate) fn dash_polyline(
                 if buf.len() == 1 {
                     (buf.start_dir, buf.first_behind) = (None, None);
                 }
-                loose = None;
+                (loose, across) = (None, false);
                 buf.push(b, false)?;
             } else {
-                if loose.take().is_some() {
-                    enter_chord(buf, k, curved)?;
-                }
+                across = loose.take().is_some() && enter_chord(buf, k, curved)?;
                 buf.push_flag(end, line.flag_at(ring_next(k, np)))?;
             }
         }
@@ -1385,27 +1384,43 @@ pub(crate) fn dash_polyline(
         }
         return Ok(());
     }
-    let joins = hold_head && !head.is_empty() && !ends_at_start;
-    if on
-        && let Some(p) = loose
-        && (!joins || !whole_open)
-    {
-        // 落とした線分だけの、最後の部分：つながないなら 1 本の線。始めの点につなぐなら、長方形だけは始めの角も描き、ほかは
-        // 最初の部分だけを描く
-        buf.push_flag(if joins { first } else { p }, line.flag_at(0))?;
+    let mut joins = hold_head && !head.is_empty() && !ends_at_start;
+    // 最後の部分のつなぐ相手は、いまの部分の点の後に足す（始めの点を 2 度入れない）
+    let append = |buf: &mut PolyBuf<'_>, head: &mut PolyBuf<'_>| -> Result<(), Error> {
+        buf.append_from(head.view(), 1, budget)?;
+        buf.end_dir = head.end_dir;
+        buf.last_ahead = head.last_ahead;
+        Ok(())
+    };
+    if on && let Some(p) = loose {
+        // 落とした線分だけの、最後の部分：つながないなら 1 本の線。始めの点につなぐなら、長方形だけは始めの角も描く。ほかは
+        // 途中の角をまたぐ部分と同じで、始めの点を落として最初の部分につなぐ（曲線で始まるなら、最初の部分だけを描く）
+        let curved = line.flag_at(0) == INTERIOR || line.flag_at(ring_next(0, np)) == INTERIOR;
         if !joins {
+            buf.push(p, false)?;
             (buf.start_dir, buf.first_behind) = (None, None);
+        } else if !whole_open {
+            buf.push_flag(first, line.flag_at(0))?;
+        } else if !head_ends && (head_loose || !curved) {
+            (buf.start_dir, buf.first_behind) = (None, None);
+            append(buf, head)?;
+            head.clear();
+            if buf.len() == 2 {
+                buf.end_dir = None;
+            }
+            give(buf, buf_vertex, false, false, piece)?;
+            buf.clear();
+            joins = false;
         }
     }
     if on && buf.len() > 1 {
         let (k, end) = if closed { (np.saturating_sub(1), Some(&first)) } else { (np.saturating_sub(2), pts.last()) };
-        buf.end_dir = if (loose.is_none() || joins) && buf.pts.last() == end { tangent(k, 1.0)? } else { None };
+        buf.end_dir =
+            if (loose.is_none() || joins) && !across && buf.pts.last() == end { tangent(k, 1.0)? } else { None };
         if joins {
-            // 最後の部分（始めの点で終わる）に最初の部分をつなぐ（始めの点を 2 度入れない。すぐ先までの短い線なら何も足さない）
+            // 最後の部分（始めの点で終わる）に最初の部分をつなぐ（すぐ先までの短い線なら何も足さない）
             if !head_loose {
-                buf.append_from(head.view(), 1, budget)?;
-                buf.end_dir = head.end_dir;
-                buf.last_ahead = head.last_ahead;
+                append(buf, head)?;
             }
             head.clear();
         }
