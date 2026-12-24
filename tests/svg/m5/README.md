@@ -4,7 +4,7 @@ FR-TX の項目ごとの例（手で書いたもの）。`tests/fonts/` の書�
 `tests/fonts/aat` も）。使うのは M5 で描く機能だけで、`textPath`・飾りの線・基線は `../m6/`。縦書きと右から左の文字（FR-TX-11・12）は M6 の計画で
 作る。システムの書体を名指しする例（X2）は、まだない。
 
-- 今（M5 の単位 T の前）は、文字のある文書としてどれも断る。描けるようになったら、照合の関門とゴールデン（`render-v0.jsonl`）の入力に使う
+- 照合の関門とゴールデン（`render-v0.jsonl`。全体と、範囲 2 つ）の入力に使う
 - 「見込み」は、Chrome for Testing 159.0.8154.113 の絵を目で見て確かめた形。撮り方は、`sumie-tools oracle chrome <in.svg> <out.png>
   --fonts tests/fonts/resvg`（文字の関門と同じ注ぎ込み）。絵そのものは置かない
 - `aat.svg` は、`tests/fonts/resvg` だけを渡すと名指しの書体がなく、Noto Sans で描けてしまう（AAT を試したことにならない）。2 つのフォルダの書体を
