@@ -4094,7 +4094,7 @@ fn push_shader(
     shaders: &mut MVec<'_, crate::paint::grad::Shader>,
     b: &Budget<'_>,
 ) -> Result<Option<u32>, Error> {
-    b.spend(SHADER_WORK)?;
+    b.spend(SHADER_SPEND)?;
     let Some(inv) = t.then(&rec.to_node).invert() else { return Ok(None) };
     let fo = crate::math::clamp(rec.opacity, 0.0, 1.0);
     let opacity = if fo > 0.0 { crate::math::clamp(alpha / fo, 0.0, 1.0) } else { 0.0 };
@@ -4113,8 +4113,11 @@ fn push_shader(
     Ok(Some(at))
 }
 
-/// グラデーションの塗りの項目を作る手間（変形を掛けて逆にし、表に積む。積む口の払いを含む）。
-const SHADER_WORK: u64 = cost::OP_STEP * 8 + cost::copy(SHADER_BYTES) + push_cost(SHADER_BYTES);
+/// 塗りの項目を作る手間の見積もり（変形を掛けて逆にし、表に積む。積む口の払いを含む）。
+const SHADER_WORK: u64 = SHADER_SPEND + push_cost(SHADER_BYTES);
+
+/// 塗りの項目を作るときに計画が払う手間（積む口は自分で払うので、ここには含めない）。
+const SHADER_SPEND: u64 = cost::OP_STEP * 8 + cost::copy(SHADER_BYTES);
 
 /// [`crate::paint::grad::Shader`] の大きさ。
 pub(crate) const SHADER_BYTES: u64 = size_of::<crate::paint::grad::Shader>() as u64;
