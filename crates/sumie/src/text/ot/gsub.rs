@@ -3,7 +3,7 @@
 //! 計画の lookup を順に、1 つずつ字形の並びの頭から当てる（型 8 だけは終わりから）。置き換えた字形は、同じ lookup ではもう見ない。
 
 use super::Layout;
-use super::context::{Cx, Fixed, Leaf, Second, Seq, Stop, Target, Way, covered, settled};
+use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, covered, settled};
 use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, reclassed};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{Lookup, array16, sub, table_at};
@@ -301,7 +301,7 @@ impl Target for Run<'_, '_> {
             (4, Some(1)) => {
                 let Some(set) = table_at(d, 4, index) else { return Ok(false) };
                 let all = array16(set, 0).len();
-                // 2 つ目の部分になりうる字形（要るときに 1 度だけ見る）
+                // 2 つ目の部分になりうる字形の番号（要るときに 1 度だけ見る）
                 let mut second = None;
                 for i in 0..all {
                     cx.take_batch(i, all)?;
@@ -317,10 +317,10 @@ impl Target for Run<'_, '_> {
                     }
                     let next = match second {
                         Some(next) => next,
-                        None => cx.follower(self, props)?,
+                        None => cx.followers(self, props)?,
                     };
                     second = Some(next);
-                    if next != Second::Any && u16_at(rule, 4).map(|v| Second::Only(GlyphId(v))) != Some(next) {
+                    if !u16_at(rule, 4).is_some_and(|v| next.allows(v)) {
                         continue;
                     }
                     cx.take_steps(1)?;

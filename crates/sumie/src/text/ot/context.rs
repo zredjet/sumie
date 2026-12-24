@@ -202,15 +202,31 @@ pub(super) enum Role {
     Around,
 }
 
-/// 当てる並びの 2 つ目になりうる字形（[`Cx::follower`]）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Second {
-    /// 後ろに字形がない
-    Nothing,
-    /// この番号の字形だけ
-    Only(GlyphId),
-    /// 決まらない
-    Any,
+/// 当てる並びの 2 つ目になりうる字形の番号（[`Cx::followers`]）：合わなければ飛ばす見えない字のものと、その次の字形のもの。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Seconds {
+    /// 別々の番号（分類で比べる規則では、分類の番号）
+    ids: [Option<u16>; 4],
+    /// 置き切れないほど種類がある（どの候補も比べる）
+    all: bool,
+}
+
+impl Seconds {
+    /// 2 つ目の値が `value` の候補は、当たりうるか。
+    pub(super) fn allows(&self, value: u16) -> bool {
+        // 手間：4 つまで
+        self.all || self.ids.contains(&Some(value))
+    }
+
+    fn add_second(&mut self, value: u16) {
+        // 手間：4 つまで
+        for slot in &mut self.ids {
+            if *slot.get_or_insert(value) == value {
+                return;
+            }
+        }
+        self.all = true;
+    }
 }
 
 /// 探す向き。
@@ -316,21 +332,24 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         }
     }
 
-    /// 今の字形の後ろの、`props` で飛ばさない初めの字形（合字の候補と文脈の規則の 2 つ目の値は、これに合わなければ当たらない）。見えない字なら、
-    /// 合わないときに飛ばされうるので、決まらない。
-    pub(super) fn follower<V: View>(&mut self, v: &V, props: LookupProps) -> Result<Second, Stop> {
-        let mut k = 1usize;
+    /// 今の字形の次に来うる字形：`props` で飛ばさない初めの字形までの、合わなければ飛ばす見えない字と、その字形（合字の候補と文脈の規則は、
+    /// 2 つ目の値がこの中になければ当たらない）。語のあとの U+200F などで候補の全部を比べると、候補の多い書体では短い文でも歩を使い切る。
+    pub(super) fn followers<V: View>(&mut self, v: &V, props: LookupProps) -> Result<Seconds, Stop> {
+        let (mut k, mut out) = (1usize, Seconds::default());
         while let Some(g) = v.ahead(k) {
             self.take_steps(1)?;
             if self.leaves(v, g) {
                 break;
             }
             if !self.gdef.skips(self.budget, props, g)? {
-                return Ok(if self.may_pass(Role::Input, g) { Second::Any } else { Second::Only(g.id) });
+                out.add_second(g.id.0);
+                if out.all || !self.may_pass(Role::Input, g) {
+                    break;
+                }
             }
             k = k.saturating_add(1);
         }
-        Ok(Second::Nothing)
+        Ok(out)
     }
 
     /// 今の字形の次（`way` が後ろ向きなら前）の、`props` でも見えない字としても飛ばさない字形の番号。
@@ -630,7 +649,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         };
         let Some(set) = table_at(d, sets_at, usize::from(index)) else { return Ok(None) };
         let all = array16(set, 0).len();
-        // 次の字形の、規則と比べる値（要るときに 1 度だけ見る。決まらなければ `Second::Any`）
+        // 次に来うる字形の、規則と比べる値（要るときに 1 度だけ見る）
         let mut second = None;
         for i in 0..all {
             self.take_batch(i, all)?;
@@ -640,15 +659,24 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             if let Some(want) = Parts::second_value(d, at, chained) {
                 let next = match second {
                     Some(next) => next,
-                    None => match (self.follower(t, props)?, wants) {
-                        (Second::Only(id), [_, Want::Class(c), _]) => {
-                            Second::Only(GlyphId(glyph_class(self.budget, c, id)?))
+                    None => {
+                        let ids = self.followers(t, props)?;
+                        match wants {
+                            [_, Want::Class(c), _] => {
+                                let mut classes = Seconds { all: ids.all, ..Seconds::default() };
+                                // 手間：4 つまで
+                                for id in ids.ids {
+                                    let Some(id) = id else { break };
+                                    classes.add_second(glyph_class(self.budget, c, GlyphId(id))?);
+                                }
+                                classes
+                            }
+                            _ => ids,
                         }
-                        (next, _) => next,
-                    },
+                    }
                 };
                 second = Some(next);
-                if next != Second::Any && next != Second::Only(GlyphId(want)) {
+                if !next.allows(want) {
                     continue;
                 }
             }

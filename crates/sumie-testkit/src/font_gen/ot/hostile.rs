@@ -359,7 +359,21 @@ pub fn bombs(size: u16) -> Vec<Bomb> {
     // 63 字形の長い合字が、終わりの 1 字形の前まで合う
     let joined = |n: usize| (2, [vec![1; n], vec![9]].concat());
     let long = Lookup::new(4, vec![Sub::Ligatures(vec![(1, (0..62).rev().map(joined).collect())])]);
-    put("long-joins", gsub(vec![0, 1, 2], vec![first, long.clone(), long]), text("e"));
+    put("long-joins", gsub(vec![0, 1, 2], vec![first.clone(), long.clone(), long]), text("e"));
+
+    // 2 つ目の字形がどれとも合わない候補だけの、合字と文脈の規則（表の全体が、2 バイトの位置で指せるだけ）：比べて捨てるだけの軽い仕事
+    let count = usize::from(size) * 8;
+    let far = |sub| Lookup { extended: true, ..Lookup::new(4, vec![sub]) };
+    let candidates = far(Sub::Ligatures(vec![(1, vec![(2, vec![9]); count])]));
+    let rule = |chained: bool| Rule {
+        back: if chained { vec![1; 4] } else { vec![] },
+        input: vec![9],
+        ahead: vec![],
+        records: vec![(0, 0)],
+    };
+    let rules = |kind, chained| Lookup { kind, ..far(Sub::Glyphs(vec![(1, vec![rule(chained); count])])) };
+    let cold = vec![first, candidates.clone(), rules(5, false), rules(6, true), candidates];
+    put("cold-candidates", gsub(every(5), cold), text("e"));
     out
 }
 

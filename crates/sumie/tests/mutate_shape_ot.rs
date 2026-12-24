@@ -327,6 +327,38 @@ fn bombs_stop_at_the_limits() {
     }
 }
 
+/// 字のすぐ後ろに見えない字があっても、合字の候補と文脈の規則は先にふるう（ふるわないと、1 字に数千の候補のある書体が、短い文で持ち分を使い
+/// 切る）。見えない字の種類が多すぎて覚え切れないときだけ、候補の全部を比べる。
+#[test]
+fn hidden_characters_do_not_open_every_candidate() {
+    let (_, font, _) = bombs(100).into_iter().find(|b| b.0 == "cold-candidates").unwrap();
+    let fonts = set_of(&font.build()).unwrap();
+    let steps = |text: &str| {
+        let all = [(*b"liga", 1, 0, false)];
+        let input = OtInput {
+            text,
+            scripts: &[*b"latn"],
+            langs: &[],
+            features: &all,
+            ranges: &[],
+            coords: &[],
+            join_marks: true,
+            hide: true,
+            rtl: false,
+        };
+        let out = ot_shape(&fonts, 0, &input, &Never, &mut |_| ());
+        assert_eq!((out.check, out.exhausted), (Check::Ok, false), "{text:?}");
+        out.steps
+    };
+    let plain = steps("eb");
+    // 候補は 4 つの lookup に 800 個ずつ：ふるえば 16 個で 1 歩
+    assert!((200..400).contains(&plain), "{plain}");
+    for between in ["\u{200f}", "\u{200b}\u{200b}", "\u{ad}\u{200e}", "\u{2060}\u{200f}\u{200b}"] {
+        let hidden = steps(&format!("e{between}b"));
+        assert!(hidden < plain + 100, "{between:?}：{plain} から {hidden}");
+    }
+}
+
 /// 決まった回数だけ読んだら立つ中止の印。
 struct AfterCalls {
     left: AtomicU32,

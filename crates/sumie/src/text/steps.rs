@@ -15,8 +15,8 @@ use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::Error;
 
-/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数）。手元の書体で多いのは、続け書きの書体の「ب」200 字で、1 字あたり 474 歩
-/// （Noto Nastaliq Urdu Bold）と 327 歩（DecoType Nastaleeq Urdu）。AAT は 429 歩。
+/// 歩数の持ち分：字の数 × これ ＋ [`STEPS_BASE`]（版に入る定数）。手元の書体で多いのは、続け書きの書体：実際の文の
+/// 最大は 732 歩（DecoType Nastaleeq Urdu）と 383 歩（Noto Nastaliq Urdu）、同じ字を 200 字つなげた人工の文は 845 歩と 1,048 歩。AAT は 429 歩。
 pub(crate) const STEPS_PER_CHAR: u64 = 1024;
 pub(crate) const STEPS_BASE: u64 = 1 << 14;
 /// 字形の数の頭打ち：字の数 × これ ＋ [`GLYPHS_BASE`]（同じく版に入る）。
