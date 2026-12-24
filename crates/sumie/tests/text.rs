@@ -58,15 +58,16 @@ fn generated_documents_and_fonts_are_built() {
     for k in 0..n {
         let data: Vec<u8> = (0..40 + rng.below(360)).map(|_| rng.next_u32() as u8).collect();
         let case = text_case(&data);
-        // つなぎの形の feature を持つ書体と、つながる字のある文書
+        // つながる字（モンゴル文字）があり、つなぎの形の feature を持つ書体を渡した文書（別の書体が選ばれることもある。`char_forms` に数え口を入れて
+        // 測ると、およそ 7 割で字に形が付く）
         let has = |data: &[u8], what: &[u8]| data.windows(what.len()).any(|w| w == what);
         let joins = has(&case.svg, "ᠠ".as_bytes()) && case.files.iter().any(|f| has(f, b"mong") && has(f, b"init"));
         let built = run_case(&format!("{k} 件目"), case);
         reached += usize::from(built);
         joined += usize::from(built && joins);
     }
-    eprintln!("木ができた {reached}/{n}（つなぎの段を通る {joined}）");
-    assert!(joined * 40 >= n, "つなぎの段を通る文書が少ない：{joined}/{n}");
+    eprintln!("木ができた {reached}/{n}（つながる字と書体のある文書 {joined}）");
+    assert!(joined * 40 >= n, "つながる字と書体のある文書が少ない：{joined}/{n}");
     assert!(reached * 10 >= n * 8, "木ができた {reached}/{n}");
 }
 
