@@ -823,7 +823,9 @@ pub fn calc_value(text: &[u8], percents: u8) -> Option<(u8, f64, f64)> {
         return None;
     }
     if n.flags & SPLIT != 0 && percents == Percents::Of(None) {
-        return Some((4, 0.0, 0.0));
+        // 型は合っているか
+        let typed = n.as_px().is_some() || n.as_number().is_some() || n.as_angle().is_some();
+        return typed.then_some((4, 0.0, 0.0));
     }
     // 基準があれば数にした値
     let length = match percents {
