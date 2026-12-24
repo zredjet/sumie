@@ -34,15 +34,15 @@ impl Font {
     }
 
     /// [`shape_run`] が文を断る機能（断らなければ `None`）。
-    fn refusal(&self, text: &str, method: ShapeMethod) -> Option<Later> {
+    fn refusal(&self, text: &str, rtl: Option<bool>) -> Option<Later> {
         let input = ShapeInput {
             text,
             lang: "",
             features: &[],
             variations: &[],
             point_size: None,
-            method,
-            rtl: None,
+            method: ShapeMethod::Auto,
+            rtl,
             script: None,
             before: "",
             after: "",
@@ -143,13 +143,15 @@ fn rearrangement_and_insertion() {
     assert_eq!(line("spy k"), "84=0+479 81=1+615 90=2+510 1=3+260 76=4+534");
 }
 
-/// 組む本体の口は、右から左の字のある文を断る（M6）。
+/// 1 つの区切りを組む口は、`morx` の書体でも、字の並びを裏返す区切りだけを断る（文字の種類の本来の向きなら、右から左でも組む）。
 #[test]
-fn right_to_left_text_is_later() {
+fn only_turned_items_are_later() {
     for f in [font("AATLater"), font("AAT")] {
-        assert_eq!(f.refusal("Hello", ShapeMethod::Auto), None);
-        assert_eq!(f.refusal("Ham \u{5d0}", ShapeMethod::Auto), Some(Later::Direction));
-        assert_eq!(f.refusal("\u{627}", ShapeMethod::Auto), Some(Later::Direction));
+        for (text, rtl) in [("Hello", false), ("Ham \u{5d0}", false), ("\u{5d0}\u{5d1}", true), ("\u{627}", true)] {
+            assert_eq!(f.refusal(text, None), None, "{text}");
+            assert_eq!(f.refusal(text, Some(rtl)), None, "{text}");
+            assert_eq!(f.refusal(text, Some(!rtl)), Some(Later::Direction), "{text}");
+        }
     }
 }
 
