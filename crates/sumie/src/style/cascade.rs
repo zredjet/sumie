@@ -279,14 +279,14 @@ pub(crate) const OFFSET_PATH: u8 = 1;
 fn box_flag(id: PropertyId, text: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<u8>, Error> {
     match prop(id) {
         Some(p) if p.name == b"offset" => {
-            let cx = crate::style::valid::Ctx { attr: false, unitless: false, viewport: true };
+            let cx = crate::style::valid::Ctx { attr: false, unitless: false, numbers: false, viewport: true };
             let path = crate::style::valid::offset_form(text, value, cx, budget)?.unwrap_or(true);
             Ok(Some(if path { OFFSET_PATH } else { 0 }))
         }
         Some(p) => match p.kind {
             crate::style::props::Kind::CssBox(rule) => {
                 // 確かめは済んでいる（壊れた値は候補にならない）。同じ絵にならなければ BOX_ON
-                let cx = crate::style::valid::Ctx { attr: false, unitless: false, viewport: true };
+                let cx = crate::style::valid::Ctx { attr: false, unitless: false, numbers: false, viewport: true };
                 let same = crate::style::valid::css_box(rule, text, value, cx, budget)?.is_some_and(|b| b.plain());
                 Ok(Some(if same { 0 } else { BOX_ON }))
             }
@@ -988,7 +988,7 @@ fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget
     let ok = match (w, prop(id)) {
         (Some(_), _) => true,
         (None, Some(p)) => {
-            let cx = Ctx { attr: false, unitless: p.unitless_in(origin, false), viewport };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(origin, false), numbers: p.unitless, viewport };
             valid(p.kind, text, d.value, cx, budget)?
         }
         (None, None) => false,
@@ -1008,7 +1008,7 @@ pub(crate) fn decl_rec(
     budget: &Budget<'_>,
 ) -> Result<Option<FontRec>, Error> {
     if short.font == Some(id) {
-        let cx = Ctx { attr: false, unitless: false, viewport };
+        let cx = Ctx { attr: false, unitless: false, numbers: false, viewport };
         return Ok(font_parts(s, value, cx, budget)?.map(|p| FontRec::of(&p)));
     }
     if short.background == Some(id) {
@@ -1026,7 +1026,8 @@ pub(crate) fn decl_rec(
     if !has_text {
         return Ok(None);
     }
-    let cx = Ctx { attr: false, unitless: prop(id).is_some_and(|p| p.unitless), viewport };
+    let unitless = prop(id).is_some_and(|p| p.unitless);
+    let cx = Ctx { attr: false, unitless, numbers: unitless, viewport };
     text_rec(id, s, value, cx, budget)
 }
 
@@ -1857,7 +1858,7 @@ impl Out<'_, '_> {
                 }
             }
             let w = wide(buf, a.value, self.budget)?;
-            let cx = Ctx { attr: true, unitless: true, viewport: self.viewport };
+            let cx = Ctx { attr: true, unitless: true, numbers: true, viewport: self.viewport };
             if w.is_none() && !valid(p.kind, buf, a.value, cx, self.budget)? {
                 self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                 continue;

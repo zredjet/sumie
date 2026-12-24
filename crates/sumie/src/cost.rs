@@ -346,6 +346,9 @@ pub(crate) const BUILD_NODE: u64 = 256;
 /// 1 字句でも足りる：字句 16・数 8・読み 1）。
 pub(crate) const BUILD_SPEC: u64 = 64;
 pub(crate) const BUILD_BYTE: u64 = 24;
+/// 数学の関数（`calc()` など）がありうる文書で、値の 1 バイトの手間に掛ける数（いちばん重い形は `rem(9e99%,9%)` の 70.2 ＜ 3 × 24。
+/// `values::calc` の試験 `work_fits_the_byte_weight`）。
+pub(crate) const MATH_TIMES: u64 = 3;
 /// 図形の塗り 1 つを解く決まった手間（url の中身の写し・空白の除き・id の表を引く始まり・確かめ）と、文書に url の塗りが
 /// なければ（色か none だけ）の手間。
 pub(crate) const BUILD_PAINT: u64 = 4 * ALLOC_STEP;

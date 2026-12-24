@@ -935,7 +935,7 @@ fn declaration_leaf(s: &[u8], inner: Span, budget: &Budget<'_>) -> Result<Tri, E
     }
     // 形だけを見る（表示の領域の単位も受ける）。確かめずに受ける値と、sumie が読まないので壊れた値にした形（関数・読まない
     // 単位）は分からない
-    let cx = Ctx { attr: false, unitless: p.unitless, viewport: true };
+    let cx = Ctx { attr: false, unitless: p.unitless, numbers: p.unitless, viewport: true };
     Ok(match check(p.kind, s, d.value, cx, budget)? {
         Check::Bad if unread(s, d.value, budget)? => Tri::Unknown,
         Check::Bad => Tri::False,

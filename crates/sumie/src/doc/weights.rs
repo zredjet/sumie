@@ -14,6 +14,7 @@ use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Specified, Styles, WIDE_INHE
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
 use crate::style::subst::ATTR_FIRST;
+use crate::values::calc::{MATH_DEPTH, MATH_FRAME_BYTES};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, KIND_TEXT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
@@ -129,6 +130,8 @@ pub(crate) struct BuildWeights {
 /// 文書の全体の量（展開に依らない分）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Globals {
+    /// 値のバイトを読む手間の倍率（数学の関数がありうる文書は [`cost::MATH_TIMES`]、ほかは 1）
+    times: u64,
     nodes: u64,
     specs: u64,
     keys: u64,
@@ -413,8 +416,9 @@ fn decl(
         }
         _ => {
             g.keys = g.keys.saturating_add(1);
+            let read = bytes.saturating_mul(g.times);
             g.decl_work =
-                g.decl_work.saturating_add(bytes.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
+                g.decl_work.saturating_add(read.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.dashes = g.dashes.saturating_add(bytes);
             Ok(PathCount::default())
         }
@@ -561,6 +565,7 @@ fn global_pass<'b>(
     input: &[u8],
     sheet: &[u8],
     styles: &Styles,
+    times: u64,
     budget: &'b Budget<'b>,
 ) -> Result<(Globals, PathCount, MVec<'b, SheetDecl>), Error> {
     let subst = styles.expanded.as_slice();
@@ -577,7 +582,7 @@ fn global_pass<'b>(
     let vector_id = lookup(b"vector-effect", false);
     let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let filter_id = lookup(b"filter", false);
-    let mut g = Globals { nodes: n as u64, ..Globals::default() };
+    let mut g = Globals { nodes: n as u64, times, ..Globals::default() };
     filter_counts(doc, input, styles, &mut g, budget)?;
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
@@ -744,14 +749,15 @@ fn global_pass<'b>(
 /// filter の並びの上限（filter の宣言のない文書は空）。
 pub(crate) type NodeTables<'b> = (MVec<'b, u64>, Globals, MVec<'b, u8>, MVec<'b, FilterCount>);
 
-/// 要素ごとの重み（展開した要素 1 つの手間）と、文書の全体の量を求める。`start` は要素ごとの辺の始まり（節の数 ＋ 1）。
+/// 要素ごとの重み（展開した要素 1 つの手間）と、文書の全体の量を求める。`start` は要素ごとの辺の始まり（節の数 ＋ 1）、`ids` は id の
+/// 数、`math` は数学の関数がありうる文書か。
 pub(crate) fn node_weights<'b>(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &[u8],
     styles: &Styles,
     start: &[u32],
-    ids: u64,
+    (ids, math): (u64, bool),
     budget: &'b Budget<'b>,
 ) -> Result<NodeTables<'b>, Error> {
     let subst = styles.expanded.as_slice();
@@ -764,7 +770,8 @@ pub(crate) fn node_weights<'b>(
     let stroke_id = lookup(b"stroke", false);
     let filter_id = lookup(b"filter", false);
     // 1 度目：文書の全体の量
-    let (mut g, max_d, sheet_decls) = global_pass(doc, input, sheet, styles, budget)?;
+    let (mut g, max_d, sheet_decls) =
+        global_pass(doc, input, sheet, styles, if math { cost::MATH_TIMES } else { 1 }, budget)?;
     // 図形が受け継ぎうる url の塗りの長さ：祖先の並び（行きがけの順なので親が先）の url の塗りの最大と、use の中身が
     // use から受け継ぐ分（どの use でも、その祖先の並びの最大以下）。文書のどこかの長い url で、すべての図形を数えない
     // （単位 3 の 2 回目のレビュー）
@@ -952,10 +959,11 @@ pub(crate) fn node_weights<'b>(
         let probes =
             (attrs.len() as u64).saturating_add(rows.0).saturating_mul((looked.len() as u64).saturating_add(extra));
         let attr_bytes = attr_bytes.saturating_add(rows.1);
+        let attr_read = attr_bytes.saturating_mul(g.times);
         // 開いた要素の積み上げに積む分（`Open` の push）と、閉じるときの 2 つの `OP_STEP`（下ろすループと `close_open`）。
         // 群になりうる要素は群の表に積む分も（ADR-117）
         // 閉じるときに外接矩形を親へ写す分と、clip-path・mask の参照先を辺から引く分（ADR-123）
-        let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges)
+        let mut x = cost::build_node(children, probes, attr_read, specs, spec_bytes.saturating_mul(g.times), edges)
             .saturating_add(cost::OP_STEP.saturating_mul(7))
             .saturating_add(cost::copy(OPEN_BYTES))
             .saturating_add(edges.saturating_mul(cost::OP_STEP));
@@ -984,11 +992,11 @@ pub(crate) fn node_weights<'b>(
             // 要素の辺をなめて、輪として取り除いた参照を探す分（`doc::walk` の `filter_links`。型紙への道をたどるときも）
             x = x.saturating_add(edges.saturating_mul(cost::OP_STEP));
         }
-        let fwork = if filt { filter_work(fbytes, fcount, ids, g.filters) } else { 0 };
+        let fwork = if filt { filter_work(fbytes, fcount, ids, g.filters, g.times) } else { 0 };
         // 照明のある文書：中身の箱を集める（描く木をたどるときだけ。M4 の単位 E2d）
         let lwork = if g.lights > 0 {
-            let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_bytes) } else { (0, 0) };
-            lit_visit(specs, move_bytes, view, g.keys)
+            let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_read) } else { (0, 0) };
+            lit_visit(specs, move_bytes.saturating_mul(g.times), view, g.keys)
         } else {
             0
         };
@@ -1034,7 +1042,7 @@ pub(crate) fn node_weights<'b>(
         // 画像の要素：読んだ画像を引き（要素の数まで 2 分の探索）、表示の領域と preserveAspectRatio を求め（属性を名前で引いて
         // 読む）、矩形のパスを書き、外接矩形を求め、節と画像の塗りを積む（C7。ADR-172）
         if svg && local == b"image" {
-            x = x.saturating_add(image_visit_work(n as u64, probes, attr_bytes, specs, node_push));
+            x = x.saturating_add(image_visit_work(n as u64, probes, attr_read, specs, node_push));
         }
         if shape(local) {
             let (segs, curve_work) = if basic_shape(local) {
@@ -1246,10 +1254,10 @@ pub(crate) fn filter_shape(v: &[u8], budget: &Budget<'_>) -> Result<(u64, u64), 
 /// 値の最大のバイト数、`count` は項と CSS の関数の数の欄の数の上限（[`filter_shape`]）、`filters` は filter の要素の数。要素の辺を
 /// なめる分は、たどる段の `filter_links` が払うので要素の重みに入れる。M4 の単位 C）。
 #[inline(never)]
-fn filter_work(b: u64, count: (u64, u64), ids: u64, filters: u64) -> u64 {
+fn filter_work(b: u64, count: (u64, u64), ids: u64, filters: u64, times: u64) -> u64 {
     let (items, nums) = count;
     let fx = EFFECT_BYTES.saturating_add(FILTER_DEF_BYTES).saturating_add(PRIM_BYTES).saturating_add(4);
-    b.saturating_mul(cost::DECL_BYTE)
+    b.saturating_mul(cost::DECL_BYTE.saturating_mul(times))
         .saturating_add(items.saturating_mul(cost::OP_STEP))
         .saturating_mul(2)
         .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
@@ -1318,9 +1326,9 @@ fn gather_weights(g: &Globals) -> (u64, u64) {
         .saturating_add(g.fe_kids.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         // 属性ごとに名前を比べ、値を読み（数と長さ。並びの数を積む）
         .saturating_add(g.fe_attrs.saturating_mul(cost::OP_STEP.saturating_mul(4)))
-        .saturating_add(
-            g.fe_attr_bytes.saturating_mul(cost::DECL_BYTE.saturating_add(cost::OP_STEP).saturating_add(cost::copy(8))),
-        )
+        .saturating_add(g.fe_attr_bytes.saturating_mul(
+            cost::DECL_BYTE.saturating_mul(g.times).saturating_add(cost::OP_STEP).saturating_add(cost::copy(8)),
+        ))
         // 結果の名前を並べ、入力を解く
         .saturating_add(cost::stable_sort(g.fe, 8))
         .saturating_add(passes.saturating_mul(name_bytes))
@@ -1632,7 +1640,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // グラデーション（C3）：要素と stop の属性を名前で引いて読み（12 の名前まで）、表に積み、stop を並べて畳み、塗りを鎖で
         // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色は stop を持つグラデーションごとに 1 度）
         .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
-        .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
+        .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE.saturating_mul(g.times)))
         .saturating_add(if servers == 0 { 0 } else { g.specs.saturating_mul(cost::OP_STEP) })
         .saturating_add(
             g.gradients.saturating_mul(
@@ -1795,6 +1803,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(out_bytes.saturating_mul(2))
         // filter の型紙を集める一時の置き場・型紙の表と効果の表の伸ばし・url の escape を解いた写し（M4 の単位 C）
         .saturating_add(gather_peak)
+        // 数学の関数の入れ子の積み上げ（値を読む間だけ。1 度に 1 つ）
+        .saturating_add(if g.times > 1 { grow_bytes(MATH_DEPTH as u64, MATH_FRAME_BYTES) } else { 0 })
         .saturating_add(if f_bytes == 0 {
             0
         } else {

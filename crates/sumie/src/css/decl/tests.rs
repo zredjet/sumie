@@ -123,5 +123,8 @@ fn marks_var_calls() {
     assert_eq!(calls("fill:var(--a);fill:red;--b:VAR(--a)"), [CALL_VAR, 0, CALL_VAR]);
     assert_eq!(calls("fill:rgb(1,(2),{v\\61 r(--a)});x:v\\61r (--a)"), [CALL_VAR, 0]);
     assert_eq!(calls("x:\"var(--a)\";x:url(var\\(--a\\));x:var (--a);x:xvar(--a);x:/*var(*/a"), [0; 5]);
+    // 数学の関数（escape で書いた名前も）
+    assert_eq!(calls("x:calc(1);y:MIN(1,2);z:rgb(1 2 3);w:url(calc(1));v:r\\67 b(1)"), [CALL_MATH, CALL_MATH, 0, 0, 0]);
+    assert_eq!(calls("x:c\\61lc(1);y:var(--a, calc(1));z:calc"), [CALL_MATH, CALL_VAR | CALL_MATH, 0]);
     assert_eq!(calls("fill:var(--a)!important"), [CALL_VAR]);
 }

@@ -112,12 +112,48 @@ pub(crate) struct Lexer<'a, 'b> {
     phase: Phase,
     /// 開いている要素の数（根の要素の終わりを知るため）
     depth: u64,
-    /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_VAR`]）
+    /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_VAR`]・[`CALL_MATH`]）
     calls: u8,
 }
 
 /// 値の中に `var(` がある印（`Decl::calls`・`XmlDoc::calls`・`Sheet::calls`）。
 pub(crate) const CALL_VAR: u8 = 1;
+
+/// 値の中に CSS の数学の関数（`calc(` など）がありうる印。[`CALL_VAR`] と同じ所に置く（木を作る段の見積もりだけが使うので、多めで
+/// よい）。
+pub(crate) const CALL_MATH: u8 = 2;
+
+/// 数学の関数の名前（`values::calc` の表と同じ。試験が照らす）。
+pub(crate) const MATH_NAMES: [&[u8]; 23] = [
+    b"calc",
+    b"min",
+    b"max",
+    b"clamp",
+    b"round",
+    b"mod",
+    b"rem",
+    b"sin",
+    b"cos",
+    b"tan",
+    b"asin",
+    b"acos",
+    b"atan",
+    b"atan2",
+    b"pow",
+    b"sqrt",
+    b"hypot",
+    b"log",
+    b"exp",
+    b"abs",
+    b"sign",
+    b"progress",
+    b"-webkit-calc",
+];
+
+/// 名前 `name`（escape は解いてある）が CSS の数学の関数か。
+pub(crate) fn names_math(name: &[u8]) -> bool {
+    MATH_NAMES.iter().any(|m| name.eq_ignore_ascii_case(m))
+}
 
 /// 値の中を順に見て、呼んだ関数の印を集めるもの。
 ///
@@ -169,9 +205,11 @@ impl CallMarks {
         let tail = s.get(self.from..).unwrap_or(&[]);
         if c == b'(' {
             // `<!--` のあとの名前は、`--` を含まない
-            let name = self.name.get(..self.n).map(|x| x.strip_prefix(b"--").unwrap_or(x));
-            if name.is_some_and(|x| x.eq_ignore_ascii_case(b"var")) {
+            let name = self.name.get(..self.n).map_or(&[][..], |x| x.strip_prefix(b"--").unwrap_or(x));
+            if name.eq_ignore_ascii_case(b"var") {
                 self.calls |= CALL_VAR;
+            } else if self.calls & CALL_MATH == 0 && names_math(name) {
+                self.calls |= CALL_MATH;
             }
             self.n = 0;
         } else if matches!(tail.first(), Some(b'\n' | b'\r' | b'\x0c')) {

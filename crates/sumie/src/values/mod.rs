@@ -273,6 +273,14 @@ pub(crate) struct MathAt<'f> {
 }
 
 impl MathAt<'static> {
+    /// 文字の大きさや表示の領域に依らない計算だけを読む文脈（宣言ごとに 1 度だけ読んで、要素が分け合う値）。
+    pub(crate) fn fixed() -> MathAt<'static> {
+        fn none(_: f64, _: Unit) -> Option<f64> {
+            None
+        }
+        MathAt { px: &none, basis: None, numbers: false }
+    }
+
     /// 値の形だけを確かめる文脈（答えの数に意味はない）。`viewport` は表示の領域で決まる単位を受けるか。
     pub(crate) fn shape(viewport: bool, numbers: bool) -> MathAt<'static> {
         fn any(v: f64, _: Unit) -> Option<f64> {
@@ -310,6 +318,17 @@ impl<'s, 'b> Values<'s, 'b> {
         if let Some(p) = self.math_at.as_mut() {
             p.basis = basis;
         }
+    }
+
+    /// 次が、この口が計算する数学の関数か。
+    pub(crate) fn next_is_math(&mut self) -> Result<bool, Error> {
+        let t = self.peek()?;
+        Ok(self.math_at.is_some() && calc::is_math(self.s, &t))
+    }
+
+    /// 最後に読んだ数・長さ・角度が、数学の関数の答えか。
+    pub(crate) fn is_computed(&self) -> bool {
+        self.computed
     }
 
     /// いま読んだ値 `v` を `lo` 以上にする：直に書いた値なら範囲の外は壊れた値、計算の答えなら端に切る。
@@ -471,6 +490,55 @@ impl<'s, 'b> Values<'s, 'b> {
             return self.figure(calc::Percents::No, |x| x.as_number());
         }
         self.number_token()
+    }
+
+    /// 整数（計算の答えは、近い整数に丸める。ちょうど半分は大きい方。Chrome と同じ）。
+    pub(crate) fn integer(&mut self) -> Result<Option<f64>, Error> {
+        let whole = self.peek()?.flag;
+        let Some(x) = self.number()? else { return Ok(None) };
+        Ok(if self.computed { Some((x + 0.5).floor()) } else { whole.then_some(x) })
+    }
+
+    /// 数か割合（割合は 100 分の 1 の数で）。
+    pub(crate) fn ratio(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::Own, |x| x.as_number().or_else(|| x.as_percent().map(|p| p / 100.0)));
+        }
+        if let Some(x) = self.number_token()? {
+            return Ok(Some(x));
+        }
+        Ok(self.percent()?.map(|p| p / 100.0))
+    }
+
+    /// 割合（`50%` は 50）。
+    pub(crate) fn percent(&mut self) -> Result<Option<f64>, Error> {
+        let t = self.peek()?;
+        if t.kind == Kind::Function {
+            return self.figure(calc::Percents::Own, |x| x.as_percent());
+        }
+        if t.kind != Kind::Percentage || !t.finite {
+            return Ok(None);
+        }
+        self.next()?;
+        self.computed = false;
+        Ok(Some(t.value))
+    }
+
+    /// `font-weight` の数（1〜1000。計算の答えは端に切り、1/4 刻みにする。Chrome と同じ）。
+    pub(crate) fn weight_number(&mut self) -> Result<Option<f64>, Error> {
+        let Some(x) = self.number()? else { return Ok(None) };
+        if self.computed {
+            return Ok(Some((math::clamp(x, 1.0, 1000.0) * 4.0).trunc() / 4.0));
+        }
+        Ok(Some(x).filter(|x| (1.0..=1000.0).contains(x)))
+    }
+
+    /// `oblique` の角度（度。−90〜90。計算の答えは、∞ も端に切る）。
+    pub(crate) fn oblique(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::No, |x| x.as_angle_raw().map(|a| math::clamp(a, -90.0, 90.0)));
+        }
+        Ok(self.angle(false)?.filter(|a| (-90.0..=90.0).contains(a)))
     }
 
     /// 長さか割合（`unitless` なら直に書いた単位のない数も受ける。計算の答えの数は [`MathAt::numbers`]）。割合と長さの混ざった式は

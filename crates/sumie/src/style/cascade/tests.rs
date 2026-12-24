@@ -497,7 +497,7 @@ fn text_names_have_aliases() {
 fn unsure_logical_sizes_are_counted() {
     let with = |decl: &str, own: &str| {
         let svg = format!(
-            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (width: calc(1px + 1%)) {{ rect {{ {decl} }} }}</style>\
+            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (color: oklch(0 0 0)) {{ rect {{ {decl} }} }}</style>\
              <rect style=\"{own}\"/></svg>"
         );
         let d = crate::doc::parse(svg.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();

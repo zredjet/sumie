@@ -11,7 +11,7 @@ fn check(name: &str, value: &str, attr: bool, viewport: bool) -> bool {
     let p = prop(lookup(name.as_bytes(), true).or_else(|| crate::style::props::lookup_css(name.as_bytes())).unwrap())
         .unwrap();
     let s = value.as_bytes();
-    let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
+    let cx = Ctx { attr, unitless: attr || p.unitless, numbers: attr || p.unitless, viewport };
     valid(p.kind, s, Span::new(0, s.len()), cx, &budget).unwrap()
 }
 
@@ -320,7 +320,7 @@ fn mask_values_follow_chrome() {
 /// レビュー。ADR-137）。
 #[test]
 fn mask_review1_values() {
-    let cx = |attr: bool| Ctx { attr, unitless: attr, viewport: true };
+    let cx = |attr: bool| Ctx { attr, unitless: attr, numbers: attr, viewport: true };
     let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
     let run = |name: &str, v: &str, attr: bool| {
         let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
@@ -366,7 +366,7 @@ fn image_functions_review2() {
     let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
     let run = |name: &str, v: &str| {
         let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-        let cx = Ctx { attr: false, unitless: false, viewport: true };
+        let cx = Ctx { attr: false, unitless: false, numbers: false, viewport: true };
         super::check(kind(name), v.as_bytes(), Span::new(0, v.len()), cx, &budget).unwrap()
     };
     for name in ["mask", "mask-image", "background-image", "background"] {
@@ -394,7 +394,7 @@ fn url_modifiers_review3() {
     let kind = |name: &str| prop(lookup(name.as_bytes(), true).unwrap()).unwrap().kind;
     let run = |name: &str, v: &str| {
         let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-        let cx = Ctx { attr: false, unitless: false, viewport: true };
+        let cx = Ctx { attr: false, unitless: false, numbers: false, viewport: true };
         super::check(kind(name), v.as_bytes(), Span::new(0, v.len()), cx, &budget).unwrap()
     };
     for name in ["mask", "mask-image", "background-image", "background", "-webkit-mask"] {

@@ -368,6 +368,10 @@ fn work_fits_the_byte_weight() {
         "mod(9e9,9)".into(),
         "mod(1e99,1e-99)".into(),
         "rem(9e99,9)".into(),
+        "rem(9e99%,9%)".into(),
+        "round(9e99%,9%)".into(),
+        "round(up,9e99%,9%)".into(),
+        "progress(9%,9%,9%)".into(),
         "calc(9)".into(),
         "min(9)".into(),
         "abs(9)".into(),
@@ -382,6 +386,7 @@ fn work_fits_the_byte_weight() {
         format!("min(9{})", ",9".repeat(500)),
         format!("max({}9)", "log(e,e),".repeat(500)),
         format!("max({}9)", "mod(9e99,9),".repeat(500)),
+        format!("max({}9%)", "mod(9e99%,9%),".repeat(500)),
         format!("calc(9{})", "*9".repeat(500)),
     ];
     for s in cases {
@@ -389,6 +394,9 @@ fn work_fits_the_byte_weight() {
         let mut v = Values::new(s.as_bytes(), Span { start: 0, end: s.len() as u32 }, &b);
         let _ = v.math(&Scene { percents: Percents::Own, px: &px });
         let per = b.work() * 10 / s.len() as u64;
+        if per > 500 {
+            println!("{} / 10 {}", per, s.chars().take(40).collect::<String>());
+        }
         if per > worst.0 {
             worst = (per, s.chars().take(40).collect());
         }
@@ -407,4 +415,22 @@ fn numbers_need_a_basis_when_split() {
     // 関数でなければ何も読まない
     assert!(matches!(v.math(&scene), Ok(Read::Other)));
     assert!(matches!(v.number(), Ok(Some(n)) if n == 3.0));
+}
+
+/// 名前の表のどれも、XML の属性の値と宣言を読む段の印（見積もりの重みを決める）に掛かる。ほかの関数は掛からない。
+#[test]
+fn every_name_is_marked() {
+    for (n, _) in super::FUNCTIONS {
+        assert!(crate::xml::lex::MATH_NAMES.contains(n), "{}", String::from_utf8_lossy(n));
+    }
+    for n in crate::values::filter::FUNCTIONS {
+        assert!(!crate::xml::lex::names_math(n), "{}", String::from_utf8_lossy(n));
+    }
+    for n in "rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix url var path matrix matrix3d translate translatex \
+              translatey translatez translate3d scale scalex scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d \
+              skew skewx skewy perspective circle ellipse polygon inset rect xywh shape linear-gradient image-set"
+        .split_ascii_whitespace()
+    {
+        assert!(!crate::xml::lex::names_math(n.as_bytes()), "{n}");
+    }
 }
