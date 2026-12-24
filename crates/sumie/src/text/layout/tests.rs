@@ -975,10 +975,9 @@ fn text_length_stretches_own_pieces() {
     assert!((m[1] - 1.0).abs() < 1e-9 && (m[2] - 10.0).abs() < 1e-9, "{m:?}");
 }
 
-/// 打ち消し合って 0 になる長さは、丸めの誤差が残っても割らない（書いていないのと同じ）。
+/// 木からは来ない範囲（親の終わりをはみ出す子）でも、`rotate` と、`textLength` の入れ子は、親の終わりで止まる。
 #[test]
 fn children_end_with_their_parents() {
-    // 木からは来ない範囲（親の終わりをはみ出す子）でも、`rotate` と、`textLength` の入れ子は、親の終わりで止まる
     let of = |parent: At, child: At| {
         let l = lay(&Case::new("abcd", &[at_chars(0, 4), parent, child]));
         (l.glyphs.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), l.pieces.iter().map(|p| p.rotate).collect::<Vec<_>>())
@@ -994,6 +993,7 @@ fn children_end_with_their_parents() {
     }
 }
 
+/// 打ち消し合って 0 になる長さは、丸めの誤差が残っても割らない（書いていないのと同じ）。
 #[test]
 fn text_length_ignores_widths_that_cancel_out() {
     // 1 字目のかけらが左へ進み、残りの字のかけらが続く：左の端も右の端も、2 つ目のかけらの始め

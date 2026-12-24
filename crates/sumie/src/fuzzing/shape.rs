@@ -16,7 +16,7 @@ use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange, TextStyle
 use crate::text::item::WholeItem;
 use crate::text::script::rightward;
 use crate::text::shape::{Shaper, TextDocs};
-use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
+use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::space::EM_PARTS;
 use crate::text::steps::glyph_limit;
 use crate::unicode::cluster::Breaker;
@@ -71,6 +71,8 @@ pub struct ShapeOutcome {
     pub later: usize,
     pub missing: usize,
     pub shifted: usize,
+    /// ほかの字形からずらしていないのに、前の字形の数より多く `trak` の量を足した字形の数（後ろの字形にちょうど重なって付いた字形だけにあるはず）
+    pub ahead: usize,
     /// 並びと字形のすべての欄のダイジェスト（FNV-1a。値が動いたことだけを見る）
     pub digest: u64,
     /// 数えた確保の山・合計・回数（入力の置き場を含む）
@@ -93,6 +95,7 @@ impl ShapeOutcome {
         later: 0,
         missing: 0,
         shifted: 0,
+        ahead: 0,
         digest: 0xcbf2_9ce4_8422_2325,
         counted_peak: 0,
         charged_total: 0,
@@ -218,8 +221,11 @@ fn run_shape_texts<'b>(
         let before = budget.work();
         let shaped = shaper.shape_text(docs, &input)?;
         out.work = budget.work().saturating_sub(before);
-        let seen =
-            SeenItem { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
+        let seen = SeenItem {
+            chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) },
+            rtl: false,
+            whole: false,
+        };
         if let Some(what) = broken(set, &input, seen, &shaped, out) {
             return Ok(Check::Violation(what));
         }
@@ -363,7 +369,9 @@ fn run_shape_joined<'b>(
         let before = budget.work();
         let shaped = shaper.shape_whole(docs, &input, whole)?;
         out.work = budget.work().saturating_sub(before);
-        if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
+        if let Some(what) =
+            broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl, whole: true }, &shaped, out)
+        {
             return Ok(Check::Violation(what));
         }
         let later = shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0);
@@ -449,6 +457,16 @@ fn longest_cluster(input: &TextInput<'_>) -> u64 {
 struct SeenItem {
     chars: TextRange,
     rtl: bool,
+    /// 書体を選ばずに 1 つの区切りにした（中の、組みを切る字でも分けない）
+    whole: bool,
+}
+
+impl SeenItem {
+    /// 字 `at` の前の字と、`at` の字を、一緒に組みうるか。
+    fn joins(self, input: &TextInput<'_>, at: u32) -> bool {
+        let cut = || usize::try_from(at).ok().and_then(|at| input.chars.get(at)).is_none_or(|c| c.placed || c.apart);
+        self.chars.from < at && at < self.chars.to && (self.whole || !cut())
+    }
 }
 
 /// 並びと字形の決まりの、破れた所。
@@ -549,17 +567,23 @@ fn broken(
             return Some("字形の数が、頭打ちを超えた");
         }
         let own = r.glyphs.of(shaped.glyphs.as_slice());
-        let tracked = own.iter().filter(|g| g.flags & glyph_flags::TRACKED != 0).count();
+        let tracked = |g: &&RunGlyph| g.flags & glyph_flags::TRACKED != 0;
         // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える。右から左では、見える順で
-        // 後ろに来るのは前の字
-        let behind = if seen.rtl {
-            r.chars.from > 0
-        } else {
-            usize::try_from(r.chars.to).is_ok_and(|to| to < input.chars.len())
-        };
-        let most = tracked.saturating_add(if behind { glyph_limit(beside) } else { 0 });
-        if own.iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > most)) {
+        // 後ろに来るのは前の字。区切りの終わりと、組みを切る字の境では、一緒に組む字がないので、終わりの字形は後ろに付けない
+        let behind = seen.joins(input, if seen.rtl { r.chars.from } else { r.chars.to });
+        let sum = own.iter().filter(tracked).count();
+        let most = sum.saturating_add(if behind { glyph_limit(beside) } else { 0 });
+        let before_last = sum.saturating_sub(usize::from(own.last().as_ref().is_some_and(tracked)));
+        let over = |g: &RunGlyph, most: usize| usize::try_from(g.tracks).is_ok_and(|n| n > most);
+        if own.iter().any(|g| over(g, most)) || !behind && own.last().is_some_and(|g| over(g, before_last)) {
             return Some("`trak` の量を足す回数が、並びと隣の足す字形の数より多い");
+        }
+        // ずれのない字形の回数は、前の字形の数（送りを消して左へ戻した字形では、1 つ少ない）
+        let mut before = 0usize;
+        for g in own {
+            let still = g.pos.x_offset == 0 && g.pos.y_offset == 0;
+            out.ahead = out.ahead.saturating_add(usize::from(still && over(g, before)));
+            before = before.saturating_add(usize::from(tracked(&g)));
         }
     }
     // 書体が 1 つもなければ、並びは出ない

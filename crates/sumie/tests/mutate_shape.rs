@@ -103,6 +103,8 @@ fn check_case(what: &str, set: &FontSet, case: &ShapeCase) -> ShapeOutcome {
         }
     }
     check(what, &out, &heap);
+    // 壊れた書体では、後ろの字形にちょうど重なって付くこともありうるが、種つきの組にはない
+    assert_eq!(out.ahead, 0, "{what}：付いていない字形の `trak` の回数が、前の字形の数より多い");
     out
 }
 
