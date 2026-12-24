@@ -789,7 +789,7 @@ pub(crate) struct Dashes<'a> {
     /// 区間の長さを測る線形の写し `[m0 m1; m2 m3]`（描く座標系の細い線の破線を要素の座標系の長さで区切る。None なら区間の
     /// 長さそのもの。単位 1 の 11 回目・単位 2 の 9 回目のレビュー）
     metric: Option<[f64; 4]>,
-    /// 道の全体が長さ 0 の線 1 本だけか（点を描くのはこのときだけ。[`dash_polyline`]）
+    /// 道の全体が線 1 本だけか（長さ 0 のとき点を描くのはこのときだけ。[`dash_polyline`]）
     lone: bool,
 }
 
@@ -842,7 +842,7 @@ impl<'a> Dashes<'a> {
         Dashes { metric: m, ..self }
     }
 
-    /// 道の全体が長さ 0 の線 1 本だけか（[`Dashes::lone`]）。
+    /// 道の全体が線 1 本だけか（[`Dashes::lone`]）。
     pub(crate) fn with_lone(self, lone: bool) -> Dashes<'a> {
         Dashes { lone, ..self }
     }
@@ -880,7 +880,7 @@ pub(crate) type VisibleFn<'f> = &'f dyn Fn(Point, Point) -> Option<(f64, f64)>;
 /// `head` は閉じた部分パスの最初の部分を最後の部分につなぐための置き場（resvg・Chrome と同じ。ADR-92 (1)）。閉じた部分
 /// パスの全体が線なら閉じた線として描くが、`whole_open` なら始めの点で始まり終わる開いた線として描く（細い線。Chrome は
 /// 両端を延ばす。ADR-184）。長さ 0 の部分パス（同じ点だけ）は、開いていても閉じていても描かない。ただし道の全体が
-/// 長さ 0 の線 1 本だけなら（[`Dashes::with_lone`]）、頭の位相が線の部分にあれば点を描く（どちらも Chrome と同じ）。区間の長さが
+/// 線 1 本だけなら（[`Dashes::with_lone`]）、頭の位相が線の部分にあれば点を描く（どちらも Chrome と同じ）。区間の長さが
 /// 有限でないか、境の足し算が進まなければ（破線の値が区間の長さに比べて小さすぎる）、その部分パスの残りを分けない。
 #[allow(clippy::too_many_arguments, reason = "置き場を分けて渡す")]
 pub(crate) fn dash_polyline(

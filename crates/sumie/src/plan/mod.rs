@@ -4585,7 +4585,7 @@ fn stroke_edges(
         }
     }
     let dashes = match Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)? {
-        Some(d) => Some(d.with_metric(mode.dash_metric).with_lone(is_lone_dot(path, budget)?)),
+        Some(d) => Some(d.with_metric(mode.dash_metric).with_lone(is_lone_line(path, budget)?)),
         None => None,
     };
     // 破線の部分は見る箱にかかるものだけを作る（ADR-30 (4)。見積もりと同じ箱）
@@ -4640,16 +4640,17 @@ fn stroke_edges(
     sink.close_loop()
 }
 
-/// 道の全体が長さ 0 の線 1 本だけか（`M x y h0`・line・2 点の polyline。頭に続く移動はよい。曲線・閉じ・末尾の移動・2 本目が
-/// あれば違う）。見る箱に依らず道だけで決める。手間は、頭に続く移動と、あと 2 つまでの節：移動だけの部分パスは破線の歩き
-/// （[`dash_polyline`]）が払わないので、その点と部分パスの分の見積もり（1 つにつき `OP_STEP` 2 つ）の内に収まる。
-fn is_lone_dot(path: PathRef<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
+/// 道の全体が線 1 本だけか（line・2 点の polyline・`M x y h0`。頭に続く移動はよい。曲線・閉じ・末尾の移動・2 本目があれば
+/// 違う）。長さ 0 かは見ない：細い線は描く座標系の f32 の点を歩くので、要素の座標系では違う 2 点が同じ点になりうる
+/// （[`dash_polyline`] が歩く点で見る）。見る箱に依らず道だけで決める。手間は、頭に続く移動と、あと 2 つまでの節：移動だけの
+/// 部分パスは破線の歩きが払わないので、その点と部分パスの分の見積もり（1 つにつき `OP_STEP` 2 つ）の内に収まる。
+fn is_lone_line(path: PathRef<'_>, budget: &Budget<'_>) -> Result<bool, Error> {
     let mut it = path.segments();
     while let Some(seg) = it.next() {
         budget.spend(cost::OP_STEP)?;
         match seg {
             PathSeg::Move(_) => {}
-            PathSeg::Line(a, b) => return Ok(a == b && it.next().is_none()),
+            PathSeg::Line(..) => return Ok(it.next().is_none()),
             _ => return Ok(false),
         }
     }

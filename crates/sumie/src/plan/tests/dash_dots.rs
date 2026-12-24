@@ -49,6 +49,9 @@ fn dashed_dots_follow_chrome() {
         ("<path d=\"M5 5M20 20M60 40v0\"@/>", true),
         ("<line x1=\"60\" y1=\"40\" x2=\"60\" y2=\"40\"@/>", true),
         ("<polyline points=\"60,40 60,40\"@/>", true),
+        // 長さ 0 ではないが、細い線の歩く f32 の点では同じ点になる
+        ("<path d=\"M60 40h.000001\"@/>", true),
+        ("<line x1=\"60\" y1=\"40\" x2=\"60.00000000000001\" y2=\"40\"@/>", true),
         // ほかは描かない
         ("<path d=\"M60 40h0h0\"@/>", false),
         ("<path d=\"M60 40c0 0 0 0 0 0\"@/>", false),
@@ -78,6 +81,23 @@ fn dashed_dots_follow_chrome() {
                     doc(&shape.replace('@', &format!(" {line} stroke-linecap=\"{cap}\" stroke-dasharray=\"0 0\"")));
                 assert_eq!(ink(&src) > 0, cap != "butt", "{src}");
             }
+        }
+    }
+}
+
+/// 縮める変形で、描く座標系の f32 の点が 1 つにまとまる細い線（線 1 本だけの道）も、点を描く。
+#[test]
+fn collapsed_thin_lines_keep_their_dot() {
+    let shrunk = [
+        "d=\"M0 0h1\" transform=\"translate(60.5 40.5) scale(.000001 1)\"",
+        "d=\"M0 0v10\" transform=\"translate(60.5 40.5) scale(1 .0000001)\" vector-effect=\"non-scaling-stroke\"",
+        "d=\"M3 3M0 0l1 1\" transform=\"translate(60.5 40.5) scale(.0000001)\" vector-effect=\"non-scaling-stroke\"",
+    ];
+    for at in shrunk {
+        for (dash, on) in [("6 6", true), ("20 18\" stroke-dashoffset=\"25", false)] {
+            let src =
+                doc(&format!("<path {at} stroke-width=\"1\" stroke-linecap=\"square\" stroke-dasharray=\"{dash}\"/>"));
+            assert_eq!(ink(&src) > 0, on, "{src}");
         }
     }
 }
