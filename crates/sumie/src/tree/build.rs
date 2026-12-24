@@ -2974,6 +2974,10 @@ fn visit(
     // Chrome は描かない）と、marker の中身の文脈の塗り（付けた要素の色だけ。fill-opacity・stroke-opacity は掛けない。C5）
     let (mark_targets, mark_ctx) = marker_targets(d, item, local, in_clip, &fill, &stroke, budget)?;
     let marked = mark_ctx.is_some();
+    // marker は線を描かなくても線の太さを使う
+    if marked && !in_clip && c.unfit_width(&base) {
+        return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
+    }
     // feImage の参照先の型紙の中の marker を付けた図形：型紙を見える矩形で切らない（Chrome は marker も見える矩形に入れる。
     // M4 の単位 E1c）
     if marked
@@ -3195,7 +3199,8 @@ fn line_flags(item: &WalkItem, fill: bool, stroke: bool) -> u8 {
     flags
 }
 
-/// 線の破線の並び（先に読んでいれば `read`）と位相。位相は要素の文脈で解く。
+/// 線の破線の並び（先に読んでいれば `read`）と位相。位相は要素の文脈で解く。線の太さか、破線の位相が、書いた要素と基準の違うこの
+/// 要素では解けない計算なら断る（使われるか分からない型紙の中では、型紙に印を付ける）。
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "宣言の鍵と置き場を分けて渡す")]
 fn used_dash(
@@ -3210,6 +3215,15 @@ fn used_dash(
 ) -> Result<([u32; 2], f64), Error> {
     let c = &item.computed;
     let l = &c.line;
+    let unfit_line = |out: &mut Out<'_>, lost: bool| -> Result<(), Error> {
+        if !lost {
+            return Ok(());
+        }
+        let template = if in_template(item.mode) { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+        let pos = d.xml.node(item.node).map_or(0, |n| n.pos);
+        later_in(out.templates.as_mut_slice(), template, Later::TransformBox, pos)
+    };
+    unfit_line(out, c.unfit_width(base))?;
     if l.dash_src == DASH_NONE {
         return Ok(([0, 0], 0.0));
     }
@@ -3217,7 +3231,42 @@ fn used_dash(
         Some(r) => r,
         None => dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?.0,
     };
+    let dashes = if dashes == DASH_MATH { element_dashes(d, c, base, out, budget)? } else { dashes };
+    unfit_line(out, dashes[1] != 0 && c.unfit_offset(base))?;
     Ok((dashes, resolve(l.dash_offset, c.font_size, c.line_height, base, Axis::Diag).unwrap_or(0.0)))
+}
+
+/// [`dash_slot`] の答え：数学の関数があるので、要素の文脈で計算して、要素ごとに並べる（[`element_dashes`]）。
+const DASH_MATH: [u32; 2] = [u32::MAX, 0];
+
+/// 数学の関数のある破線の並びを、線を描く要素の文脈で px にして置き場に足す（解けない長さがあれば実線）。
+#[inline(never)]
+fn element_dashes(
+    d: &Document<'_>,
+    c: &Computed,
+    base: &Base,
+    out: &mut Out<'_>,
+    budget: &Budget<'_>,
+) -> Result<[u32; 2], Error> {
+    let l = &c.line;
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: l.dash_vertical, base };
+    let unit_px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &unit_px, basis: base.hundred(Axis::Diag), numbers: true };
+    let bufs = d.bufs();
+    let mut v = Values::new(bufs.of(l.dash_src), l.dash, budget_ref(budget)).with_math(math_at);
+    let start = out.dashes.len();
+    while !v.at_end()? {
+        budget.spend(cost::OP_STEP)?;
+        let Some(x) = v.length(true)?.and_then(|x| v.not_negative(x)).and_then(|x| v.settled(x)) else {
+            out.dashes.truncate(start);
+            break;
+        };
+        out.dashes.push(Length::new(x, crate::values::Unit::Px))?;
+        if v.peek()?.kind == Tk::Comma {
+            v.next()?;
+        }
+    }
+    range_of(start, out.dashes.len())
 }
 
 /// 次に積む節の、木の終わりに解く塗り（グラデーション・pattern）を覚える。`bbox`・`box32` は objectBoundingBox の箱（節の座標）。
@@ -4478,7 +4527,12 @@ fn mark_relative(
     }
     let c = &item.computed;
     let pct = c.geo.pct;
-    let any = |ks: &[usize]| ks.iter().any(|&k| pct & 1u16.checked_shl(k as u32).unwrap_or(0) != 0);
+    let any = |ks: &[usize]| {
+        ks.iter().any(|&k| {
+            pct & 1u16.checked_shl(k as u32).unwrap_or(0) != 0
+                || c.geo.calc_pct & crate::style::computed::calc_group(k) != 0
+        })
+    };
     let mut rel = item.rel_vp
         || match local {
             b"rect" => any(&[G_X, G_Y, G_WIDTH, G_HEIGHT, G_RX, G_RY]),
@@ -4491,7 +4545,7 @@ fn mark_relative(
     let mut dash_read = None;
     if matches!(local, b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path") {
         let l = &c.line;
-        rel = rel || c.sw_is_pct != 0 || l.dash_offset.unit == crate::values::Unit::Percent;
+        rel = rel || c.sw_is_pct != 0 || l.dash_offset.relative();
         // 破線の並びは宣言ごとに 1 度だけ読む（線のない図形でも：% があるかは読んだ結果の覚えから）
         if !rel && l.dash_src != DASH_NONE {
             let (r, p) = dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?;
@@ -4523,15 +4577,20 @@ fn dash_slot(
     let bufs = d.bufs();
     let buf = bufs.of(key.src);
     let start = out.dashes.len();
-    let mut v = Values::new(buf, Span::new(key.start as usize, key.end as usize), budget_ref(budget));
+    let math_at = MathAt::shape(d.media_size.is_some(), true);
+    let mut v =
+        Values::new(buf, Span::new(key.start as usize, key.end as usize), budget_ref(budget)).with_math(math_at);
     let mut ok = !v.eat_ident(b"none")?;
-    let mut pct = false;
+    let (mut pct, mut math) = (false, false);
     while ok && !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
-        match v.length(true)? {
-            Some(l) if l.value >= 0.0 && l.value.is_finite() => {
-                pct = pct || l.unit == crate::values::Unit::Percent;
-                out.dashes.push(l)?;
+        match v.length(true)?.and_then(|l| v.not_negative(l)) {
+            Some(l) if l.value.is_finite() => {
+                pct = pct || l.unit == crate::values::Unit::Percent || v.is_relative();
+                math = math || v.is_computed();
+                if !math {
+                    out.dashes.push(l)?;
+                }
             }
             _ => ok = false,
         }
@@ -4539,11 +4598,11 @@ fn dash_slot(
             v.next()?;
         }
     }
-    if !ok {
+    if !ok || math {
         out.dashes.truncate(start);
-        pct = false;
     }
-    let r = range_of(start, out.dashes.len())?;
+    pct = pct && ok;
+    let r = if ok && math { DASH_MATH } else { range_of(start, out.dashes.len())? };
     if let Some(s) = slots.get_mut(i) {
         *s = DeclSlot { a: r, b: [0, 0], done: 1, pct: u8::from(pct), pad: [0; 2] };
     }

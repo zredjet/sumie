@@ -392,7 +392,7 @@ fn work_fits_the_byte_weight() {
     for s in cases {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
         let mut v = Values::new(s.as_bytes(), Span { start: 0, end: s.len() as u32 }, &b);
-        let _ = v.math(&Scene { percents: Percents::Own, px: &px });
+        let _ = v.math(&Scene { percents: Percents::Own, px: &px, size: None });
         let per = b.work() * 10 / s.len() as u64;
         if per > 500 {
             println!("{} / 10 {}", per, s.chars().take(40).collect::<String>());
@@ -410,7 +410,7 @@ fn numbers_need_a_basis_when_split() {
     let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let px = |v: f64, _: Unit| Some(v);
     let mut v = Values::new(b"min(1px,2%) 3", Span { start: 0, end: 13 }, &b);
-    let scene = Scene { percents: Percents::Of(None), px: &px };
+    let scene = Scene { percents: Percents::Of(None), px: &px, size: None };
     assert!(matches!(v.math(&scene), Ok(Read::Value(Num { flags, .. })) if flags & SPLIT != 0));
     // 関数でなければ何も読まない
     assert!(matches!(v.math(&scene), Ok(Read::Other)));

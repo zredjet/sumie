@@ -62,6 +62,10 @@ pub(crate) enum Unit {
     /// 行の向きと並びの向きの表示の領域の 1%（横書きなので vw・vh と同じ）
     Vi,
     Vb,
+    /// px と割合の和（[`Length::pair`]。割合は使う要素の基準で解く）
+    Sum,
+    /// 割合と長さに分けられない式の答えと、計算したときの割合の基準（[`Length::pair`]。ほかの基準では解けない）
+    Split,
 }
 
 impl Unit {
@@ -104,6 +108,33 @@ impl Length {
 
     pub(crate) const fn new(value: f64, unit: Unit) -> Length {
         Length { value, unit, pad: [0; 7] }
+    }
+
+    /// [`Unit::Sum`] か [`Unit::Split`] の長さ：有限の f32 の 2 つを `value` のビットに詰める（上の半分が有限なので、f64 としても有限。
+    /// Chrome も f32 の組で持つ）。
+    fn pair(unit: Unit, a: f64, b: f64) -> Length {
+        let bits = u64::from((a as f32).to_bits()).wrapping_shl(32) | u64::from((b as f32).to_bits());
+        Length::new(f64::from_bits(bits), unit)
+    }
+
+    /// 割合の基準で値が変わる長さか。
+    pub(crate) fn relative(&self) -> bool {
+        matches!(self.unit, Unit::Percent | Unit::Sum | Unit::Split)
+    }
+
+    /// 割合の基準で値が変わる長さを、100% が `basis` のときの px にする（基準がないか、[`Unit::Split`] の基準と違えば None）。
+    pub(crate) fn on(&self, basis: Option<f64>) -> Option<f64> {
+        let basis = basis?;
+        let bits = self.value.to_bits();
+        let part = |x: u64| f64::from(f32::from_bits(x as u32));
+        let (a, b) = (part(bits.wrapping_shr(32)), part(bits));
+        let v = match self.unit {
+            Unit::Sum => a + b * basis / 100.0,
+            Unit::Split if f64::from(basis as f32) == b => a,
+            Unit::Split => return None,
+            _ => self.value * basis / 100.0,
+        };
+        Some(v).filter(|x| x.is_finite())
     }
 
     /// 絶対の単位を px（ユーザー単位）にする（96 dpi）。文脈の要る単位は None。
@@ -278,6 +309,8 @@ pub(crate) struct Values<'s, 'b> {
     computed: bool,
     /// 最後に読んだ数学の関数の答えが、割合の基準に依るか
     relative: bool,
+    /// [`Values::is_percentage`] の計算の分
+    percentage: bool,
     /// 数学の関数を計算する文脈（なければ数学の関数を読まない）
     math_at: Option<MathAt<'b>>,
 }
@@ -335,7 +368,17 @@ pub(crate) enum Quantity {
 impl<'s, 'b> Values<'s, 'b> {
     pub(crate) fn new(s: &'s [u8], range: Span, budget: &'b Budget<'b>) -> Values<'s, 'b> {
         let lex = Lexer::over(s, range, budget);
-        Values { s, lex, peeked: None, budget, comma_rgb: false, computed: false, relative: false, math_at: None }
+        Values {
+            s,
+            lex,
+            peeked: None,
+            budget,
+            comma_rgb: false,
+            computed: false,
+            relative: false,
+            percentage: false,
+            math_at: None,
+        }
     }
 
     /// 数学の関数を `math_at` で計算して読むようにする。
@@ -367,6 +410,11 @@ impl<'s, 'b> Values<'s, 'b> {
         self.computed && self.relative
     }
 
+    /// 最後に読んだ長さが、割合だけの計算の答えか（`calc(5% * 2)`・`min(5%, 9%)`。長さの項があれば、0px でも違う）。
+    pub(crate) fn is_percentage(&self) -> bool {
+        self.computed && self.percentage
+    }
+
     /// いま読んだ値 `v` を `lo` 以上にする：直に書いた値なら範囲の外は壊れた値、計算の答えなら端に切る。
     pub(crate) fn at_least(&self, v: f64, lo: f64) -> Option<f64> {
         if v >= lo { Some(v) } else { self.computed.then_some(lo) }
@@ -385,11 +433,11 @@ impl<'s, 'b> Values<'s, 'b> {
     ) -> Result<Option<T>, Error> {
         let Some(math_at) = self.math_at else { return Ok(None) };
         let back = *self;
-        if let calc::Read::Value(x) = self.math(&calc::Scene { percents, px: math_at.px })?
-            && let relative = x.needs_basis()
+        if let calc::Read::Value(x) = self.math(&calc::Scene { percents, px: math_at.px, size: None })?
+            && let (relative, percentage) = (x.needs_basis(), x.is_percentage())
             && let Some(x) = to_kind(x)
         {
-            (self.computed, self.relative) = (true, relative);
+            (self.computed, self.relative, self.percentage) = (true, relative, percentage);
             return Ok(Some(x));
         }
         *self = back;
@@ -432,6 +480,34 @@ impl<'s, 'b> Values<'s, 'b> {
             });
         }
         Ok(self.length(unitless)?.map(Extent::One))
+    }
+
+    /// 受け継ぐ長さ：割合の混ざった計算は、使う要素の基準で解けるように、組か、基準と組にした答えで返す。
+    pub(crate) fn carried(&mut self, unitless: bool) -> Result<Option<Length>, Error> {
+        let basis = self.math_at.and_then(|p| p.basis);
+        Ok(match self.len_or_sum(unitless)? {
+            Some(Extent::One(l)) => Some(l),
+            Some(Extent::Sum(px, pct)) => Some(Length::pair(Unit::Sum, px, pct)),
+            Some(Extent::Whole(v)) => v.zip(basis).map(|(v, basis)| Length::pair(Unit::Split, v, basis)),
+            None => None,
+        })
+    }
+
+    /// `calc-size()` の 2 つ目の引数を、関数の閉じのかっこまで読む：式の答えの px。`size` は 1 つ目の引数の px
+    /// （None なら `size` と書けない）。1 つ目の引数の長さか割合の px は [`Values::settled`]。
+    pub(crate) fn sized(&mut self, size: Option<f64>) -> Result<Option<f64>, Error> {
+        let Some(math_at) = self.math_at else { return Ok(None) };
+        let scene = calc::Scene { percents: calc::Percents::Of(math_at.basis), px: math_at.px, size };
+        Ok(self.size_sum(&scene)?.and_then(|x| self.settled(length_of(x, math_at)?)))
+    }
+
+    /// 長さか割合 `l` を、数学の関数の文脈で px にする。
+    pub(crate) fn settled(&self, l: Length) -> Option<f64> {
+        let math_at = self.math_at?;
+        if l.relative() {
+            return l.on(math_at.basis);
+        }
+        l.absolute_px().or_else(|| (math_at.px)(l.value, l.unit)).filter(|x| x.is_finite())
     }
 
     pub(crate) fn budget(&self) -> &'b Budget<'b> {

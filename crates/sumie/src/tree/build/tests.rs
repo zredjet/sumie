@@ -1090,8 +1090,8 @@ fn unit3_round6() {
     assert!(build(&svg("<style>svg { background: image-set(\"a.png\" 1x) lime }</style>")).is_ok());
 }
 
-/// 単位 3 の 7 回目のレビュー：width の大きさの関数は Chrome が auto にする形だけ（fit-content() と、長さになる calc-size() と
-/// fallback のある anchor-size() と、壊れた引数は壊れた値として捨てる）。箱のプロパティの負の太さは壊れた値、読めない部品
+/// 単位 3 の 7 回目のレビュー：width の大きさの関数は Chrome が auto にする形だけ（fit-content() と、fallback のある anchor-size() と、
+/// 壊れた引数は壊れた値として捨てる。長さになる calc-size() は M7 から計算する）。箱のプロパティの負の太さは壊れた値、読めない部品
 /// （色の関数・知らない単位・関数・知らない言葉）は NotYet。offset の箱の言葉だけは道でない。
 #[test]
 fn unit3_round7() {
@@ -1168,9 +1168,6 @@ fn unit3_round8() {
         "calc-size(auto, [size])",
         "calc-size(auto, banana size)",
         "calc-size(auto, size + )",
-        "calc-size(auto, size + 1px)",
-        "calc-size(auto, calc(size))",
-        "calc-size(auto, (size))",
         "calc-size(auto,)",
         "calc-size(calc-size(auto, banana), size)",
     ] {
@@ -1178,6 +1175,9 @@ fn unit3_round8() {
     }
     for f in [
         "calc-size(auto, size)",
+        "calc-size(auto, size + 1px)",
+        "calc-size(auto, calc(size))",
+        "calc-size(auto, (size))",
         "calc-size(auto, size banana)",
         "calc-size(auto, 10px banana)",
         "calc-size(auto, size, size)",
@@ -1198,9 +1198,7 @@ fn unit3_round8() {
         "(border-radius: 5px foo())",
         "not (padding: 5foo)",
         "(fill: red) and (offset-path: ray(45deg))",
-        "(width: calc-size(auto, size + 1px)) or (offset-path: ray(45deg))",
-        // calc-size() の式は M7 まで読まないので、壊れた引数も分からない（単位 3 の 9 回目のレビュー）
-        "(width: calc-size(auto, banana))",
+        "(width: calc-size(auto, banana)) or (offset-path: ray(45deg))",
         // 引数を確かめない画像の関数（C2b-B の 2 回目のレビュー。ADR-138）
         "(mask-image: image-set(foo))",
         "not (-webkit-mask-image: -webkit-cross-fade(foo))",
@@ -1227,6 +1225,9 @@ fn unit3_round8() {
         "(fill: red) and (offset-path: ray(45deg)) and (fill: banana)",
         // 個別の変形は確かめる（ADR-113 (1)）
         "(rotate: banana)",
+        // calc-size() の式は M7 から確かめる
+        "(width: calc-size(auto, banana))",
+        "not (width: calc-size(auto, size + 1px))",
     ] {
         assert_eq!(fill(&format!("<style>@supports {cond} {{ rect {{ fill: red }} }}</style>{rect}")), green, "{cond}");
     }
@@ -7328,6 +7329,60 @@ fn unrendered_svg_viewports_resolve_template_percentages() {
         ("width=\"0\" height=\"20\" overflow=\"visible\"", [0.0, 10.0]),
     ] {
         assert_eq!(clip_box(attrs), origin, "{attrs}");
+    }
+}
+
+/// 上と同じ印の、数学の関数の中の %（Chrome 159 の絵で測った）：CSS の値は % の項があれば数え、`line` と `use`・入れ子の `svg` の属性は
+/// 答えが % だけの式なら数え、`calc-size()` は 1 つ目の引数の % だけを数える。
+#[test]
+fn feimage_math_percent_marks() {
+    let mark = |body: &str| {
+        let src = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='40'><filter id='g'><feImage href='#t'/></filter>\
+             <defs><rect id='r' width='9' height='9'/></defs>{body}<rect width='5' height='5' filter='url(#g)'/></svg>"
+        );
+        let t = build_checked(&src);
+        t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).unwrap().rel
+    };
+    let rect = |attrs: &str, css: &str| format!("<rect id='t' width='30' height='16' {attrs} style='{css}'/>");
+    let line = |v: &str| format!("<line id='t' x1='{v}' x2='30' stroke='#000'/>");
+    let used = |v: &str| format!("<g id='t'><use href='#r' x='{v}'/></g>");
+    let inner = |v: &str| format!("<g id='t'><svg width='{v}' height='9'><rect width='9' height='9'/></svg></g>");
+    for (body, want) in [
+        (rect("x='calc(10% + 0px)'", ""), 1),
+        (rect("x='min(10%,500px)'", ""), 1),
+        (rect("x='calc(1px + 1em)'", ""), 0),
+        (rect("", "y:calc(5% * 2)"), 1),
+        (rect("", "rx:calc(5% + 2px)"), 1),
+        (rect("", "cx:calc(5% + 2px)"), 0),
+        (rect("", "width:calc-size(20%, size)"), 1),
+        (rect("", "width:calc-size(calc(10% + 2px), size)"), 1),
+        (rect("", "width:calc-size(calc-size(20%, size), size)"), 1),
+        (rect("", "width:calc-size(20px, size + 10%)"), 0),
+        (rect("", "width:calc-size(any, 20%)"), 0),
+        (rect("", "width:calc-size(calc-size(20px, size + 10%), size)"), 0),
+        (rect("", "stroke-width:calc(1px + 1%)"), 1),
+        (rect("", "stroke-width:min(1px,1%)"), 1),
+        (rect("", "stroke-width:calc(1px + 1px)"), 0),
+        (rect("", "stroke-dasharray:calc(1px + 1%)"), 1),
+        (rect("", "stroke-dasharray:calc(1px) 5%"), 1),
+        (rect("", "stroke-dasharray:calc(1px)"), 0),
+        (rect("", "stroke-dashoffset:calc(1px + 1%)"), 1),
+        (rect("", "stroke-dashoffset:max(1px,1%)"), 1),
+        (rect("", "stroke-dashoffset:calc(1px)"), 0),
+        (line("calc(5% * 2)"), 1),
+        (line("min(10%,20%)"), 1),
+        (line("calc(10% * sign(5px))"), 1),
+        (line("calc(10% * (3px / 3px))"), 1),
+        (line("abs(10%)"), 1),
+        (line("calc(10% + 0px)"), 0),
+        (line("min(10%,500px)"), 0),
+        (used("calc(10%)"), 1),
+        (used("min(10%,500px)"), 0),
+        (inner("calc(50%)"), 1),
+        (inner("calc(50% + 1px)"), 0),
+    ] {
+        assert_eq!(mark(&body), want, "{body}");
     }
 }
 
