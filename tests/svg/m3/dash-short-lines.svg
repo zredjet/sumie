@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="250" height="180" fill="none" stroke="#000" stroke-width="8">
+  <!-- 見分けられないほど短い線分も破線の長さには数える：周期の境のすぐ先に残る長さで、次の破線の点が出る -->
+  <g stroke-dasharray="7 13" stroke-linecap="square">
+    <path d="M10 15H70v.00005"/>
+    <path d="M10 35v.00005H70"/>
+    <path d="M10 55H35v.00005H70"/>
+    <path d="M10 75H70v.0000001" stroke="#a04020"/>
+  </g>
+  <path d="M90 15H140h.00005" stroke-dasharray="0 10" stroke-linecap="round"/>
+  <!-- 短い線分だけの破線は、その線分の向きの点 -->
+  <g stroke-dasharray="5 15" stroke-linecap="square" stroke="#2060a0">
+    <path d="M90 35l24 32l.00003 .00004"/>
+    <path d="M125 35l24 32l.00005 0"/>
+  </g>
+  <!-- 境が角のすぐ手前か、すぐ先 -->
+  <g stroke-dasharray="7 3" stroke-width="12">
+    <path d="M165 15H191.99997V75"/>
+    <path d="M210 15H230.00003V75" stroke="#208040"/>
+    <path d="M10 100H37v.00005V170"/>
+    <path d="M55 100H75.00003C75 130 95 150 100 170" stroke="#a04020"/>
+  </g>
+  <!-- 閉じの短い線分の中の境 -->
+  <path d="M120 100h24v32l-24 0l.00004 -32z" stroke-dasharray="7 3" stroke-dashoffset="5"/>
+  <!-- 細い線は、短い線分の向きに端を延ばす -->
+  <g stroke-width="1" stroke-linecap="square" stroke-dasharray="7 3">
+    <path d="M165 110.5H195v.00005"/>
+    <path d="M165 120.5h.00005l24 32"/>
+  </g>
+</svg>
