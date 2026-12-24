@@ -1737,27 +1737,51 @@ fn free_curves_split_where_chrome_does() {
         (56.057, 14.0, 3.826, "Q", "QQ"),
         (67.3, 15.2, 6.3, "Q", "QQ"),
         (82.0, 18.0, 9.0, "Q", "QQ"),
+        // 真ん中の点が、広げた 2 次の端の近くに当たる曲線は、小さいずれでも割る
+        (90.0, 5.0 / 2.048, 13.0 / 2.048, "Q", "Q"),
+        (90.0, 5.0 / 2.048, 14.0 / 2.048, "Q", "QL"),
+        (90.0, 100.0 / 2.048, 40.0 / 2.048, "Q", "Q"),
+        (90.0, 100.0 / 2.048, 37.0 / 2.048, "Q", "QL"),
+        (87.9, 17.5, 35.0, "Q", "LQ"),
+        (88.4, 18.3, 35.7, "Q", "Q"),
+        // 90° を超えて曲がっても、接線が片側でしか交わらず、両端が互いの接線に近ければ、割らずに線
+        (104.75, 19.32, 20.65, "QQ", "L"),
+        (91.14, 17.5, 14.85, "QQ", "L"),
+        (98.41, 16.93, 21.11, "QQ", "L"),
+        (138.5, 46.03, 38.62, "QQ", "L"),
+        // 接線がどちらも同じ側で交わるか、片方でも離れれば、割る
+        (108.92, 22.22, 22.71, "QQ", "LL"),
+        (98.41, 13.3, 18.58, "QQ", "QL"),
+        (108.56, 26.56, 20.32, "QQ", "QL"),
     ];
     for &(turn, r1, r2, outer, inner) in cases {
         for (h, want) in [(1.0, outer), (-1.0, inner)] {
-            assert_eq!(free_pieces(turn, (r1, r2), h), want, "{turn} {r1} {r2} {h}");
+            assert_eq!(free_pieces(turn, (r1, r2), h, false), want, "{turn} {r1} {r2} {h}");
+            // 輪郭を逆向きにたどる側の輪でも、割る所は同じ
+            let back: String = free_pieces(turn, (r1, r2), h, true).chars().rev().collect();
+            assert_eq!(back, want, "逆向き：{turn} {r1} {r2} {h}");
         }
     }
 }
 
-/// 曲線 1 つを、寄せない字の割り方で左（`h` が正）か右へ 1/64 em 広げた並び。
-fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64) -> String {
+/// 曲線 1 つを、寄せない字の割り方で左（`h` が正）か右へ 1/64 em 広げた並び。`back` なら、終わりの点から逆向きにたどる。
+fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64, back: bool) -> String {
     let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let (sin, cos) =
         if turn == 90.0 { (1.0, 0.0) } else { (math::sin(turn.to_radians()), math::cos(turn.to_radians())) };
     // 測ったときの書体の座標（1 em が 16,384）に丸める
     let p = |x: f64, y: f64| Point::new((x * 16.384).round() / 16_384.0, (y * 16.384).round() / 16_384.0);
-    let seg = PathSeg::Quad(p(250.0 - r1, 300.0), p(250.0, 300.0), p(250.0 + r2 * cos, 300.0 - r2 * sin));
+    let (a, c, b_) = (p(250.0 - r1, 300.0), p(250.0, 300.0), p(250.0 + r2 * cos, 300.0 - r2 * sin));
+    let (start, end) = (Point::new(1.0, 0.0), unit(Point::new(b_.x - c.x, b_.y - c.y)));
+    let (seg, u, v, side) = if back {
+        (PathSeg::Quad(b_, c, a), Point::new(-end.x, -end.y), Point::new(-1.0, 0.0), -h)
+    } else {
+        (PathSeg::Quad(a, c, b_), start, end, h)
+    };
     let empty = PathRef { verbs: &[], coords: &[] };
     let shape =
         GlyphShape { free: true, ..GlyphShape::new(&b, empty, synth(0.0, 1.0 / 32.0), &Transform::IDENTITY).unwrap() };
-    let pen =
-        Side { h: shape.half * h, join: Join::Miter, limit: 4.0, back: false, cover: false, first: None, last: None };
+    let pen = Side { h: shape.half * side, join: Join::Miter, limit: 4.0, back, cover: false, first: None, last: None };
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     let mut path = RingPath::new(&mut verbs, &mut coords);
     let mut out = Placed {
@@ -1767,11 +1791,10 @@ fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64) -> String {
         budget: &b,
         to: To::Path(&mut path),
     };
-    let u = Point::new(1.0, 0.0);
     out.begin_ring().unwrap();
     out.point(pen.off(start_point(&seg), u)).unwrap();
     let last = shape.halved(&b, &pen, &seg, u, &mut out).unwrap();
-    assert!((last.x - cos).abs() < 0.02 && (last.y + sin).abs() < 0.02);
+    assert!((last.x - v.x).abs() < 0.02 && (last.y - v.y).abs() < 0.02);
     // 終わりは、広げた終わりの点にちょうど着く
     let want = pen.off(end_point(&seg), last);
     let end = coords.as_slice().last_chunk::<2>().unwrap();
@@ -1799,7 +1822,7 @@ fn round_corners_split_where_chrome_does() {
         let p = Point::new(0.0, 0.0);
         out.begin_ring().unwrap();
         out.point(pen.off(p, to(0.0))).unwrap();
-        pen.arc(p, to(0.0), to(deg), &mut out).unwrap();
+        pen.round_corner(p, to(0.0), to(deg), &mut out).unwrap();
         assert!(verbs.as_slice()[1..].iter().all(|&v| v == QUAD));
         let quads = coords.as_slice()[2..].chunks(4);
         quads
