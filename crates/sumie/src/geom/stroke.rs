@@ -1000,10 +1000,10 @@ pub(crate) type VisibleFn<'f> = &'f dyn Fn(Point, Point) -> Option<(f64, f64)>;
 /// パスの全体が線なら、`whole_open` なら始めの点で始まり終わる開いた線として描き（両端に端が付き、始めの角は継がない）、
 /// でなければ閉じた線として描く（道の全体が軸に沿う長方形 1 つで、端が butt か、直角の miter が効くとき。呼び手が決める）。
 /// 見分けられないほど短い線分は、呼び手が折れ線から落とし、[`Poly::skips`] に入れておく：長さは進め、その中の境で始まる
-/// （終わる）部分は、残した点で始める（終える）。落とした線分だけの部分は、その線分の向きの点になる（ADR-262）。長さ 0 の部分パス（同じ点だけ）は、開いていても閉じて
-/// いても描かない。ただし道の全体が線 1 本だけなら（[`Dashes::with_lone`]）、頭の位相が線の部分にあれば点を描く（どちらも
-/// Chrome と同じ）。区間の長さが有限でないか、境の足し算が進まなければ（破線の値が区間の長さに比べて小さすぎる）、その
-/// 部分パスの残りを分けない。
+/// （終わる）部分は、残した点で始める（終える）。落とした線分だけの部分は、その線分の向きの点になる（ADR-262）。長さ 0 の
+/// 部分パス（同じ点だけ）は、開いていても閉じていても描かない。ただし道の全体が線 1 本だけなら（[`Dashes::with_lone`]）、頭の
+/// 位相が線の部分にあれば点を描く（どちらも Chrome と同じ）。区間の長さが有限でないか、境の足し算が進まなければ（破線の値が
+/// 区間の長さに比べて小さすぎる）、その部分パスの残りを分けない。
 #[allow(clippy::too_many_arguments, reason = "置き場を分けて渡す")]
 pub(crate) fn dash_polyline(
     line: Poly<'_>,
@@ -1037,7 +1037,7 @@ pub(crate) fn dash_polyline(
             buf.clear();
             buf.push(first, false)?;
             buf.push(first, false)?;
-            piece(buf.view(), false)?;
+            give(buf, false, false, false, piece)?;
         }
         return Ok(());
     }
@@ -1153,7 +1153,8 @@ pub(crate) fn dash_polyline(
         }
         budget.spend(cost::OP_STEP)?;
         let (a, b) = match skip {
-            Some(s) => (s.a, s.b),
+            // 残した点か、直前に歩いた線分の終わりから（間に f32 で同じ点になる線分があっても、長さ 0 の部分の両端がずれない）
+            Some(s) => (walked.or_else(|| pts.get(k).copied()).unwrap_or(s.a), s.b),
             None => {
                 let (Some(&a), Some(&b)) = (pts.get(k), pts.get(ring_next(k, np))) else { continue };
                 (a, b)
@@ -1304,7 +1305,7 @@ pub(crate) fn dash_polyline(
                     head.last_ahead = buf.last_ahead;
                     holding = false;
                 } else {
-                    piece(with_vertex(buf.view(), buf_vertex), false)?;
+                    give(buf, buf_vertex, false, false, piece)?;
                 }
                 buf.clear();
                 buf_vertex = false;
@@ -1359,9 +1360,9 @@ pub(crate) fn dash_polyline(
                     Some(d) => Some(d),
                     None => tangent(np.saturating_sub(1), 1.0)?,
                 };
-                piece(Poly { turn_ends: true, ..with_vertex(buf.view(), buf_vertex) }, false)?;
+                give(buf, buf_vertex, true, false, piece)?;
             } else {
-                piece(with_vertex(buf.view(), buf_vertex), true)?;
+                give(buf, buf_vertex, false, true, piece)?;
             }
         }
         return Ok(());
@@ -1373,7 +1374,7 @@ pub(crate) fn dash_polyline(
     {
         buf.push(p, false)?;
         buf.end_dir = Some(d);
-        piece(with_vertex(buf.view(), buf_vertex), false)?;
+        give(buf, buf_vertex, false, false, piece)?;
     } else if on && buf.len() > 1 {
         buf.end_dir = if closed { tangent(np.saturating_sub(1), 1.0)? } else { tangent(np.saturating_sub(2), 1.0)? };
         if hold_head && !head.is_empty() && !ends_at_start {
@@ -1385,19 +1386,18 @@ pub(crate) fn dash_polyline(
             }
             head.clear();
         }
-        piece(with_vertex(buf.view(), buf_vertex), false)?;
+        give(buf, buf_vertex, false, false, piece)?;
     }
     // 最初の部分は部分パスの始めの点で始まる（角で始まらない）
     if !head.is_empty() {
-        piece(Poly { turn_ends: head_ends && whole_open, ..head.view() }, false)?;
+        give(head, false, head_ends && whole_open, false, piece)?;
     }
     Ok(())
 }
 
-/// 折れ線に、角で始まる部分かの印（[`Poly::at_vertex`]）を付ける。
-fn with_vertex(mut v: Poly<'_>, at: bool) -> Poly<'_> {
-    v.at_vertex = at;
-    v
+/// 破線の部分 1 つを渡す：角で始まる部分か（[`Poly::at_vertex`]）と、端を円弧で回るか（[`Poly::turn_ends`]）の印を付ける。
+fn give(buf: &PolyBuf<'_>, at_vertex: bool, turn_ends: bool, closed: bool, piece: PieceFn<'_>) -> Result<(), Error> {
+    piece(Poly { at_vertex, turn_ends, ..buf.view() }, closed)
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {

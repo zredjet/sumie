@@ -397,6 +397,22 @@ fn a_dropped_line_still_counts_in_the_dashes() {
             assert!(furthest(&path(&d.replace("{}", "v.0000001"), &at, ""), &none) <= 4, "{d} {at}");
         }
     }
+    // 次の弦の長さは、落とした線分の終わりから測る：進む向きの線分では全長が変わらず、戻る向きでは 2 倍伸びる
+    for (s, grows) in [("h.00005", false), ("h-.00005", true)] {
+        for d in [format!("M10 20{s}H40"), format!("M10 20H25{s}H40")] {
+            let at = caps("square", "0 10");
+            let want = path(if grows { "M10 20H40.00005" } else { "M10 20H40" }, &at, "");
+            assert!(furthest(&path(&d, &at, ""), &want) <= 4, "{d}");
+        }
+    }
+    // f32 で同じ点になる線分のあとに歩く線分が続いても、頭の長さ 0 の点は向きを持たない
+    let turn = "transform=\"rotate(20 31 31) scale(3)\"";
+    let dots = |s: &str| {
+        let at = "stroke-width=\"4\" stroke-linecap=\"square\" stroke-dasharray=\"0 3.67\"";
+        path(&format!("M2.666666666667 10{s}L18 8.67V11.33"), at, turn)
+    };
+    let two = dots("L2.6666666463 9.99999999455L2.666666626 9.9999999891");
+    assert!(furthest(&two, &dots("")) <= 4);
     // 角の手前の境：butt の線が角の向こうへ動かない
     let at = caps("butt", "7 3");
     for (d, want) in [
@@ -408,6 +424,20 @@ fn a_dropped_line_still_counts_in_the_dashes() {
         ("M10 15H40.00003C40 25 45 35 50 45", "M10 15H40M40 15C40 25 45 35 50 45"),
     ] {
         assert!(furthest(&path(d, &at, ""), &path(want, &at, "")) <= 4, "{d}");
+        // 境の近さは描く画素で決まる：4 倍と .25 倍の中の同じ形（`non-scaling-stroke` でも同じ）
+        for (k, wrap) in [(0.25, "transform=\"scale(4)\""), (4.0, "transform=\"scale(.25)\"")] {
+            let small = |d: &str, nss: bool| {
+                let at = if nss {
+                    format!("{at} vector-effect=\"non-scaling-stroke\"")
+                } else {
+                    format!("stroke-width=\"{}\" stroke-dasharray=\"{} {}\"", 6.0 * k, 7.0 * k, 3.0 * k)
+                };
+                path(&scaled(d, k), &at, wrap)
+            };
+            for nss in [false, true] {
+                assert!(furthest(&small(d, nss), &small(want, nss)) <= 4, "{d} {k} {nss}");
+            }
+        }
     }
     // 落とした線分だけの破線は、その線分の向き（始め・途中・終わり）
     for (s, dot) in [("l.00003 .00004", "l.0003 .0004"), ("l.00005 0", "h.0005"), ("l0 -.00005", "v-.0005")] {
@@ -435,6 +465,24 @@ fn a_dropped_line_still_counts_in_the_dashes() {
             holds(&doc(&path(&many, &at, "")), &at);
         }
     }
+}
+
+/// 道 `d` の数をすべて `k` 倍する。
+fn scaled(d: &str, k: f64) -> String {
+    let mut out = String::new();
+    let mut num = String::new();
+    for c in d.chars().chain(['\n']) {
+        if c.is_ascii_digit() || c == '.' || c == '-' {
+            num.push(c);
+            continue;
+        }
+        if !num.is_empty() {
+            out.push_str(&format!("{} ", num.parse::<f64>().unwrap() * k));
+            num.clear();
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// 細い線では、f32 で同じ点になる線分だけを落とす（Chrome は細い線の外形を作らない）：短い線分の向きで端が延びる。
@@ -475,6 +523,16 @@ fn a_tiny_subpath_keeps_its_short_chords() {
     let tiny = path("M0 0h1z", &at(1.05e9, 1.0, -0.4375), "transform=\"translate(47.3566 40.5) scale(1.143e-8)\"");
     let big = path("M0 0h.001z", &at(12.0015, 0.001, -0.0004375), "transform=\"translate(47.3566 40.5)\"");
     assert!(furthest(&tiny, &big) <= 8);
+    // 残した短い線分の長さを 2 度数えない（数えると、斜めの辺から 2 本目が始まる）
+    let square = |d: &str, w: f64, k: f64, wrap: &str| {
+        let at = format!("stroke-width=\"{w}\" stroke-linecap=\"square\" stroke-dasharray=\"{k} {}\"", k * 3.0);
+        path(&scaled(d, k), &at, wrap)
+    };
+    for d in ["M0 0h1v1z", "M0 0h1v1"] {
+        let tiny = square(d, 1.05e9, 1.0, "transform=\"translate(47.3 40.5) scale(1.143e-8)\"");
+        let big = square(d, 12.0015, 0.001, "transform=\"translate(47.3 40.5)\"");
+        assert!(furthest(&tiny, &big) <= 8 && furthest(&tiny, "") > 200, "{d}");
+    }
 }
 
 /// 短い線分を落とした折れ線は、はじめからない折れ線と同じ：始めの点のつなぎ目の滑らかさも、残した最初の区間で決める。
