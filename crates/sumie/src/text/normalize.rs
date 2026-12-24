@@ -360,7 +360,7 @@ pub(crate) struct ItemWays {
     /// 記号の順の直し
     pub(crate) marks: MarkRule,
     /// 合わせ直すときに、[`hebrew_form`] の字も使う：文字の種類がヘブライ文字で、書体の `GPOS` の `mark` をこの区切りに当てない（`GPOS` に `hebr` の組が
-    /// ない〔`DFLT` や `latn` の組に `mark` があっても〕・その組に `mark` がない・`font-feature-settings` で切った）とき。AAT の書体では使わない
+    /// ない〔`DFLT` や `latn` の組に `mark` があっても〕・`mark` が `GPOS` のその組にも `GSUB` にもない・`font-feature-settings` で切った）とき。AAT の書体では使わない
     pub(crate) hebrew_forms: bool,
 }
 

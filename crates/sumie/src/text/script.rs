@@ -63,14 +63,14 @@ static RIGHTWARD: [Script; 36] = Script::all_named(&[
 static EITHER_WAY: [Script; 4] = Script::all_named(&[*b"Hung", *b"Ital", *b"Runr", *b"Tfng"]);
 
 /// 文字の種類の本来の向きが、右から左か（どちらの向きでも組むものは偽）。
-#[allow(dead_code, reason = "向きの区切りをつなぐ単位（B2・Y）が呼ぶ。いまは試しの口だけ")]
+#[allow(dead_code, reason = "向きの区切りをつなぐ単位 Y が呼ぶ。いまは試しの口だけ")]
 pub(crate) fn rightward(script: Script) -> bool {
     RIGHTWARD.contains(&script)
 }
 
 /// 向き `rtl`（右から左か）の区切り `chars` を、字の並びを裏返してから、文字の種類 `script` の本来の向きで組むか（`hb-shape` 15.2.0）。右から左の
 /// 種類を左から右に組む区切りに、十進の数字か国旗の字があって、字（L の分類）がなければ、裏返さずに左から右のまま組む（`א12` の `12`）。
-#[allow(dead_code, reason = "組む本体からは、向きの区切りをつなぐ単位（B2・Y）が呼ぶ。いまは試しの口だけ")]
+#[allow(dead_code, reason = "組む本体からは、向きの区切りをつなぐ単位 Y が呼ぶ。いまは試しの口だけ")]
 pub(crate) fn turns<T>(
     budget: &Budget<'_>,
     script: Script,

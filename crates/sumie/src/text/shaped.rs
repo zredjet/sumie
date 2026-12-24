@@ -43,7 +43,7 @@ pub(crate) mod glyph_flags {
     pub(crate) const TRACKED: u16 = 1 << 2;
 }
 
-/// 区切り 1 つ。並びは、もとの字の順（左から右だけ。M6 で、見た目の順にする）。
+/// 区切り 1 つ。区切りの順は、もとの字の順（見た目の順に並べるのは、M6 の単位 Y）。右から左の区切りの字形は、もう見える順（左の字形が先）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ShapedRun {
