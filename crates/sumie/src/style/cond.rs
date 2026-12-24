@@ -148,7 +148,8 @@ impl<'s, 'b> Cur<'s, 'b> {
                 _ => {}
             }
             nest.feed(&t)?;
-            end = t.span.end;
+            // 改行で切れた文字列は、改行まで（中身を読み直しても、終わりまで続く文字列に見えない）
+            end = t.span.end.saturating_add(u32::from(t.kind == Kind::BadString));
         }
     }
 

@@ -326,7 +326,7 @@ impl<'b> Vars<'b> {
                         AT_FALLBACK
                     }
                     (AT_END, Kind::RParen) => {
-                        self.close_call(t.span.end, end);
+                        self.close_call(s, t.span.end, end);
                         end = t.span.end;
                         continue;
                     }
@@ -357,7 +357,7 @@ impl<'b> Vars<'b> {
                 if top.is_none_or(|o| o.closer != t.kind as u8) {
                     return Ok(None);
                 }
-                self.close_call(t.span.end, end);
+                self.close_call(s, t.span.end, end);
                 end = t.span.end;
                 continue;
             }
@@ -402,7 +402,7 @@ impl<'b> Vars<'b> {
             if o.var != NONE && o.at == AT_NAME {
                 return Ok(None);
             }
-            self.close_call(value.end, end);
+            self.close_call(s, value.end, end);
         }
         if bang == 1 || (braces && parts > 1 && what != What::Custom) {
             return Ok(None);
@@ -411,11 +411,11 @@ impl<'b> Vars<'b> {
             flags |= HAS_IMPORTANT;
         }
         let start = first.unwrap_or(value.start);
-        Ok(Some((Span { start, end: end.max(start) }, flags)))
+        Ok(Some((trimmed(s, start, end, false), flags)))
     }
 
     /// いちばん内のかっこを `at` で閉じる（`end` は、その前の字句の終わり）。
-    fn close_call(&mut self, at: u32, end: u32) {
+    fn close_call(&mut self, s: &[u8], at: u32, end: u32) {
         let next = self.refs.len() as u32;
         if let Some(o) = self.open.pop()
             && let Some(r) = self.refs.get_mut(o.var as usize)
@@ -423,10 +423,26 @@ impl<'b> Vars<'b> {
             r.at.end = at;
             r.skip = next;
             if o.at == AT_VALUE {
-                r.fallback.end = end;
+                r.fallback = trimmed(s, r.fallback.start, end, true);
             }
         }
     }
+}
+
+/// 値か代わりの値の範囲 `start..end` の終わりから、escape の後ろの空白を落とす（`gre\65 ` の空白は字句の一部だが、値の終わりの空白でも
+/// ある）。落とすのは文字のままなので、後ろに ` n` が続けば、その空白が escape に食われて `green` になる（Chrome と同じ）。空白そのものを
+/// 表す `\ ` は、値では残し、代わりの値（`fallback`）では落とす（Chrome 159 で測った）。
+fn trimmed(s: &[u8], start: u32, end: u32, fallback: bool) -> Span {
+    let end = end.max(start);
+    let at = |back: u32| end.checked_sub(back).filter(|&k| k >= start).and_then(|k| s.get(k as usize)).copied();
+    // 最後の字句は空白でないので、空白で終わるのは escape だけ（後ろの改行は、CR と LF の 2 字のことがある）
+    let n = match (at(2), at(1)) {
+        (Some(b'\r'), Some(b'\n')) => 2,
+        (Some(b'\\'), Some(b' ' | b'\t')) if !fallback => 0,
+        (_, Some(b' ' | b'\t' | b'\n' | b'\r')) => 1,
+        _ => 0,
+    };
+    Span { start, end: end.saturating_sub(n) }
 }
 
 /// `var()` のあるふつうの宣言の値の書き方が正しいか（表に入れない。`@supports` の条件が使う）。
@@ -1456,13 +1472,15 @@ impl<'a, 'b> Expander<'a, 'b> {
         Ok(Some(val(span, joints, SRC_SUBST)))
     }
 
-    /// 断片 `before` と `p` の間に注釈を挟むか（どちらかの端が空白なら、字句は合わさらない）。
+    /// 断片 `before` と `p` の間に注釈を挟むか（どちらかの端が空白なら、字句は合わさらない。`\ ` の空白は名前の字）。
     fn gap(&self, before: Option<VarPart>, p: VarPart) -> bool {
         let Some(b) = before else { return false };
         let ws = |src: u32, at: u32| {
             self.bytes(src as u8).get(at as usize).is_some_and(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
         };
-        !ws(b.src, b.span.end.saturating_sub(1)) && !ws(p.src, p.span.start)
+        let escaped = b.span.end.checked_sub(2).filter(|&k| k >= b.span.start);
+        let escaped = escaped.is_some_and(|k| self.bytes(b.src as u8).get(k as usize) == Some(&b'\\'));
+        (escaped || !ws(b.src, b.span.end.saturating_sub(1))) && !ws(p.src, p.span.start)
     }
 
     /// `from` から後ろの断片（注釈を除いて `bytes` バイト）が [`SUBST_CHARS`] に収まるか。1 つの単位は 1〜3 バイトなので、数えるのは
@@ -1507,8 +1525,11 @@ impl<'a, 'b> Expander<'a, 'b> {
         let mut c = Checked { rec: NONE, wide: wide_code(wide(s, v.span, budget)?), result: CHECK_OK, pad: [0; 2] };
         if let (WIDE_NONE, Some(id)) = (c.wide, id) {
             let p = prop(id);
-            let cx =
-                Ctx { attr: false, unitless: p.is_some_and(|p| p.unitless_in(origin)), viewport: self.source.viewport };
+            let cx = Ctx {
+                attr: false,
+                unitless: p.is_some_and(|p| p.unitless_in(origin, true)),
+                viewport: self.source.viewport,
+            };
             let kind = p.map(|p| p.kind);
             if reads(kind, s, v.span, cx, budget)? {
                 let (short, viewport) = (self.board.shorthands(), self.source.viewport);

@@ -979,7 +979,7 @@ fn check_decl(text: &[u8], d: &Decl, origin: u8, viewport: bool, budget: &Budget
     let ok = match (w, prop(id)) {
         (Some(_), _) => true,
         (None, Some(p)) => {
-            let cx = Ctx { attr: false, unitless: p.unitless_in(origin), viewport };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(origin, false), viewport };
             valid(p.kind, text, d.value, cx, budget)?
         }
         (None, None) => false,

@@ -188,29 +188,37 @@ pub(crate) struct Prop {
     pub(crate) unitless: bool,
     /// `style` 属性の宣言でだけ、単位のない長さを受けるか（規則では受けない。Chrome と同じ。M5 の単位 S）
     pub(crate) inline_unitless: bool,
+    /// `style` 属性の宣言で、`var()` を展開した値でだけ、単位のない長さを受けるか（直に書いた値では受けない。Chrome と同じ）
+    pub(crate) expanded_unitless: bool,
     pub(crate) kind: Kind,
 }
 
 impl Prop {
-    /// 出どころが `origin`（`cascade::ORIGIN_ATTR` など）の宣言が、単位のない長さを受けるか。
-    pub(crate) fn unitless_in(&self, origin: u8) -> bool {
+    /// 出どころが `origin`（`cascade::ORIGIN_ATTR` など）の宣言が、単位のない長さを受けるか（`expanded` は `var()` を展開した値か）。
+    pub(crate) fn unitless_in(&self, origin: u8, expanded: bool) -> bool {
         use crate::style::cascade::{ORIGIN_ATTR, ORIGIN_STYLE};
-        origin == ORIGIN_ATTR || self.unitless || (self.inline_unitless && origin == ORIGIN_STYLE)
+        let inline = self.inline_unitless || (self.expanded_unitless && expanded);
+        origin == ORIGIN_ATTR || self.unitless || (inline && origin == ORIGIN_STYLE)
     }
 }
 
 const fn p(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
-    Prop { name, inherited, attr, unitless: false, inline_unitless: false, kind }
+    Prop { name, inherited, attr, unitless: false, inline_unitless: false, expanded_unitless: false, kind }
+}
+
+/// 論理の大きさ。
+const fn pl(name: &'static [u8]) -> Prop {
+    Prop { expanded_unitless: true, ..p(name, false, false, Kind::CssBox(BoxRule::Logical)) }
 }
 
 /// `style` 属性の宣言でだけ、単位のない長さを受けるプロパティ。
 const fn pi(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
-    Prop { name, inherited, attr, unitless: false, inline_unitless: true, kind }
+    Prop { inline_unitless: true, ..p(name, inherited, attr, kind) }
 }
 
 /// CSS でも単位のない長さを受けるプロパティ。
 const fn pu(name: &'static [u8], inherited: bool, attr: bool, kind: Kind) -> Prop {
-    Prop { name, inherited, attr, unitless: true, inline_unitless: false, kind }
+    Prop { unitless: true, ..p(name, inherited, attr, kind) }
 }
 
 const LINECAP: &[&[u8]] = &[b"butt", b"round", b"square"];
@@ -390,8 +398,8 @@ pub(crate) const PROPS: &[Prop] = &[
     // Chrome が SVG の要素に効かせる接頭辞つきの効果（CSS のプロパティとしてだけ。まだ描かないので、none でなければ
     // NotYet。ADR-101）
     p(b"-webkit-clip-path", false, false, Kind::ClipPath),
-    p(b"-webkit-logical-height", false, false, Kind::CssBox(BoxRule::Logical)),
-    p(b"-webkit-logical-width", false, false, Kind::CssBox(BoxRule::Logical)),
+    pl(b"-webkit-logical-height"),
+    pl(b"-webkit-logical-width"),
     p(b"-webkit-margin-after", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-margin-before", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
     p(b"-webkit-margin-end", false, false, Kind::CssBox(BoxRule::Lengths { max: 1, auto: true, neg: true })),
@@ -421,7 +429,7 @@ pub(crate) const PROPS: &[Prop] = &[
     // 読まない。単位 3 の 4 回目のレビュー）
     p(b"background-image", false, false, Kind::BackgroundImage),
     pu(b"baseline-shift", false, true, Kind::BaselineShift),
-    p(b"block-size", false, false, Kind::CssBox(BoxRule::Logical)),
+    pl(b"block-size"),
     p(b"border", false, false, Kind::CssBox(BoxRule::BorderLine)),
     p(b"border-block", false, false, Kind::CssBox(BoxRule::BorderLine)),
     p(b"border-block-end", false, false, Kind::CssBox(BoxRule::BorderLine)),
@@ -496,7 +504,7 @@ pub(crate) const PROPS: &[Prop] = &[
     p(b"glyph-orientation-vertical", true, true, Kind::Raw),
     pi(b"height", false, true, Kind::SizeAuto),
     p(b"image-rendering", true, true, Kind::Keywords(IMAGE_RENDERING)),
-    p(b"inline-size", false, false, Kind::CssBox(BoxRule::Logical)),
+    pl(b"inline-size"),
     // 属性としては読まない（Chrome と同じ。resvg の試験も style の中だけ。ADR-119）
     p(b"isolation", false, false, Kind::Keywords(ISOLATION)),
     p(b"kerning", true, true, Kind::Raw),

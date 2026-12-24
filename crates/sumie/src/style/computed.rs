@@ -1302,7 +1302,7 @@ fn writing(
 
 /// 単位のない長さを受ける宣言か（プレゼンテーション属性・SVG のプロパティ・`style` 属性の `font-size` など）。
 pub(crate) fn unitless_of(s: &Specified) -> bool {
-    prop(s.prop).is_some_and(|p| p.unitless_in(s.origin))
+    prop(s.prop).is_some_and(|p| p.unitless_in(s.origin, s.expanded()))
 }
 
 /// 文字の大きさの言葉の、既定の文字の大きさ（9〜16）ごとの大きさ（Chrome 159 の既定の大きさを替えて測った）。

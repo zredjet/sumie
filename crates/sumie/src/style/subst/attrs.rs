@@ -70,6 +70,8 @@ fn effective(local: &[u8]) -> (usize, usize) {
         // `startOffset`（Chrome は展開する）は、textPath を描くときに足す
         b"textPath" => (18, LIST_FIRST),
         b"text" | b"tspan" => (18, NAMES.len()),
+        // 光源の `x`・`y` は長さでない
+        b"fePointLight" | b"feSpotLight" => (0, 0),
         // フィルタの段の部分領域
         _ if local.starts_with(b"fe") => (10, SERVER_NAMES),
         _ => (0, 0),

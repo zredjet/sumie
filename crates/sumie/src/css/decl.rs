@@ -252,7 +252,9 @@ fn declaration(
             if first.is_none() {
                 first = Some(u.span.start);
             }
-            ends = [u.span.end, ends[0], ends[1]];
+            // 改行で切れた文字列は、改行までを値にする（読み直したときに、終わりまで続く文字列と見分ける）
+            let cut = u.kind == Kind::BadString && (custom || calls != 0);
+            ends = [u.span.end.saturating_add(u32::from(cut)), ends[0], ends[1]];
             count = count.saturating_add(1);
             prev = last;
             last = Some(u);

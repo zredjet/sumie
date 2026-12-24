@@ -119,6 +119,51 @@ fn joining_does_not_merge_tokens() {
 
 /// 書き方の壊れた宣言は読んだ時点で落ち、前の宣言が生きる。
 #[test]
+fn values_ending_with_an_escape() {
+    let g = |css: &str| fill(&format!("--b:n;{css}"));
+    // escape の後ろの空白は値の終わりの空白でもあるので、つなぐ前に落とす（後ろの空白が escape に食われるのは、Chrome と同じ）
+    for a in ["gre\\65 ", "gre\\65\t", "gre\\65", "gre\\65 /**/", "gre\\000065 ", "gre\\65  "] {
+        for v in [&format!("--a:{a};fill:var(--a)"), &format!("fill:var(--z,{a})")] {
+            let green = a.replace("/**/", "").trim_ascii().to_string() + " n";
+            assert_eq!(g(&format!("{v} var(--b)")), green, "{a:?}");
+            assert_eq!(g(&format!("{v} n")), green, "{a:?}");
+            for next in ["var(--b)", "n"] {
+                assert_eq!(g(&format!("{v}{next}")), "<unset>", "{a:?} {next}");
+            }
+        }
+    }
+    // 空白そのものを表す escape は、名前の字（代わりの値の終わりでは落ちる）
+    let font = |css: &str| of(&format!("<rect id=\"a\" style=\"--b:n;{css}\"/>"), "a", "font-family");
+    assert_eq!(font("--a:x\\ ;font-family:var(--a)"), "x\\ ");
+    assert_eq!(font("--a:x\\ ;font-family:var(--a)var(--b)"), "x\\ n");
+    let joined = "<rect style=\"--a:x\\ ;--b:n;font-family:var(--a)var(--b)\"/>";
+    assert!(with(joined, |d| d.styles.expanded.as_slice().windows(8).any(|w| w == b"x\\ /**/n")));
+    assert_eq!(font("--a:x\\ ;font-family:var(--a) var(--b)"), "x\\  n");
+    assert_eq!(font("font-family:var(--z,x\\ )"), "x\\");
+}
+
+/// 改行で切れた文字列で終わる値は、終わりまで続く文字列と見分けて、宣言ごと捨てる。
+#[test]
+fn values_ending_with_a_broken_string() {
+    let g = |css: &str| of(&format!("<style>#a{{{css}}}</style><rect id=\"a\"/>"), "a", "fill");
+    for end in ["\"\n", "\"b\n", "'\n ", "\"\n/**/", "\"\n;", "\"\n!important"] {
+        assert_eq!(g(&format!("--g:cyan;--g:{end}}}#a{{fill:var(--g,lime)")), "cyan", "{end:?}");
+        assert_eq!(g(&format!("--g:cyan;fill:red;fill:var(--g){end}")), "red", "{end:?}");
+        let on = |leaf: &str| {
+            of(&format!("<style>@supports ({leaf}){{#a{{fill:red}}}}</style><rect id=\"a\"/>"), "a", "fill")
+        };
+        if !end.ends_with(';') {
+            assert_eq!(on(&format!("--a:{end}")), "-", "{end:?}");
+            assert_eq!(on(&format!("fill:var(--a){end}")), "-", "{end:?}");
+        }
+    }
+    // 終わりまで続く文字列は正しい
+    assert_eq!(g("fill:red;--g:\"b"), "red");
+    assert_eq!(fill("--g:cyan;--g:'b"), "-");
+    assert_eq!(fill("--g:cyan;fill:red;fill:var(--n,lime)'b"), "<unset>");
+}
+
+#[test]
 fn malformed_is_dropped_at_parse_time() {
     for bad in [
         "var()",
@@ -361,7 +406,7 @@ fn late_values_follow_the_property() {
         let all = Span { start: 0, end: v.len() as u32 };
         for name in PROPS.split(' ') {
             let p = prop(lookup_css(name.as_bytes()).unwrap()).unwrap();
-            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE), viewport };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE, true), viewport };
             let got = reads(Some(p.kind), v.as_bytes(), all, cx, &budget).unwrap()
                 || match late(Some(p.kind), v.as_bytes(), all, viewport, &mut out, &budget).unwrap() {
                     Late::No => false,
@@ -495,6 +540,47 @@ fn registered_names_are_refused_when_used() {
     assert!(!on("<path style=\"fill:red\" fill=\"var(--c)\"/>"));
     assert!(!on("<path style=\"--d:red;fill:var(--d,var(--c))\"/>"));
     assert!(!on("<path style=\"--d:var(--c)\"/>"));
+    // 効かない属性（光源の位置は長さでない）
+    let light =
+        |x: &str| format!("<filter><feDiffuseLighting><fePointLight {x}=\"var(--c)\"/></feDiffuseLighting></filter>");
+    assert!(!on(&light("x")));
+    assert!(!on(&light("y").replace("Point", "Spot")));
+    assert!(on(&light("x").replace("<feDiffuseLighting", "<feDiffuseLighting x=\"var(--c)\"")));
+    // 読まない値に展開された宣言から次に弱い宣言へ戻っても、印は残る（戻った先が、直に書いた値でも、展開を待つ値でも）
+    assert!(on("<path style=\"--c:color(srgb 1 0 0);fill:blue;fill:var(--c)\"/>"));
+    assert!(on("<path style=\"--c:color(srgb 1 0 0);--n:blue;fill:var(--n);fill:var(--c)\"/>"));
+}
+
+/// 読まない長さの属性は、属性がないのと同じ（壊れた値なら 0）。
+#[test]
+fn unread_lengths_use_the_default() {
+    let body = |x2: &str, defs: &str| {
+        format!(
+            "{defs}<linearGradient id=\"g\" {x2}><stop stop-color=\"red\"/><stop offset=\"1\" \
+             stop-color=\"blue\"/></linearGradient><rect width=\"90\" height=\"20\" fill=\"url(#g)\"/>"
+        )
+    };
+    let var = |v: &str| body("x2=\"var(--c)\"", &format!("<style>:root{{--c:{v}}}</style>"));
+    same(&var("9dvw"), &body("", ""));
+    same(&var("foo"), &body("x2=\"0\"", ""));
+    same(&var("30%"), &body("x2=\"30%\"", ""));
+}
+
+/// 根の大きさの `em` は、展開した文字の大きさ。
+#[test]
+fn root_size_uses_the_expanded_font_size() {
+    let size = |attrs: &str| {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {attrs}/>");
+        crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap().size().unwrap()
+    };
+    let want = size("width=\"120\" height=\"60\"");
+    for attrs in [
+        "style=\"--f:30px;font-size:var(--f)\" width=\"4em\" height=\"2em\"",
+        "style=\"--f:30px;--w:4em;font-size:var(--f)\" width=\"var(--w)\" height=\"60\"",
+        "style=\"--w:4em;font-size:30px\" width=\"var(--w)\" height=\"var(--n,2em)\"",
+    ] {
+        assert_eq!(size(attrs), want, "{attrs}");
+    }
 }
 
 /// 縦書きの組で決めた大きさも展開する。
@@ -506,6 +592,20 @@ fn logical_sizes() {
     assert_eq!(r("width:5px;block-size:var(--w)", "block-size"), "10px");
     assert_eq!(r("width:var(--w);inline-size:3px", "block-size"), "10px");
     assert_eq!(r("width:var(--w);inline-size:3px", "width"), "3px");
+    // `style` 属性の論理の大きさは、展開した値でだけ単位なしを受ける（Chrome 159 で測った）
+    for name in ["inline-size", "-webkit-logical-width"] {
+        assert_eq!(r(&format!("--v:5;width:9px;{name}:var(--v)"), "width"), "5");
+        assert_eq!(r(&format!("width:9px;{name}:var(--n,5)"), "width"), "5");
+        assert_eq!(r(&format!("width:9px;{name}:5"), "width"), "9px");
+        let rule = format!("<style>#a{{width:9px;{name}:var(--n,5)}}</style><rect id=\"a\"/>");
+        assert_eq!(of(&rule, "a", "width"), "<unset>");
+    }
+    let rect = |size: &str| format!("<rect {size}/>");
+    let want = rect("width=\"30\" height=\"40\"");
+    same(&rect("height=\"40\" style=\"--v:30;inline-size:var(--v)\""), &want);
+    same(&rect("width=\"30\" style=\"--v:40;block-size:var(--v)\""), &want);
+    let vertical = "writing-mode:vertical-rl;--v:40;--w:30;inline-size:var(--v);block-size:var(--w)";
+    same(&rect(&format!("style=\"{vertical}\"")), &want);
 }
 
 fn parse_with(src: &str, limits: Limits) -> Result<u64, Error> {
@@ -613,6 +713,27 @@ fn invalid_use_warns_once_per_declaration() {
     });
 }
 
+/// 使うときに壊れた値の警告の位置は、直に書いた壊れた値と同じ（`<style>` か宣言か属性の始まり）。
+#[test]
+fn invalid_use_warns_at_the_declaration() {
+    let at = |src: &str| {
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        d.report().warnings().map(|w| w.position).collect::<Vec<_>>()
+    };
+    let head = "<svg xmlns=\"http://www.w3.org/2000/svg\">";
+    for body in [
+        "<rect/><rect style=\"--x:1 2;fill:@\"/>",
+        "<style>g{--x:1 2}rect{stroke:red;fill:@}</style><g><rect/></g>",
+        "<g style=\"--x:1 2\"><rect fill=\"@\"/></g>",
+    ] {
+        let src = format!("{head}{body}</svg>");
+        let want = at(&src.replace('@', "1 2"));
+        assert_eq!(want.len(), 1, "{body}");
+        assert!(want[0].is_some_and(|x| x >= head.len() as u64), "{body}：{want:?}");
+        assert_eq!(at(&src.replace('@', "var(--x)")), want, "{body}");
+    }
+}
+
 /// 読んで描く（見積もり ≥ 実際も確かめる）。
 fn pixels(body: &str) -> Vec<u8> {
     let src = format!(
@@ -675,6 +796,32 @@ fn shared_ranges_keep_their_kinds() {
             &format!("{defs}<g>{p} style=\"{plain}\"/>{q} style=\"{plain}\"/></g>"),
         );
     }
+}
+
+/// 覚えの鍵は、値の置き場も見る：`<style>` の中の範囲と、展開した文字の範囲が、たまたま同じ位置でも取り違えない。
+#[test]
+fn shared_ranges_keep_their_buffers() {
+    // 確かめた値：展開した「1 2」（塗りでは壊れた値）と、`<style>` の red が、どちらも 7..10
+    let dash = "<path stroke-dasharray=\"1\" d=\"M0 0h9\" style=\"stroke-dasharray:var(--a) 2 3 4\"/>";
+    same(
+        &format!(
+            "<style>#b{{--x:red}}</style><g style=\"--a:1\">{dash}<path d=\"M0 0h9v9\" style=\"fill:var(--a) 2\"/><rect \
+             id=\"b\" width=\"20\" height=\"20\" style=\"fill:var(--x)\"/></g>"
+        ),
+        "<path d=\"M0 0h9v9\"/><rect width=\"20\" height=\"20\" fill=\"red\"/>",
+    );
+    // つないだ値：`<style>` の「7 5」と、展開した「1 1」が、どちらも 7..10
+    let line = |at: u32, dash: &str| {
+        format!("<path d=\"M0 {at}h90\" fill=\"none\" stroke=\"red\" stroke-dasharray=\"{dash}\"/>")
+    };
+    same(
+        &format!(
+            "<style>#b{{--a:7 5}}.k{{fill:none;stroke:red;stroke-dasharray:var(--a) 9}}</style><g \
+             style=\"--a:1\">{dash}<path class=\"k\" d=\"M0 5h90\" style=\"--a:var(--b) 1;--b:1\"/><path class=\"k\" \
+             id=\"b\" d=\"M0 9h90\"/></g>"
+        ),
+        &format!("{}{}", line(5, "1 1 9"), line(9, "7 5 9")),
+    );
 }
 
 /// `d` と破線を展開した値から読む（木を作る段の読みは、同じ範囲を 1 度だけ）。
@@ -832,6 +979,30 @@ fn doubled_parts_make_one_copy_per_level() {
     }
 }
 
+/// 写しの中の `:lang()` は、`use` の場所の言語で照らす。
+#[test]
+fn copies_take_the_language_of_the_use() {
+    let rect = "<rect id=\"r\" width=\"20\" height=\"20\"/>";
+    same(
+        &format!(
+            "<style>rect:lang(ja){{fill:var(--c,red)}}</style><defs>{rect}</defs><use lang=\"ja\" href=\"#r\" \
+             style=\"--c:lime\"/><use lang=\"en\" href=\"#r\" y=\"30\" style=\"--c:blue\"/>"
+        ),
+        "<rect width=\"20\" height=\"20\" fill=\"lime\"/><rect y=\"30\" width=\"20\" height=\"20\"/>",
+    );
+}
+
+/// 写しごとに違う長い値の長さの属性も、見積もりが抑える（[`drawn`] が確かめる）。
+#[test]
+fn long_lengths_in_copies_are_estimated() {
+    let uses =
+        (0..8).map(|k| format!("<use href=\"#r\" style=\"--n:{}{k};--m:3 \"/>", "0".repeat(3000))).collect::<String>();
+    pixels(&format!(
+        "<defs><line id=\"r\" stroke=\"red\" x1=\"var(--n)\" x2=\"var(--n)\" y1=\"var(--m)\" \
+         y2=\"var(--n)\"/></defs>{uses}"
+    ));
+}
+
 /// `use` の輪は写さずに止まる（輪のために欠けた写しを使い回さないことは `scenes` が見る）。
 #[test]
 fn reference_cycles_terminate() {
@@ -872,6 +1043,37 @@ fn warnings_only_where_content_is_drawn() {
     let root = "<style>:root{--k:red}</style>";
     assert_eq!(bad(&format!("{root}{sym}<use href=\"#s\" style=\"--c:red\"/>")), 0);
     assert_eq!(bad(&format!("{root}{sym}<use href=\"#s\"/><use href=\"#s\"/>")), 1);
-    // グラデーションの中身は、defs の中でも書いてある場所で使う
-    assert_eq!(bad("<defs><linearGradient><stop stop-color=\"var(--c)\"/></linearGradient></defs>"), 1);
+    // グラデーション・clipPath・フィルタの中身は、defs の中でも書いてある場所で使う
+    for body in [
+        "<linearGradient><stop stop-color=\"var(--c)\"/></linearGradient>",
+        "<radialGradient><stop stop-color=\"var(--c)\"/></radialGradient>",
+        "<clipPath><path fill=\"var(--c)\"/></clipPath>",
+        "<mask><path fill=\"var(--c)\"/></mask>",
+        "<filter><feFlood flood-color=\"var(--c)\"/></filter>",
+    ] {
+        assert_eq!(bad(&format!("<defs>{body}</defs>")), 1, "{body}");
+    }
+    assert_eq!(bad("<defs><path fill=\"var(--c)\"/></defs>"), 0);
+    // 描かない枠の警告も、親から受け継ぐ値と `use` の写しで出す
+    let boxed = |body: &str| with(body, |d| d.styles.warnings.len());
+    let rect = "<rect width=\"9\" height=\"9\"";
+    let plain = |o: &str| boxed(&format!("<g style=\"outline:{o}\">{rect} style=\"outline:inherit\"/></g>"));
+    assert!(plain("1px solid red") > plain("none"));
+    assert_eq!(
+        boxed(&format!("<g style=\"--o:1px solid red;outline:var(--o)\">{rect} style=\"outline:inherit\"/></g>")),
+        plain("1px solid red")
+    );
+    let used = |o: &str| {
+        let uses = format!("<use href=\"#r\" style=\"--o:{o}\"/>").repeat(2);
+        boxed(&format!("<defs>{rect} id=\"r\" style=\"outline:var(--o)\"/></defs>{uses}"))
+    };
+    assert!(used("1px solid red") > used("none"), "{} {}", used("1px solid red"), used("none"));
+    // 影の木の根の親は `use`（書いてある所の親ではない）
+    let copied = |fill: &str| {
+        boxed(&format!(
+            "<style>use #r{{fill:red}}</style><g style=\"outline:1px solid red\"><g id=\"r\" \
+             style=\"outline:inherit\">{rect} fill=\"{fill}\"/></g></g><use href=\"#r\"/>"
+        ))
+    };
+    assert_eq!(copied("var(--c,lime)"), copied("lime"));
 }
