@@ -61,7 +61,7 @@ fn text(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
 }
 
-fn rows_with(body: &str, style: StyleDefaults<'_>) -> Vec<Row> {
+fn rows_with(body: &str, style: StyleDefaults<'_>, scale: f64) -> Vec<Row> {
     let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\">{body}</svg>");
     let d = crate::doc::parse(svg.as_bytes(), &ParseOptions { style, ..ParseOptions::DEFAULT }, &Never).unwrap();
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
@@ -71,7 +71,7 @@ fn rows_with(body: &str, style: StyleDefaults<'_>) -> Vec<Row> {
     walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let flow = text_flow(&d, item, &s, &ids, &b)?;
-        let rows = store.copy_text(&d, &flow)?;
+        let rows = store.copy_text(&d, &flow, scale)?;
         let input = store.input(&rows);
         let mut row = Row {
             chars: rows.chars.as_slice().to_vec(),
@@ -99,7 +99,7 @@ fn rows_with(body: &str, style: StyleDefaults<'_>) -> Vec<Row> {
 }
 
 fn rows(body: &str) -> Vec<Row> {
-    rows_with(body, STYLE)
+    rows_with(body, STYLE, 1.0)
 }
 
 /// `font-family` に `value` を書いた字の、書体の名前。
@@ -133,7 +133,7 @@ fn generic_families_become_the_given_lists() {
 #[test]
 fn unset_family_is_the_usual_font() {
     let bare = |style| {
-        let r = rows_with("<text>a</text>", style);
+        let r = rows_with("<text>a</text>", style, 1.0);
         r[0].names[0].clone()
     };
     assert_eq!(bare(STYLE), ["Base"]);

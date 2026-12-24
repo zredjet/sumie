@@ -63,7 +63,7 @@ const FONTS: [(&str, &str, &str); 8] = [
         "font-family='Times' font-size='30' font-style='italic'",
         "Tj <tspan font-weight='bold'>figs</tspan> fly",
     ),
-    ("variable", "font-family='.SF NS' font-size='24' font-weight='640'", "Variable 0.5"),
+    ("variable", "font-family='system-ui' font-size='24' font-weight='640'", "Variable 0.5"),
     ("tall", "font-family='Zapfino' font-size='14'", "Zapf &amp; f"),
     ("fallback", "font-family='Courier, Hiragino Sans' font-size='22'", "mix 漢字 かな"),
     ("lost", "font-family='Helvetica' font-size='22'", "a&#xE123;b"),
@@ -72,7 +72,7 @@ const FONTS: [(&str, &str, &str); 8] = [
 ];
 
 /// 値の文脈：名前・`text` の前後・`text` に付ける属性。
-const CONTEXTS: [(&str, &str, &str, &str); 11] = [
+const CONTEXTS: [(&str, &str, &str, &str); 13] = [
     ("plain", "", "", "x='20' y='60'"),
     ("small", "<g transform='scale(.37)'>", "</g>", "x='20' y='60'"),
     ("large", "<g transform='scale(3.3)'>", "</g>", "x='20' y='60'"),
@@ -84,6 +84,13 @@ const CONTEXTS: [(&str, &str, &str, &str); 11] = [
     ("lists", "", "", "x='20 50 90' y='60 70' rotate='0 20 -45'"),
     ("end", "", "", "x='300' y='60' text-anchor='end' textLength='200' lengthAdjust='spacingAndGlyphs'"),
     ("middle", "", "", "x='200' y='60' text-anchor='middle' textLength='150' word-spacing='5'"),
+    ("spaced", "<g transform='scale(1.7)'>", "</g>", "x='20' y='60' letter-spacing='12%' word-spacing='35%'"),
+    (
+        "precise",
+        "<g transform='scale(1.7)'>",
+        "</g>",
+        "x='20' y='60' letter-spacing='12%' word-spacing='35%' text-rendering='geometricPrecision'",
+    ),
 ];
 
 /// 軸の番号 4 つ（置き場・効果・書体・文脈）から文書を作る。
@@ -135,7 +142,7 @@ const FAMILIES: [&str; 12] = [
     "Courier",
     "Arial",
     "Georgia",
-    ".SF NS",
+    "system-ui",
     "Hiragino Sans",
     "Hiragino Maru Gothic ProN",
     "Zapfino",
@@ -191,10 +198,13 @@ fn attributes(r: &mut ChaCha, out: &mut String) {
         out.push_str(" font-style='italic'");
     }
     if r.chance(1, 8) {
-        let _ = write!(out, " letter-spacing='{}'", tenths(r, -2, 6));
+        let unit = pick(r, &["", "", "%", "em"]);
+        let (lo, hi) = if unit == "%" { (-9, 40) } else { (-2, 6) };
+        let _ = write!(out, " letter-spacing='{}{unit}'", tenths(r, lo, hi) / if unit == "em" { 20.0 } else { 1.0 });
     }
     if r.chance(1, 8) {
-        let _ = write!(out, " word-spacing='{}'", tenths(r, -3, 9));
+        let (unit, times) = if r.chance(1, 3) { ("%", 6.0) } else { ("", 1.0) };
+        let _ = write!(out, " word-spacing='{}{unit}'", tenths(r, -3, 9) * times);
     }
     if r.chance(1, 8) {
         list(r, "dx", -9, 20, out);

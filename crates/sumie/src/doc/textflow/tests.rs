@@ -599,11 +599,11 @@ fn inherited_values() {
     let (t, b, c) = (f.v(0), f.v(1), f.v(2));
     assert_eq!((t.size, t.weight, t.slant, t.angle), (50.0, 700.0, SLANT_OBLIQUE, 14.0));
     // % は使う要素の大きさで、em は書いた要素の大きさで
-    assert_eq!((t.letter_spacing(), t.word_spacing()), (5.0, 20.0));
-    assert_eq!((b.letter_spacing(), b.word_spacing()), (1.0, 20.0));
+    assert_eq!((t.letter_spacing(1.0), t.word_spacing(1.0)), (5.0, 20.0));
+    assert_eq!((b.letter_spacing(1.0), b.word_spacing(1.0)), (1.0, 20.0));
     assert_eq!((t.kerning, t.anchor), (KERN_NONE, ANCHOR_END));
     assert_eq!((b.weight, b.slant, b.angle), (900.0, SLANT_ITALIC, 0.0));
-    assert_eq!((c.weight, c.letter_spacing(), c.kerning), (400.0, 0.0, 0));
+    assert_eq!((c.weight, c.letter_spacing(1.0), c.kerning), (400.0, 0.0, 0));
     assert_eq!(f.lang, ["ja", "en", ""]);
     assert!(t.family.set != 0 && t.family == b.family && t.features.set == 0);
 }
@@ -638,8 +638,8 @@ fn wide_words() {
     let f = one("<g style='font-weight:900;font-style:italic;letter-spacing:3px;unicode-bidi:embed'>\
          <text style='font-weight:initial;font-style:unset;letter-spacing:revert;unicode-bidi:inherit'>a\
          <tspan style='all:initial'>b</tspan><tspan>c</tspan></text></g>");
-    assert_eq!((f.v(0).weight, f.v(0).slant, f.v(0).letter_spacing(), f.v(0).bidi), (400.0, SLANT_ITALIC, 3.0, 1));
-    assert_eq!((f.v(1).weight, f.v(1).slant, f.v(1).letter_spacing(), f.v(1).bidi), (400.0, 0, 0.0, 0));
+    assert_eq!((f.v(0).weight, f.v(0).slant, f.v(0).letter_spacing(1.0), f.v(0).bidi), (400.0, SLANT_ITALIC, 3.0, 1));
+    assert_eq!((f.v(1).weight, f.v(1).slant, f.v(1).letter_spacing(1.0), f.v(1).bidi), (400.0, 0, 0.0, 0));
     // unicode-bidi は受け継がない
     assert_eq!(f.v(2).bidi, 0);
 }
@@ -703,8 +703,8 @@ fn values_read_from_declarations() {
     let v = |decl: &str| *one(&format!("<text style='{decl}'>a</text>")).v(0);
     // 割合を掛けて有限でなくなる字の間は 0
     let far = v("font-size:1e30px;letter-spacing:1e300%;word-spacing:-1e300%");
-    assert_eq!((far.letter_spacing(), far.word_spacing()), (0.0, 0.0));
-    assert!(v("font-size:16px;letter-spacing:1e300%").letter_spacing() > 1e290 && far.size > 1e20);
+    assert_eq!((far.letter_spacing(1.0), far.word_spacing(1.0)), (0.0, 0.0));
+    assert!(v("font-size:16px;letter-spacing:1e300%").letter_spacing(1.0) > 1e290 && far.size > 1e20);
     for (i, w) in ["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"].iter().enumerate() {
         assert_eq!(usize::from(v(&format!("text-rendering:{w}")).rendering), i, "{w}");
     }
@@ -771,10 +771,10 @@ fn values_read_from_declarations() {
     kinds.dedup();
     assert_eq!(kinds.len(), 6, "{metrics:?}");
     // 長さ：`style` 属性は単位のない数も受ける。em は自分の大きさ、vi は自分の書字の向き
-    assert_eq!((v("letter-spacing:3").letter_spacing(), v("word-spacing:-3").word_spacing()), (3.0, -3.0));
+    assert_eq!((v("letter-spacing:3").letter_spacing(1.0), v("word-spacing:-3").word_spacing(1.0)), (3.0, -3.0));
     let x = v("font-size:10px;letter-spacing:2em;word-spacing:10vi");
-    assert_eq!((x.letter_spacing(), x.word_spacing()), (20.0, 20.0));
-    assert_eq!(v("writing-mode:vertical-rl;letter-spacing:10vi").letter_spacing(), 10.0);
+    assert_eq!((x.letter_spacing(1.0), x.word_spacing(1.0)), (20.0, 20.0));
+    assert_eq!(v("writing-mode:vertical-rl;letter-spacing:10vi").letter_spacing(1.0), 10.0);
 }
 
 /// 並びの単位は、書いた要素自身の値で解く：行の高さ・書字の向き・文字の大きさ。% は入れ子の svg の表示の領域。
@@ -1027,7 +1027,7 @@ fn text_in_use() {
     // 規則は、写した木の中で当て直す（写しの外の祖先を見る規則は効かない）：`text` の祖先・`text`・中の要素
     let all = doc("<style>.a g{letter-spacing:3px}.a text{font-weight:700}.a tspan{font-size:9px}</style>\
          <g class='a'><g id='g'><text>a<tspan>b</tspan></text></g></g><use href='#g'/>");
-    let of = |f: &Flow| (f.v(0).letter_spacing(), f.v(0).weight, f.v(1).size);
+    let of = |f: &Flow| (f.v(0).letter_spacing(1.0), f.v(0).weight, f.v(1).size);
     assert_eq!(all.iter().map(of).collect::<Vec<_>>(), [(3.0, 700.0, 9.0), (0.0, 400.0, 20.0)]);
     // `use` に書いた相対の値は 1 度だけ効く
     let all = doc("<defs><text id='t'>a</text><g id='g'><text>a</text></g></defs>\

@@ -4,7 +4,8 @@
 //! 文書まで手間と確保が増える。文字のたどり（`doc::textflow`）だけが、`text` に着いたときに祖先の分から求める。
 //!
 //! - 長さの決まらない値（書体の並び・feature・軸）は、宣言の場所（[`TextDecl`]）のまま持つ。読むのは組版の前（`style::text` の口）
-//! - 字の間・語の間の % は割合のまま受け継ぎ、使う要素の文字の大きさで解く（[`TextValues::letter_spacing`]。B10。Chrome と同じ）
+//! - 字の間・語の間の % は割合のまま受け継ぎ、使う要素の文字の大きさで解く（[`TextValues::letter_spacing`]。B10）。Chrome は、画面での
+//!   大きさに対する % をユーザー単位として使うので、画面への倍率も掛ける（`em` は掛けない）
 //! - 言語は、いちばん近い `xml:lang` か `lang` の属性の番号（同じ要素に両方あれば `xml:lang`。空なら言語なし）
 //! - 空白の扱いだけは要素の種類（[`Role`]）で決まりが違う：`text` は親から受け継がず、`xml:space` か `collapse` に戻る（Chrome の既定の
 //!   規則。CSS の `white-space` が勝つ）。`xml:space` が効くのは `text` と `tspan` だけ
@@ -193,18 +194,18 @@ impl TextValues {
         }
     }
 
-    /// 字の間（ユーザー単位）。
-    pub(crate) fn letter_spacing(&self) -> f64 {
-        self.spacing(self.letter, self.letter_pct)
+    /// 字の間（ユーザー単位。`screen` は % の値に掛ける、画面への倍率）。
+    pub(crate) fn letter_spacing(&self, screen: f64) -> f64 {
+        self.spacing(self.letter, self.letter_pct, screen)
     }
 
-    /// 語の間（ユーザー単位）。
-    pub(crate) fn word_spacing(&self) -> f64 {
-        self.spacing(self.word, self.word_pct)
+    /// 語の間（ユーザー単位。`screen` は [`TextValues::letter_spacing`] と同じ）。
+    pub(crate) fn word_spacing(&self, screen: f64) -> f64 {
+        self.spacing(self.word, self.word_pct, screen)
     }
 
-    fn spacing(&self, v: f64, pct: u8) -> f64 {
-        let v = if pct != 0 { v * self.size / 100.0 } else { v };
+    fn spacing(&self, v: f64, pct: u8, screen: f64) -> f64 {
+        let v = if pct != 0 { v * (self.size * screen) / 100.0 } else { v };
         if v.is_finite() { v } else { 0.0 }
     }
 

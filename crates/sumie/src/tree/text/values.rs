@@ -26,7 +26,7 @@ use crate::text::input::{
     AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
     TextRendering, TextStyle, variants,
 };
-use crate::text::layout::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan};
+use crate::text::layout::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, usable_scale};
 
 /// 書体の名前の範囲（[`TextStyle::names`]・[`TextStyle::name_ends`]）。
 #[repr(C)]
@@ -247,14 +247,19 @@ impl<'b> ValueStore<'b> {
         }
     }
 
-    /// `text` 1 つ分の値を写す。
-    pub(super) fn copy_text(&mut self, d: &Document<'_>, flow: &TextFlow<'_>) -> Result<TextRows<'b>, Error> {
+    /// `text` 1 つ分の値を写す（`scale` は画面への倍率。[`PlaceInput::scale`]）。
+    pub(super) fn copy_text(
+        &mut self,
+        d: &Document<'_>,
+        flow: &TextFlow<'_>,
+        scale: f64,
+    ) -> Result<TextRows<'b>, Error> {
         let budget = self.budget;
         let mut styles = MVec::with_capacity(budget, flow.values.len())?;
         let mut style_nos = MVec::with_capacity(budget, flow.values.len())?;
         let mut borrowed = MVec::new(budget);
         for (i, v) in (0u32..).zip(flow.values.as_slice()) {
-            let style = self.copy_style(d, v)?;
+            let style = self.copy_style(d, v, scale)?;
             // 受け継ぐ数は、書いた要素の値の組で決まる
             let mut owner = u32::MAX;
             if v.adjust_from != 0 && v.adjust_owner != i {
@@ -301,13 +306,21 @@ impl<'b> ValueStore<'b> {
         }
     }
 
-    fn copy_style(&mut self, d: &Document<'_>, v: &TextValues) -> Result<TextStyle, Error> {
+    fn copy_style(&mut self, d: &Document<'_>, v: &TextValues, scale: f64) -> Result<TextStyle, Error> {
         let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
         let NameRanges { names, ends } = self.copy_families(&bufs, &v.family, &d.fonts)?;
         let axes = self.axis_values(&bufs, &v.variations)?;
         let features = self.feature_values(&bufs, &v.features)?;
         let lang = self.copy_lang(v.lang_attr(), v.lang(&d.xml, d.input))?;
         let [synth_weight, synth_style, synth_caps] = v.synth.map(|s| s != 0);
+        let rendering = match v.rendering {
+            1 => TextRendering::OptimizeSpeed,
+            2 => TextRendering::OptimizeLegibility,
+            3 => TextRendering::GeometricPrecision,
+            _ => TextRendering::Auto,
+        };
+        // 画面の大きさで組む字だけ、% の字の間に倍率が掛かる
+        let screen = if rendering == TextRendering::GeometricPrecision { 1.0 } else { usable_scale(scale) };
         Ok(TextStyle {
             names,
             name_ends: ends,
@@ -318,8 +331,8 @@ impl<'b> ValueStore<'b> {
             stretch: v.stretch,
             angle: v.angle,
             size: v.size,
-            letter_spacing: v.letter_spacing(),
-            word_spacing: v.word_spacing(),
+            letter_spacing: v.letter_spacing(screen),
+            word_spacing: v.word_spacing(screen),
             adjust: v.adjust,
             variants: variant_bits(v.variant),
             posture: match v.slant {
@@ -341,12 +354,7 @@ impl<'b> ValueStore<'b> {
                 text::CAPS_TITLING => CapsVariant::TitlingCaps,
                 _ => CapsVariant::Normal,
             },
-            rendering: match v.rendering {
-                1 => TextRendering::OptimizeSpeed,
-                2 => TextRendering::OptimizeLegibility,
-                3 => TextRendering::GeometricPrecision,
-                _ => TextRendering::Auto,
-            },
+            rendering,
             trim: match v.trim {
                 text::TRIM_SPACE_ALL => SpacingTrim::SpaceAll,
                 text::TRIM_START => SpacingTrim::TrimStart,
