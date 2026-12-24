@@ -26,12 +26,15 @@ use crate::{FontKey, FontLimits, FontSet, FontSource, Limits, Resources};
 
 /// Noto Sans（1 em は 1000。上 1069・下 293）など。
 fn fonts(names: &[&str]) -> FontSet {
+    fonts_and(names, &[])
+}
+
+/// 置いてある書体（`tests/fonts/resvg/` の名前か、`../made/` からの名前）と、組み立てた書体。
+fn fonts_and(names: &[&str], made: &[Vec<u8>]) -> FontSet {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/");
-    let read = |(k, n): (u8, &&str)| FontSource {
-        key: FontKey([k; 32]),
-        data: Arc::new(std::fs::read(format!("{dir}{n}.ttf")).unwrap()),
-    };
-    let sources: Vec<FontSource> = (0u8..).zip(names).map(read).collect();
+    let files = names.iter().map(|n| std::fs::read(format!("{dir}{n}.ttf")).unwrap()).chain(made.iter().cloned());
+    let sources: Vec<FontSource> =
+        (0u8..).zip(files).map(|(k, data)| FontSource { key: FontKey([k; 32]), data: Arc::new(data) }).collect();
     FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap()
 }
 
@@ -1236,9 +1239,11 @@ fn a_document_is_the_sum_of_its_texts() {
 /// 組んだ `text` の覚えの鍵は、形を決めるものを 1 つも落とさない：似た 2 つを並べても、後ろのものは、それだけの木と同じ。
 #[test]
 fn known_blocks_are_told_apart() {
+    use sumie_testkit::font_gen::{Segment4, cmap, cmap4, named_font};
     let t = |attrs: &str, body: &str| format!("<text y='50' {attrs}>{body}</text>");
     let scaled = |k: &str| format!("<g transform='scale({k})'>{}</g>", t("", "abc"));
     let small = |body: String| format!("<g transform='scale(1.37)'>{body}</g>");
+    let half = |style: &str| t(&format!("font-family='Sumie Test Halt' style='{style}'"), "」「漢）（字」。「");
     let flex = |style: &str| t(&format!("font-family='Roboto Flex' style='{style}'"), "o");
     let pairs = [
         (scaled("1"), scaled("3.7")),
@@ -1280,10 +1285,13 @@ fn known_blocks_are_told_apart() {
         (t("font-variant='small-caps'", "abc"), t("", "abc")),
         (
             t("font-variant='small-caps' font-family='&quot;Mplus 1p&quot;'", "abc"),
-            t("font-variant='small-caps' font-family='&quot;Mplus 1p&quot;' style='font-synthesis:none'", "abc"),
+            t(
+                "font-variant='small-caps' font-family='&quot;Mplus 1p&quot;' style='font-synthesis-small-caps:none'",
+                "abc",
+            ),
         ),
-        (t("font-weight='700'", "abc"), t("font-weight='700' style='font-synthesis:none'", "abc")),
-        (t("font-style='italic'", "abc"), t("font-style='italic' style='font-synthesis:none'", "abc")),
+        (t("font-weight='700'", "abc"), t("font-weight='700' style='font-synthesis-weight:none'", "abc")),
+        (t("font-style='italic'", "abc"), t("font-style='italic' style='font-synthesis-style:none'", "abc")),
         (
             small(t("font-size='9.777'", "abc")),
             small(t("font-size='9.777' text-rendering='geometricPrecision'", "abc")),
@@ -1295,16 +1303,18 @@ fn known_blocks_are_told_apart() {
         (flex("font-style:oblique 10deg"), flex("font-style:oblique 5deg")),
         (t("lang='ja'", "\u{76f4}"), t("lang='zh-Hans'", "\u{76f4}")),
         (t("", "AVAV"), t("style='font-kerning:none'", "AVAV")),
-        (t("", "ffi"), t("style='font-feature-settings:&quot;liga&quot; 0'", "ffi")),
-        (t("", "ffi"), t("style='font-variant-ligatures:none'", "ffi")),
-        (
-            t("font-family='&quot;Mplus 1p&quot;'", "「あ」（い）"),
-            t("font-family='&quot;Mplus 1p&quot;' style='text-spacing-trim:space-all'", "「あ」（い）"),
-        ),
+        (t("", "120"), t("style='font-feature-settings:&quot;onum&quot;'", "120")),
+        (t("", "120"), t("style='font-variant-numeric:oldstyle-nums'", "120")),
+        (half(""), half("text-spacing-trim:space-all")),
     ];
-    let set = fonts(&["NotoSans-Regular", "MPLUS1p-Regular", "RobotoFlex.subset", "NotoSansMalayalam-Regular"]);
-    // 和文と簡体字の代わりの書体は、違う家にする
-    let style = StyleDefaults { fallback_ja: &["Mplus 1p"], fallback_zh_hans: &["Source Sans Pro"], ..STYLE };
+    // 和文と簡体字の代わりの書体は、同じ字を違う送りで持つ、違う家
+    let han = |family: &str, delta: u16| {
+        let map = cmap4(&[Segment4::new(0x76f4, 0x76f4, delta), Segment4::new(0xffff, 0xffff, 1)]);
+        named_font(family, "Regular", 400).table(b"cmap", cmap(&[(3, 1, map)])).build()
+    };
+    let names = ["NotoSans-Regular", "MPLUS1p-Regular", "RobotoFlex.subset", "../made/SumieTestHalt-Regular"];
+    let set = fonts_and(&names, &[han("Ja Han", 0x890d), han("Hans Han", 0x890f)]);
+    let style = StyleDefaults { fallback_ja: &["Ja Han"], fallback_zh_hans: &["Hans Han"], ..STYLE };
     let made = |body: &str| {
         let src = svg(body);
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style, ..ParseOptions::DEFAULT }, &Never).unwrap();
