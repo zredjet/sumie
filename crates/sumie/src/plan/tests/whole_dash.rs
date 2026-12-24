@@ -514,6 +514,14 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     // 短い線分のあとに曲線で始まる部分は、曲線の始めの向き
     let dashed = |s: &str| wide(&format!("M20 20{s}c0 5 7 5 7 0"), "100 1");
     assert!(furthest(&dashed("h.00005"), &dashed("")) <= 2);
+    // 角のすぐ手前で始まって曲線の中で終わる短い部分も
+    for cap in ["butt", "square"] {
+        let into = |gap: &str| {
+            let at = format!("stroke-width=\"12\" stroke-linecap=\"{cap}\" stroke-dasharray=\"10 {gap} 1 500\"");
+            path("M10 15H37c0 9 9 9 12 0", &at, "")
+        };
+        assert!(furthest(&into("16.99997"), &into("17")) <= 8, "{cap}");
+    }
     // 残した短い線分のすぐ先で終わる部分は、その線分の向きで終わる
     let ends = path(
         "M10 15H36.99996l.00005 .00006V45",
