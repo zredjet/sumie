@@ -32,7 +32,6 @@ use crate::mem::Plain;
 /// 輪郭の番号（輪郭の表の添字。表の鍵は `font::OutlineKey`。T が付ける）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code, reason = "T が付け、P が読む")]
 pub(crate) struct OutlineNo(pub(crate) u32);
 
 impl Plain for OutlineNo {}
@@ -41,7 +40,6 @@ impl Plain for OutlineNo {}
 /// 変形は別の表で共有する（輪郭は 1 em の座標なので、書体の upem は入らない）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[allow(dead_code, reason = "T が付け、P が読む")]
 pub(crate) struct LinearNo(pub(crate) u32);
 
 impl Plain for LinearNo {}
@@ -49,7 +47,6 @@ impl Plain for LinearNo {}
 /// 字形の項目：木の「字形の並び」の節に入る 1 つ。輪郭（1 em の座標）に線形の変形を掛け、原点（節のユーザー単位）に置く。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code, reason = "L の位置から T が作り、P が描く")]
 pub(crate) struct GlyphItem {
     pub(crate) outline: OutlineNo,
     pub(crate) linear: LinearNo,
