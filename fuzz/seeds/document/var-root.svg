@@ -1,0 +1,1 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="var(--w)" height="var(--h,3em)" viewBox="0 0 9 9"><style>:root{--w:70px;font-size:var(--s,9px)}@media (max-width:5px){svg{--w:4em}}@supports (fill:var(--x)){path{fill:var(--o,re\64)}}</style><path d="M0 0H9V9Z"/></svg>

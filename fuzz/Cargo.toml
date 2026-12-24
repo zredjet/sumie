@@ -234,3 +234,13 @@ bench = false
 # X1（弧長と、道の上の置き方）
 
 # V1（縦の書体の表）
+
+# M7 の対象（単位ごとに、自分の見出しの下に足す）
+
+# V（`var()` の展開を、素朴な版と照らす）
+[[bin]]
+name = "subst"
+path = "fuzz_targets/subst.rs"
+test = false
+doc = false
+bench = false

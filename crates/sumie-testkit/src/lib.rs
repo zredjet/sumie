@@ -13,6 +13,7 @@
 //! - [`font_gen`]：小さな書体の組み立て器（M5。試験とファズの種）
 //! - [`text_bombs`]：文字の爆弾と、文字の計測の入力（M5 の単位 R。`gen-heavy` と `tests/attacks_text.rs`）
 //! - [`text_gen`]：文字のある文書と書体の集まりの生成器（ファズの `text` と試験。M5 の単位 T）
+//! - [`var_gen`]：`var()` のある SVG と、値を直に書いた同じ絵の SVG の組（ファズの `subst` と試験。M7 の単位 V）
 //! - [`png_stored`]：無圧縮の PNG だけを読み書きする試験の画像のデコーダ（M3 の C7。ADR-172）
 
 #[cfg(feature = "count-alloc")]
@@ -28,3 +29,4 @@ pub mod stack;
 pub mod svg_gen;
 pub mod text_bombs;
 pub mod text_gen;
+pub mod var_gen;

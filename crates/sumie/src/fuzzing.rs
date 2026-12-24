@@ -1986,6 +1986,26 @@ pub fn render_ops_limited(
     }
 }
 
+/// 2 つの文書の絵が 1 画素も違わない（`var()` のある文書と、値を直に書いた文書。`sumie_testkit::var_gen`。M7 の単位 V）。小さな
+/// 文書なので、どちらも断らずに描けるはず。
+pub fn same_pixels(a: &[u8], b: &[u8]) -> Check {
+    let (budget, res) = (Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never), fuzz_resources());
+    let mut m = Live::default();
+    let mut draw = |svg: &[u8]| {
+        let tree = render_ops_tree(svg, &res, &FUZZ_LIMITS, &mut m).map_err(|e| e.unwrap_or("断った"))?;
+        let opts = crate::plan::RenderOptions { scale: 1.0, limits: FUZZ_RENDER_LIMITS };
+        let plan = tree.plan(&opts, &Never).map_err(|_| "計画を断った")?;
+        let rect = crate::render::PixelRect { x: 0, y: 0, width: plan.width, height: plan.height };
+        let (est, _) = region_est(&plan, rect, &mut m).map_err(|_| "範囲の見積もりが断った")?;
+        draw_rect(&plan, rect, &budget, &est, &mut m, 0)
+    };
+    match (draw(a), draw(b)) {
+        (Ok(x), Ok(y)) if x.as_slice() == y.as_slice() => Check::Ok,
+        (Ok(_), Ok(_)) => Check::Violation("値を直に書いた文書と画素が違う"),
+        (Err(e), _) | (_, Err(e)) => Check::Violation(e),
+    }
+}
+
 /// 計画の範囲 `rect` の見積もり。見積もりの段の実際の山と確保の合計・回数を `m` に足し（filter の層の置き場。M4 の単位 D2）、
 /// 勘定が崩れたか（1 回の払い・返しすぎ）を添える。
 fn region_est(

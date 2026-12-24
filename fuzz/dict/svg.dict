@@ -285,3 +285,8 @@
 " dx=\"1 2%,3em\""
 " xml:lang=\"tr\""
 " xml:space=\"preserve\""
+" style=\"--a:var(--b);--b:red\""
+"var(--a)"
+"var(--a,"
+"--a:"
+"revert-layer"
