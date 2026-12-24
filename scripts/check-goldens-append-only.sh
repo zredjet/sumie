@@ -45,6 +45,13 @@ versioned() {
   return 1
 }
 
+# holds <c> <f>：コミット <c> にファイル <f> があるか。0 はある、1 はない、2 は読めない（物の欠けた clone。「ない」と読まない）
+holds() {
+  local row
+  row="$(git ls-tree --name-only "$1" "$2")" || return 2
+  [[ -n "$row" ]]
+}
+
 current_version() {
   version_of < crates/sumie/src/lib.rs
 }
@@ -197,11 +204,11 @@ keeps_lines() {
 #   - 今の版とそれより新しい版：どれか 1 つの親の追記で、ほかの親の行も全部残す（両方の枝が追記したあとの合わせ）。ほかの親の頭になっている親
 #     （追記する前から出た枝）への追記は数えない（ほかの親の行の間に挟めてしまう）
 #   - 古い版：今の版と同じ版の親と、まったく同じ。ほかの親の行も消さない（枝だけが古い版に追記していたら、どう合わせても
-#     通らない。枝を rebase して、新しい版のファイルに足す）
+#     通らない。枝を rebase して、新しい版のファイルに足す。枝が版を上げたあとで、main が古い版に追記したときも同じ）
 #   - 版 0 は、その親とこのコミットの両方で今の版が 0（凍結の前）なら見ない
 # 親が 1 つなら、今の版は追記だけ、古い版は同じ、という決まりになる。
 history_of() {
-  local c="$1" vc="$2" f="$3" p q vp vn n m bad=0 seen=0 kept=0 inner old new other short
+  local c="$1" vc="$2" f="$3" p q vp vn n m bad=0 got seen=0 kept=0 inner old new other short
   shift 3
   short="$(git rev-parse --short "$c")"
   vn="${f##*-v}"
@@ -209,14 +216,19 @@ history_of() {
   old="$(mktemp)"
   new="$(mktemp)"
   other="$(mktemp)"
-  if git cat-file -e "$c:$f" 2>/dev/null; then
-    git show "$c:$f" > "$new" || bad=2
-  else
-    rm -f "$new"
-  fi
+  got=0
+  holds "$c" "$f" || got=$?
+  case "$got" in
+    0) git show "$c:$f" > "$new" || bad=2 ;;
+    1) rm -f "$new" ;;
+    *) bad=2 ;;
+  esac
   for p in "$@"; do
     [[ "$bad" == 0 ]] || break
-    git cat-file -e "$p:$f" 2>/dev/null || continue
+    got=0
+    holds "$p" "$f" || got=$?
+    [[ "$got" == 1 ]] && continue
+    [[ "$got" == 0 ]] || { bad=2; break; }
     vp="$(version_at "$p")"
     [[ "$vp" == ERR ]] && vp=0
     (( vn == 0 && vp == 0 && vc == 0 )) && continue
@@ -261,7 +273,7 @@ history_of() {
 
 # history：版のファイルに触れたすべてのコミットと、すべての合わせのコミットを、すべての親と比べる（[history_of]）。
 history_check() {
-  local bad=0 got=0 c p f vc parents commits
+  local bad=0 got=0 c p f vc parents commits files
   version_order || got=$?
   [[ "$got" == 2 ]] && return 2
   [[ "$got" == 0 ]] || bad=1
@@ -272,7 +284,9 @@ history_check() {
     [[ -z "$parents" ]] && continue
     vc="$(version_at "$c")"
     [[ "$vc" == ERR ]] && vc=0 # 読めないことは version_order が誤りにする
+    files="$(for p in $parents; do git diff --no-renames --name-only "$p" "$c" -- "$dir/" || exit 2; done | sort -u)" || return 2
     while IFS= read -r f; do
+      [[ -z "$f" ]] && continue
       got=0
       versioned "${f##*/}" || got=$?
       if [[ "$got" == 2 ]]; then
@@ -285,7 +299,7 @@ history_check() {
       history_of "$c" "$vc" "$f" $parents || got=$?
       [[ "$got" == 2 ]] && return 2
       [[ "$got" == 0 ]] || bad=1
-    done < <(for p in $parents; do git diff --no-renames --name-only "$p" "$c" -- "$dir/"; done | sort -u)
+    done <<< "$files"
   done <<< "$commits"
   return "$bad"
 }
@@ -453,6 +467,15 @@ self_test_of() {
     printf '{"name":"Z"}\n' > "$dir/$kind-v2.jsonl"
     git commit -qam rewrite
     if history_check 2>/dev/null; then echo "self-test（$kind）：履歴の書き換えを見逃した" >&2; exit 1; fi
+    # 親の中身の物が欠けていたら、「親にはない」と読まずに 2 で断る
+    local lost
+    lost="$(git rev-parse "HEAD~1:$f")"
+    lost=".git/objects/${lost:0:2}/${lost:2}"
+    mv "$lost" "$lost.away"
+    got=0
+    history_check 2>/dev/null || got=$?
+    mv "$lost.away" "$lost"
+    if [[ "$got" != 2 ]]; then echo "self-test（$kind）：親の物が欠けた履歴の結果が $got" >&2; exit 1; fi
     git reset -q --hard HEAD~1
     git rm -q "$dir/$kind-v1.jsonl"
     git commit -qm delete
