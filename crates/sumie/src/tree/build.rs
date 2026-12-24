@@ -1369,6 +1369,11 @@ fn open_apart(out: &mut Out<'_>, o: Open) -> Result<(), Error> {
     if out.lit.need > 0 { lit::apart(out) } else { Ok(()) }
 }
 
+/// 箱が原点の点か。
+fn at_origin(b: &Rect) -> bool {
+    [b.x0, b.y0, b.x1, b.y1].iter().all(|&x| x == 0.0)
+}
+
 /// 閉じた要素 `o` に外接矩形があるか（親の箱に足すか）。親 `p` に印を付ける。
 ///
 /// Chrome は入れ物の箱を、きっかけになる子があるときだけ計算する：描く要素（形のないものも）・変形のある入れ物・箱が原点の点でないか、
@@ -1387,10 +1392,8 @@ fn pass_box(d: &Document<'_>, o: &Open, p: &mut Open) -> bool {
                 b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path" | b"image" | b"text"
             )
     });
-    let b = &o.bbox;
-    let origin = b.x0 == 0.0 && b.y0 == 0.0 && b.x1 == 0.0 && b.y1 == 0.0;
     let boxed = o.vall & VALL_BOXED != 0 && (drawn || o.vall & VALL_TOUCHED != 0);
-    if drawn || o.ctm_children != p.ctm_children || boxed && (!origin || o.vall & VALL_WIDE != 0) {
+    if drawn || o.ctm_children != p.ctm_children || boxed && (!at_origin(&o.bbox) || o.vall & VALL_WIDE != 0) {
         p.vall |= VALL_TOUCHED;
     }
     if boxed {
@@ -1805,7 +1808,10 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             };
             if boxes {
                 // 写した箱が有限でなければ足さない（NaN・±∞ を木に入れない。その子は、描いても画面に写せない大きさ）
-                let b = map(o.bbox);
+                // 原点の点は、平行移動のない変形で写しても原点（画面への変形を通して写すと、丸めで 0 から外れて [`pass_box`] が見誤る）
+                let (from, onto) = (&o.ctm_children, &p.ctm_children);
+                let stays = at_origin(&o.bbox) && from.e == onto.e && from.f == onto.f && !matches!(to, Some(None));
+                let b = if stays { o.bbox } else { map(o.bbox) };
                 if b.all_finite() {
                     p.bbox = p.bbox.union(&b);
                 }
@@ -2969,9 +2975,9 @@ fn visit(
     {
         o.vall |= VALL_MARKER;
     }
-    // 始め（描く区間があるときだけ）か終わりの marker は、図形の箱を広げる（[`pass_box`]。隠れた図形のものと、中身のない marker は
-    // 見分けない。既知の差）
-    if (!only_moves && mark_targets[0] != crate::xml::NONE || mark_targets[2] != crate::xml::NONE)
+    // 描かれる marker は、図形の箱を広げる（[`pass_box`]）：命令が、終わりの marker は 1 つ、始めは 2 つ、中間は 3 つからあるとき
+    // （隠れた図形のものと、中身のない marker は見分けない。既知の差）
+    if mark_targets.iter().zip([2, 3, 1]).any(|(&t, least)| t != crate::xml::NONE && verbs[1] >= least)
         && let Some(o) = out.open.as_mut_slice().last_mut()
     {
         o.vall |= VALL_WIDE;

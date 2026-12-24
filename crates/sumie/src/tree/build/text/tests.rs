@@ -839,19 +839,20 @@ fn filters_of_empty_boxes_follow_the_origin() {
 /// 0）、字がなく箱を作る要素が中にあれば `text` の座標の原点の点。線の箱には、`text` に線があっても足さない。
 #[test]
 fn texts_without_area_reach_the_boxes_outside() {
-    let of = |body: &str, stroke: bool| {
+    let of_in = |outer: &str, body: &str, stroke: bool| {
         // 線の箱は形の clip-path、外接矩形は箱の割合の clipPath で見る
         let clip = if stroke { "style='clip-path:inset(0) stroke-box'" } else { "clip-path='url(#c)'" };
         let t = tree(&format!(
             "<marker id='m'><path d='M0 0h1v1z'/></marker>\
              <clipPath id='c' clipPathUnits='objectBoundingBox'><path d='M0 0H1V1H0z'/></clipPath>\
-             <g {clip}><rect x='60' y='50' width='40' height='30'/>{body}</g>"
+             <g transform='{outer}'><g {clip}><rect x='60' y='50' width='40' height='30'/>{body}</g></g>"
         ));
         let kind = if stroke { crate::tree::TEMPLATE_SHAPE } else { crate::tree::TEMPLATE_CLIP };
         let e = t.effects.as_slice().iter().find(|e| e.kind == kind).unwrap();
         let b = if stroke { t.nodes.as_slice()[e.template as usize].bounds } else { e.bbox };
         [b.x0, b.y0, b.x1, b.y1]
     };
+    let of = |body: &str, stroke: bool| of_in("", body, stroke);
     let alone = [60.0, 50.0, 100.0, 80.0];
     // 書体の大きさ 10：上 11・下 3
     for (body, want) in [
@@ -899,9 +900,11 @@ fn texts_without_area_reach_the_boxes_outside() {
         ("<g><g display='contents'><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><path d='M0 0z'/></g></g>", alone),
         ("<g><path d='M0 0z'/></g>", [0.0, 0.0, 100.0, 80.0]),
-        // 線か、始め・終わりの marker で広がる図形があれば、原点の点でも外へ伝わる（面積のない `text` の線では伝わらない）
+        // 線か、描かれる marker で広がる図形があれば、原点の点でも外へ伝わる（面積のない `text` の線では伝わらない）
         ("<g><g><path d='M0 0h0' stroke='red' stroke-width='9'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g display='contents'><g><path d='M0 0z' stroke='red'/></g></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><g display='contents'><path d='M0 0z' stroke='red'/></g></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><svg width='70' height='70'><path d='M0 0z' stroke='red'/></svg></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><g><path d='M0 0z' stroke='red'/></g></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><path d='M0 0z' stroke='red' stroke-width='0'/></g></g>", alone),
         ("<g><g><path d='M0 0z' stroke='none' stroke-width='9'/></g></g>", alone),
@@ -909,8 +912,12 @@ fn texts_without_area_reach_the_boxes_outside() {
         ("<g><g><path d='M0 0' marker-start='url(#m)'/></g></g>", alone),
         ("<g><g><path d='M0 0' marker-end='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><path d='M0 0z' marker-mid='url(#m)'/></g></g>", alone),
+        ("<g><g><path d='M0 0h0z' marker-mid='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><polyline points='0,0 0,0' marker-mid='url(#m)'/></g></g>", alone),
+        ("<g><g><polyline points='0,0 0,0 0,0' marker-mid='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M0 0M0 0' marker-start='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><text stroke='red' stroke-width='9'><tspan/></text></g></g>", alone),
-        // どの描く要素の子も数える
+        // どの描く要素の子も数える（`image` は `tree::image` の試験）
         ("<g><rect x='30' y='30' width='9' height='9'/></g>", [30.0, 30.0, 100.0, 80.0]),
         ("<g><circle cx='30' cy='30' r='9'/></g>", [21.0, 21.0, 100.0, 80.0]),
         ("<g><ellipse cx='30' cy='30' rx='9' ry='4'/></g>", [21.0, 26.0, 100.0, 80.0]),
@@ -927,6 +934,15 @@ fn texts_without_area_reach_the_boxes_outside() {
             && !body.contains("\u{ad}a<")
         {
             assert_eq!(of(&lined, true), alone, "{lined}");
+        }
+    }
+    // 平行移動のない変形では、原点の点は原点のまま（画面への変形を通した丸めを受けない）
+    for outer in ["translate(2.1 1.3)", "scale(4.2857) translate(-.9 -3.7)", "rotate(30) translate(2.1 1.3)"] {
+        for x in ["matrix(.94 .3 -.3 .94 0 0)", "rotate(30)", "scale(.3)"] {
+            for dot in ["<path d='M0 0z' T/>", "<text T><tspan/></text>"] {
+                let body = format!("<g><g>{}</g></g>", dot.replace('T', &format!("transform='{x}'")));
+                assert_eq!(of_in(outer, &body, false), alone, "{outer} {body}");
+            }
         }
     }
 }
