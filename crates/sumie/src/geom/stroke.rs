@@ -36,7 +36,9 @@ pub(crate) const JOINT: u8 = 2;
 /// 部分の中の弦から外挿できない。`first_behind`・`last_ahead` は、その角から曲線にそって後ろへ（前へ）出る向きを元の折れ線で
 /// 求めたもの（開いた折れ線だけで使う。単位 1 の 7 回目のレビュー）。`at_vertex` は、破線の部分が区間の頭の角でちょうど
 /// 始まる（前の区間の終わりの境で始まる）こと（[`dash_polyline`] が部分ごとに決める。置き場は持たない）。Chrome はその部分を前の区間の長さ 0 の切れ端から始めるので、細い線は
-/// 始めの点を長さ 0 の区間として延ばす（[`hair_polyline`]。ADR-185）。外形の線は使わない。
+/// 始めの点を長さ 0 の区間として延ばす（[`hair_polyline`]。ADR-185）。外形の線は使わない。`turn_ends` は、端の向きが
+/// 平坦化した弦と大きく離れるとき、端の点のまわりを円弧で回ること（閉じた部分パスを開いた線にするときだけ。弦 1 本になる
+/// 小さな曲線の端の外側が、弦で切れて欠けない。ADR-262）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Poly<'a> {
     pub(crate) pts: &'a [Point],
@@ -46,6 +48,7 @@ pub(crate) struct Poly<'a> {
     pub(crate) first_behind: Option<Point>,
     pub(crate) last_ahead: Option<Point>,
     pub(crate) at_vertex: bool,
+    pub(crate) turn_ends: bool,
 }
 
 impl<'a> Poly<'a> {
@@ -59,6 +62,7 @@ impl<'a> Poly<'a> {
             first_behind: None,
             last_ahead: None,
             at_vertex: false,
+            turn_ends: false,
         }
     }
 
@@ -168,6 +172,7 @@ impl<'b> PolyBuf<'b> {
             first_behind: self.first_behind,
             last_ahead: self.last_ahead,
             at_vertex: false,
+            turn_ends: false,
         }
     }
 
@@ -427,6 +432,26 @@ impl Emit<'_, '_> {
         }
         Ok(())
     }
+
+    /// 左の縁が外側になる回りのとき、点 `c` のまわりを、向き `from` の左の縁の点から向き `to` の左の縁の点（含む）まで円弧で
+    /// 回る（`lead` なら始めの点も出す）。外側は端ごとに片側だけで、角は π まで。両端の点の和は 1 周の円の点 ＋ 3 までなので、
+    /// 見積もりが部分ごとに数える長さ 0 の部分の円の分に収まる（点が 2 つ以上の部分は、その円を描かない）。
+    fn turn(&mut self, pen: &Pen, c: Point, from: Point, to: Point, lead: bool) -> Result<(), Error> {
+        let (cross, dot) = (from.x * to.y - from.y * to.x, from.x * to.x + from.y * to.y);
+        if cross >= 0.0 {
+            return Ok(());
+        }
+        if lead {
+            self.point(add(c, normal(from), pen.half))?;
+        }
+        self.arc(pen, c, normal(from), math::atan2(cross, dot))
+    }
+}
+
+/// 端の向き `tip` と端の弦（向き `d`・長さ `len`）の間で、縁が弦より長く回るか（太さの半分が曲がりの半径を超える）。
+fn tight(pen: &Pen, tip: Point, d: Point, len: f64) -> bool {
+    let (cross, dot) = (tip.x * d.y - tip.y * d.x, tip.x * d.x + tip.y * d.y);
+    dot < 0.0 || 2.0 * pen.half * cross.abs() > len
 }
 
 /// 続く同じ点をまとめた折れ線を `out` に入れ直す（`out` は呼び手の置き場。まとめた点は、どれかが角なら角、内側の点と
@@ -518,7 +543,15 @@ pub(crate) fn stroke_polyline(
         .or_else(|| curve_end_dir(view, true))
         .or_else(|| direction(first, second))
         .unwrap_or(Point::new(1.0, 0.0));
+    // 端の向きと端の弦が大きく離れるとき（[`Poly::turn_ends`]）の、端の弦の向き
+    let bent = |tip: Point, a: Point, b: Point| {
+        direction(a, b).filter(|&c| line.turn_ends && pen.join != Join::None && tight(pen, tip, c, seg_len(a, b)))
+    };
+    let c0 = bent(d0, first, second);
     e.point(add(first, normal(d0), pen.half))?;
+    if let Some(c) = c0 {
+        e.turn(pen, first, d0, c, false)?;
+    }
     for i in 1..n.saturating_sub(1) {
         let (Some(&a), Some(&p), Some(&b)) = (v.get(ring_prev(i, n)), v.get(i), v.get(ring_next(i, n))) else {
             continue;
@@ -530,13 +563,23 @@ pub(crate) fn stroke_polyline(
         .or_else(|| curve_end_dir(view, false))
         .or_else(|| direction(before_last, last))
         .unwrap_or(d0);
+    let cn = bent(dn, before_last, last);
+    if let Some(c) = cn {
+        e.turn(pen, last, c, dn, true)?;
+    }
     cap(&mut e, pen, last, dn)?;
+    if let Some(c) = cn {
+        e.turn(pen, last, neg(dn), neg(c), false)?;
+    }
     for i in (1..n.saturating_sub(1)).rev() {
         let (Some(&a), Some(&p), Some(&b)) = (v.get(ring_next(i, n)), v.get(i), v.get(ring_prev(i, n))) else {
             continue;
         };
         let tan = if pen.join == Join::None { (None, None) } else { corner_tangents(view, i, false, false, budget)? };
         vertex(&mut e, pen, a, p, b, false, view.smooth_at(i), tan)?;
+    }
+    if let Some(c) = c0 {
+        e.turn(pen, first, neg(c), neg(d0), true)?;
     }
     cap(&mut e, pen, first, Point::new(-d0.x, -d0.y))?;
     Ok(())
@@ -1153,8 +1196,13 @@ pub(crate) fn dash_polyline(
         // 描かない）
         if buf.len() > 1 {
             if ends_at_start || (whole_open && !dot) {
-                buf.end_dir = tangent(np.saturating_sub(1), 1.0)?;
-                piece(with_vertex(buf.view(), buf_vertex), false)?;
+                // 両端の向きは、呼び手が求めた始めと終わりの区間の接線（なければ折れ線から）
+                buf.start_dir = line.start_dir.or(buf.start_dir);
+                buf.end_dir = match line.end_dir {
+                    Some(d) => Some(d),
+                    None => tangent(np.saturating_sub(1), 1.0)?,
+                };
+                piece(Poly { turn_ends: true, ..with_vertex(buf.view(), buf_vertex) }, false)?;
             } else {
                 piece(with_vertex(buf.view(), buf_vertex), true)?;
             }

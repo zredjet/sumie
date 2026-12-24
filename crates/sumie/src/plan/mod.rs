@@ -29,7 +29,7 @@ use crate::geom::hairline::{
     hair_curve_flatten, hair_curve_huge, hair_curve_slack, hair_curves, hair_map, hair_piece_count, hair_piece_flatten,
     hair_split,
 };
-use crate::geom::measure::{CURVE_MOST, scale_ratio};
+use crate::geom::measure::scale_ratio;
 use crate::geom::stroke::{
     Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext, hair_polyline,
     stroke_polyline,
@@ -775,10 +775,10 @@ fn count(
                     in_view(&mut c, &seg, 1, t, stroke_space, view, band, flat, reach, budget)?;
                 }
                 // 計画（[`subpaths`]）が短い線分を落とすと、終わりの弦は始めの点へ、閉じの弦は残した点からに動く（見る箱の
-                // 外から中へ・水平から斜めへ変わりうる）ので、動いた弦も数える
+                // 外から中へ・水平から斜めへ変わりうる）ので、動いた弦も数える（残した点が始めの点とまったく同じなら動かない）
                 if stroke {
                     let moved = match tail {
-                        Some((e, start)) if spots.closes(b) => {
+                        Some((e, start)) if spots.kept != b && spots.closes(b) => {
                             Some(chord_ends(&e, start, t, flat, reach, budget)?.last_start)
                         }
                         _ if spots.from(a) != a => Some(if hair { hair_map(t, spots.from(a)) } else { spots.from(a) }),
@@ -789,6 +789,9 @@ fn count(
                         moved_chord(&mut c, from, to)?;
                     }
                 }
+                // 続く閉じ（`zzz…`）で、同じ弦を数え直さない
+                tail = None;
+                spots.begin(b);
                 close_sub(&mut c, &mut sub);
                 continue;
             }
@@ -1869,6 +1872,12 @@ fn bound_node(
         let (k_on, cycle) = if odd { (dashes.len() as u64, 2.0) } else { (half_k, 1.0) };
         // 見えない所を飛ばす前後の余白（合計の 16 倍）の周の数
         let margin: u64 = if odd { 8 } else { 16 };
+        // pathLength のある破線は、計画（[`stroke_edges`]）と同じ測りの比で倍が変わる（ADR-262）。計画も同じ道を同じ倍率で
+        // 測るので、ここで払った手間が計画の払う手間になる
+        let before = budget.work();
+        let coarse =
+            if !dashes.is_empty() && n.path_length > 0.0 { scale_ratio(path, t.column_scale(), budget)? } else { 1.0 };
+        out.plan_work = out.plan_work.saturating_add(budget.work().saturating_sub(before));
         // 描く座標系の 1 周の長さの下限と、歩きの長さの刻みを描く座標系の長さにする倍の上限（要素の座標系で区切る線は
         // 変形の最大の倍 ÷ 最小の倍）（pathLength のない破線。弦ごとのタイルの数え（ADR-191）に使う）
         let mut cycle_dev: Option<(f64, f64)> = None;
@@ -1880,10 +1889,9 @@ fn bound_node(
                 if mode.device && mode.dash_metric.is_none() { mode.space.max_scale() / mode.dash_unit } else { 1.0 };
             // 細い線は計画が倍を歩きの長さで決めうるので、その分の倍を掛ける（ADR-188 (3)）
             let slack = if hair { HAIR_PATH_LENGTH_SLACK } else { 1.0 };
-            // 太い線は、計画と同じ測りの比で倍が変わる（ADR-262）
-            let slack = if mode.device { slack } else { slack / scale_ratio(path, t.column_scale(), budget)? };
-            let all =
-                up(n.path_length * sig * slack / (cycle * total)).saturating_add(s.saturating_mul(2)).saturating_add(1);
+            let all = up(n.path_length * sig * slack / (coarse * cycle * total))
+                .saturating_add(s.saturating_mul(2))
+                .saturating_add(1);
             let all = all.saturating_mul(k_on);
             (all, all)
         } else {
@@ -2123,12 +2131,6 @@ fn bound_node(
             let dash_segs = if dash_pieces > 0 { v.saturating_add(s).saturating_mul(passes) } else { 0 };
             // 道の全体が長方形 1 つかを見る歩き（[`is_lone_rect`]）
             let rect_segs = if dashes.is_empty() { 0 } else { c.segs };
-            // pathLength の倍を決める、道の長さの測りの比（[`scale_ratio`]）
-            let measured = if passes > 1 && !mode.device {
-                c.segs.saturating_mul(cost::OP_STEP).saturating_add(c.curves.saturating_mul(CURVE_MOST))
-            } else {
-                0
-            };
             let joins = if dash_pieces > 0 { v.saturating_add(dash_pieces.saturating_mul(2)) } else { 0 };
             // 位相を進める手間と、区間ごとに見えない所を飛ばす手間（前と後ろで 2 度まで）
             let phase_steps =
@@ -2148,7 +2150,6 @@ fn bound_node(
                 .saturating_add(dedup.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
                 .saturating_add(vertex_calls.saturating_mul(cost::OP_STEP))
                 .saturating_add(rect_segs.saturating_mul(LONE_RECT_STEP))
-                .saturating_add(measured)
                 .saturating_add(dash_segs.saturating_mul(cost::OP_STEP))
                 .saturating_add(joins.saturating_mul(POINT_WORK.saturating_add(cost::OP_STEP)))
                 .saturating_add(phase_steps.saturating_mul(cost::OP_STEP))
@@ -4462,6 +4463,8 @@ pub(crate) fn subpaths(
     // （ADR-99 (2)・ADR-101）。前の区間の終わりの接線と曲線か、部分パスの最初の区間の始めの接線と曲線か
     let mut last: Option<(Point, bool)> = None;
     let mut first: Option<(Point, bool)> = None;
+    // 始めと終わりの区間（閉じた部分パスを、始めの点で始まり終わる開いた線にするときの端の向きに使う）
+    let (mut head, mut tail): (Option<PathSeg>, Option<PathSeg>) = (None, None);
     // 描く区間があったか（長さ 0 の区間だけの部分パスは、点を重ねて長さ 0 の線として渡す）
     let mut drew = false;
     let mut spots = Spots::new(t, &js);
@@ -4490,6 +4493,7 @@ pub(crate) fn subpaths(
                 open = true;
                 last = None;
                 first = None;
+                (head, tail) = (None, None);
                 drew = false;
                 spots.begin(p);
             }
@@ -4520,6 +4524,10 @@ pub(crate) fn subpaths(
                     {
                         poly.set_first_smooth(true);
                     }
+                    // 開いた線にするときの両端の向き：曲線は本当の接線（弦 1 本になる小さな曲線の弦の向きを使わない）
+                    let tip = |s: Option<PathSeg>| s.filter(|s| !crate::geom::nearly_line(s, &js));
+                    poly.start_dir = tip(head).and(first).map(|(d, _)| d);
+                    poly.end_dir = tip(tail).and(start_from).map(|(d, _)| d);
                     // 終わりの点が始めの点と同じ（か、見分けられないほど近い）なら除く（輪の始めの点の印を残す。破線の閉じの
                     // つなぎで角に戻らない）
                     if near || (poly.len() > 1 && poly.pts.last() == poly.pts.as_slice().first()) {
@@ -4549,7 +4557,7 @@ pub(crate) fn subpaths(
                     Spot::First => {
                         // 前の、見分けられないほど短い線分は落とす
                         poly.truncate(1);
-                        (first, last) = (None, None);
+                        (first, last, head) = (None, None, None);
                     }
                     Spot::Keep => {}
                 }
@@ -4567,8 +4575,10 @@ pub(crate) fn subpaths(
                 poly.set_last_smooth(false);
                 if first.is_none() {
                     first = Some((st, curve));
+                    head = Some(seg);
                 }
                 last = Some((et, curve));
+                tail = Some(seg);
             }
         }
     }
@@ -4729,9 +4739,8 @@ fn stroke_edges(
                 total = walk;
             }
         }
-        // 太い線の倍は、倍率 1 の粗い測りの長さで決まる（破線は描く倍率の測りの長さに沿って置く。Chrome と同じ。ADR-262）
-        let coarse = if mode.device { 1.0 } else { scale_ratio(path, t.column_scale(), budget)? };
-        factor = total * coarse / n.path_length;
+        // 倍は、倍率 1 の粗い測りの長さで決まる（破線は描く倍率の測りの長さに沿って置く。Chrome と同じ。ADR-262）
+        factor = total * scale_ratio(path, t.column_scale(), budget)? / n.path_length;
     }
     let dash_scale = factor * mode.dash_unit;
     let StrokeParts { poly, scratch, dashbuf, devbuf, head, dash_scaled, need, grid } = parts;
@@ -4788,6 +4797,8 @@ fn stroke_edges(
             for (i, &p) in line.pts.iter().enumerate() {
                 devbuf.push_flag(stroke_space.apply(p), line.flag_at(i))?;
             }
+            // 端の向きは、線を作る座標系で求めてある
+            (devbuf.start_dir, devbuf.end_dir) = (line.start_dir, line.end_dir);
             stroke_one(
                 devbuf.view(),
                 closed,

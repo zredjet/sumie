@@ -72,9 +72,10 @@ fn the_ratio_tends_to_chords_over_arcs() {
     assert_eq!(ratio("M0 0C.3 .3 -.3 .3 0 0", 1000.0).0, 0.5);
 }
 
-/// 歩数には上限があり、払った手間は見積もりの式の内。
+/// 歩数には上限があり、曲線 1 つの手間は歩数の上限と弧の部分の数の内。
 #[test]
 fn every_curve_is_bounded() {
+    let most = STEP * (u64::from(STEPS) + crate::geom::hairline::HAIR_ARC_PARTS as u64);
     for d in [
         "M0 0C1e9 1e9 -1e9 1e9 1 0",
         "M0 0Q1e30 1e30 1 0",
@@ -85,7 +86,7 @@ fn every_curve_is_bounded() {
         for s in [1e-9, 0.5, 3.0, 1e9] {
             let (r, work) = ratio(d, s);
             assert!((0.5..=2.0).contains(&r), "{d} {s} {r}");
-            assert!(work <= CURVE_MOST + 2 * cost::OP_STEP, "{d} {s} {work}");
+            assert!(work <= most + 2 * cost::OP_STEP, "{d} {s} {work}");
         }
     }
 }

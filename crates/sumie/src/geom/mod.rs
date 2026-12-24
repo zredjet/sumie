@@ -997,6 +997,21 @@ pub(crate) fn seg_tangents(seg: &PathSeg) -> Option<(Point, Point)> {
     }
 }
 
+/// 曲線が、線として描くほど平らか：制御点の弦からの離れが、2 次は弦の長さの √5e-6 倍（0.22%）、3 次は √1e-5 倍（0.32%）まで
+/// （写し `t` のあとの座標で。境は Chrome 159 の出力から。ADR-262）。こういう曲線の端は、接線でなく弦の向き。
+pub(crate) fn nearly_line(seg: &PathSeg, t: &Transform) -> bool {
+    let near = |a: Point, e: Point, c: Point, most: f64| {
+        let (u, v) = (t.apply_vec(Point::new(e.x - a.x, e.y - a.y)), t.apply_vec(Point::new(c.x - a.x, c.y - a.y)));
+        let (len2, cross) = (u.x * u.x + u.y * u.y, v.x * u.y - v.y * u.x);
+        cross * cross <= most * len2 * len2
+    };
+    match *seg {
+        PathSeg::Quad(a, b, e) => near(a, e, b, 5e-6),
+        PathSeg::Cubic(a, b, c, e) => near(a, e, b, 1e-5) && near(a, e, c, 1e-5),
+        _ => false,
+    }
+}
+
 /// 2 つの向きが同じか（1 − cos θ ≤ 2⁻¹²、なす角がおよそ 1.27° 以下。曲線のつなぎ目の滑らかさ。Skia が継ぎ目を作らない
 /// 「ほぼまっすぐ」と同じ。小数を丸めて書いた曲線のつなぎ目の 0.1〜1° のずれを滑らかとみなす。ADR-101）。
 pub(crate) fn same_direction(u: Point, v: Point) -> bool {

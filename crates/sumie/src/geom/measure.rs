@@ -8,7 +8,7 @@
 //!   までの部分に等分し、部分ごとに重みつきの 2 次曲線（conic）の媒介変数で分ける（角で等分すると境が合わない）
 //! - 長さの和は f32 なので、分けて増える長さが和の [`SEEN`] 倍ほどより短ければ、同じ長さになる（ほとんど平らな曲線）
 
-use super::hairline::{HAIR_ARC_PARTS, arc_parts};
+use super::hairline::arc_parts;
 use super::{PathRef, PathSeg, Point, cubic_at, quad_at};
 use crate::budget::Budget;
 use crate::cost;
@@ -25,8 +25,6 @@ const STEP: u64 = cost::OP_STEP.saturating_mul(16);
 /// 曲線 1 つでたどる歩数の上限（弧は部分の分を合わせて）。残りは弦 1 本とみなす（分けて増える長さは、曲線
 /// が大きいほど長さに比べて小さい）。
 const STEPS: u32 = 128;
-/// 曲線 1 つの手間の上限（見積もりに使う）。
-pub(crate) const CURVE_MOST: u64 = STEP.saturating_mul((STEPS as u64).saturating_add(HAIR_ARC_PARTS as u64));
 
 /// 道の長さの、倍率 1 の測りと倍率 `scale` の測りの比（拡大なら 1 以下。1/2〜2）。
 pub(crate) fn scale_ratio(path: PathRef<'_>, scale: f64, budget: &Budget<'_>) -> Result<f64, Error> {

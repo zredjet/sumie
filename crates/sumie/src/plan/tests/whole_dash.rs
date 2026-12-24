@@ -411,6 +411,11 @@ fn the_moved_chords_are_counted() {
         ("M5 5h1M0 -2.499975V-2.500025H400V-50H0z", "stroke-width=\".5\""),
         ("M5 5h1M9 -50L0 -2.999975V-3.000025H400V-50z", ""),
         ("M5 5h1M400 -3.000025V-50H0V-2.999975V-3.000025z", ""),
+        // 変形のある細い線（閉じの始めの点・曲線の終わり・閉じの前）
+        (
+            "M5 5h1M400 -2.500025V-50H0V-2.499975V-2.500025z",
+            "stroke-width=\".5\" transform=\"translate(0 -100) translate(0 100)\"",
+        ),
     ] {
         for dash in ["stroke-dasharray=\".25\"", "stroke-dasharray=\"1 1\" pathLength=\"4000\"", ""] {
             holds(&svg(400, 40, &format!("<path d=\"{d}\" {at} {dash}/>")), &format!("{d} {at} {dash}"));
@@ -498,5 +503,118 @@ fn a_reversal_never_divides_by_the_rounding() {
             }
         }
         assert!(seen > 15);
+    }
+}
+
+/// 測りの倍率は、変形の列の長さの大きい方（傾きのある変形では、変形の最大の倍より小さい）。見積もりも同じ倍率で測る。
+#[test]
+fn the_measure_uses_the_longer_column() {
+    // 下の辺のふくらみ q で、始めの角がつながり始める所（つながるのは、ずれ q/2 × 倍率 が 0.5 を超えるとき）
+    for (wrap, open, joined) in [("skewX(55)", 0.56, 0.6), ("matrix(1 .6 .9 1 -20 -20)", 0.72, 0.8)] {
+        let corner = |q: f64, dash: &str| {
+            let d = format!("M20 20H60V50Q40 {} 20 50z", 50.0 + q);
+            let body = path(&d, &format!("pathLength=\"100\" {dash}"), &format!("transform=\"{wrap}\""));
+            holds(&doc(&body), &body);
+            draw(&body)
+        };
+        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        // つながった絵は、終わりにごく短い破線を足した並びと同じ
+        let at = |q| corner(q, "stroke-dasharray=\"90 10\"");
+        let whole = |q| corner(q, "stroke-dasharray=\"90 9.99 .01 0\"");
+        assert!(near(&at(open), &at(open - 0.02)) < 40, "{wrap}");
+        assert!(near(&at(joined), &at(joined + 0.02)) < 40, "{wrap}");
+        assert!(near(&at(open), &at(joined)) > 200, "{wrap}");
+        assert!(near(&at(joined), &whole(joined)) < 40, "{wrap}");
+    }
+}
+
+/// 見積もりは、動かない弦と、続く閉じを数え足さない。
+#[test]
+fn closes_do_not_count_the_moved_chord_again() {
+    let est = |body: &str| {
+        let src = doc(body);
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        let e = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+        (e.plan.work + e.render.work, t.plan(&RenderOptions::DEFAULT, &Never).is_ok())
+    };
+    // 終わりの点が始めの点からわずかにずれ、閉じの線分を落とす形（1e8 の曲線は平坦化が長く、`z` ごとに数えると、数百個で
+    // 見積もりの手間の上限に届く）。`z` 1 つの分は、道の長さに依らない
+    for (d, at, most) in [
+        ("M10 10H90V90H10V10.00001", "", 2_000),
+        ("M10 50C150 -90 150 190 10 50.00001", "", 6_000),
+        ("M10 50C1e8 -1e8 -1e8 1e8 10 50.00001", "", 16_000),
+        ("M10 10H90V90H10V10.00001", "stroke-width=\".5\"", 100),
+    ] {
+        let of = |n: usize| est(&path(&format!("{d}{}", "z".repeat(n)), at, ""));
+        let ((one, _), (many, drawn)) = (of(1), of(2_001));
+        assert!(drawn && many - one <= 2_000 * most, "{d} {at} {one} {many} {}", (many - one) / 2_000);
+    }
+    // 始めの点にちょうど戻る形は、動く弦がない：わずかにずれて戻る形より、弦 1 つの分少ない
+    for d in ["M10 50C150 -90 150 190 10 50", "M10 50C1e8 -1e8 -1e8 1e8 10 50"] {
+        let ((exact, _), (off, _)) = (est(&path(&format!("{d}z"), "", "")), est(&path(&format!("{d}.00001z"), "", "")));
+        assert!(off - exact > 1_000, "{d} {exact} {off}");
+    }
+}
+
+/// 弦 1 本になるごく小さな角丸の矩形に周より長い破線を付けても、始めの辺がやせない：実線との違いは始めの角のまわりだけ
+/// （端の向きは、角丸の弦の 45° でなく、曲線の接線）。
+#[test]
+fn a_whole_dash_on_tiny_corners_starts_along_the_edge() {
+    for rx in [0.05, 0.3, 0.5] {
+        for w in [4.0f64, 8.0, 16.0] {
+            for (wrap, k) in [("", 1.0), ("transform=\"scale(.05)\"", 20.0)] {
+                let body = |dash: &str| {
+                    let [x, y, bw, bh, r, sw] = [30.0, 25.0, 60.0, 45.0, rx, w].map(|v| v * k);
+                    format!(
+                        "<g {wrap}><rect x=\"{x}\" y=\"{y}\" width=\"{bw}\" height=\"{bh}\" rx=\"{r}\" stroke-width=\"{sw}\" {dash}/></g>"
+                    )
+                };
+                let (dashed, solid) = (body("stroke-dasharray=\"20000\""), body(""));
+                holds(&doc(&dashed), &dashed);
+                for (n, (a, b)) in draw(&dashed).chunks(4).zip(draw(&solid).chunks(4)).enumerate() {
+                    let (x, y) = ((n % 120) as f64 + 0.5 - 30.0, (n / 120) as f64 + 0.5 - 25.0);
+                    if x.abs().max(y.abs()) > w / 2.0 + 1.0 {
+                        assert!(a[3].abs_diff(b[3]) <= 2, "{dashed} {x} {y} {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+    // 両端の接線が弦から大きく離れる小さな曲線の多い道でも、見積もりと範囲の約束を守る
+    for join in ["miter", "round", "bevel"] {
+        let drops: String =
+            (0..300).map(|i| format!("M{} {}q.2 -.2 .1 .3q-.3 .1 -.1 -.3z", 5 + i % 20 * 5, 5 + i / 20 * 6)).collect();
+        let body = path(&drops, &format!("stroke-width=\"4\" stroke-linejoin=\"{join}\" stroke-dasharray=\"900\""), "");
+        holds(&doc(&body), &body);
+    }
+}
+
+/// `pathLength` の倍は、細い線と `non-scaling-stroke` でも同じ粗い測りで決まる（どちらも Chrome 159 の出力から）。粗い測りの
+/// 手間も見積もりに入る。
+#[test]
+fn thin_and_non_scaling_lines_share_the_coarse_measure() {
+    let pie = "M0 0V-16A16 16 0 0 1 16 0z";
+    for (at, s) in [("vector-effect=\"non-scaling-stroke\" stroke-width=\"12\"", 3.0), ("stroke-width=\".2\"", 3.0)] {
+        // 拡大した曲線では、並び 1 周と、次の短い破線の始めが見える
+        let of = |s: f64, dash: &str| {
+            draw(&path(
+                pie,
+                &format!("pathLength=\"100\" {at} stroke-dasharray=\"{dash}\""),
+                &format!("transform=\"translate(30 70) scale({s})\""),
+            ))
+        };
+        let count = |px: &[u8]| px.chunks(4).filter(|p| p[3] > 0).count();
+        assert!(count(&of(s, "0 100 .4 0")) > 0, "{at}");
+        assert_eq!(count(&of(1.0, "0 100 .4 0")), 0, "{at}");
+    }
+    let blobs: String = (0..200).map(|i| format!("M{} 0C1e4 1e4 -1e4 1e4 {i} .5A9 4 30 1 1 {i} 0z", i % 9)).collect();
+    for at in ["stroke-width=\".1\"", "stroke-width=\"2\" vector-effect=\"non-scaling-stroke\"", "stroke-width=\"1\""] {
+        let body = path(
+            &blobs,
+            &format!("{at} pathLength=\"3\" stroke-dasharray=\"2 1\""),
+            "transform=\"translate(60 50) scale(7)\"",
+        );
+        holds(&doc(&body), &body[..80]);
     }
 }

@@ -208,6 +208,32 @@ fn rect_ops() {
     assert_eq!(u.transformed(&t), Rect { x0: -5.0, y0: -1.0, x1: 0.0, y1: 1.0 });
 }
 
+/// 半分まで丸めた矩形の辺は、丸めの誤差の分も逆に戻らない（戻ると、始めの点で始まる破線の端が逆を向く）。
+#[test]
+fn half_rounded_rectangles_never_step_back() {
+    let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &crate::cancel::Never);
+    let mut inexact = 0;
+    for k in 1..400u32 {
+        let (x, w) = (f64::from(k) * 0.1, f64::from(k % 37 + 1) * 0.3);
+        let (rx, ry) = (w / 2.0, (w + 0.7) / 2.0);
+        inexact += u32::from(x + w - rx < x + rx);
+        let (mut verbs, mut coords) = (MVec::new(&budget), MVec::new(&budget));
+        rect(&mut PathWriter::new(&mut verbs, &mut coords), x, x, w, w + 0.7, rx, ry).unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        // 右へ・下へ・左へ・上へ
+        let steps = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)];
+        let lines: Vec<_> = path
+            .segments()
+            .filter_map(|s| if let PathSeg::Line(a, b) = s { Some((b.x - a.x, b.y - a.y)) } else { None })
+            .collect();
+        assert_eq!(lines.len(), 4, "{x} {w}");
+        for ((dx, dy), (sx, sy)) in lines.iter().zip(steps) {
+            assert!(dx * sx >= 0.0 && dy * sy >= 0.0 && dx * sy == 0.0 && dy * sx == 0.0, "{x} {w} {dx} {dy}");
+        }
+    }
+    assert!(inexact > 10, "{inexact}");
+}
+
 /// ほぼ 2 次の 3 次曲線でも極を落とさない（桁の落ちない根の公式。単位 1 の 3 回目のレビュー）。
 #[test]
 fn nearly_quadratic_cubic_bounds() {
