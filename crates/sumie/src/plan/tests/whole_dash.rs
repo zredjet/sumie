@@ -609,6 +609,12 @@ fn a_whole_dash_on_tiny_corners_starts_along_the_edge() {
         let px = draw(&path(&format!("M40 30{d}V80H40z"), "stroke-width=\"16\" stroke-dasharray=\"1000\"", ""));
         assert_eq!(px[(26 * 120 + 37) * 4 + 3] == 0, bare, "{d}");
     }
+    // 終わりの手前が平らな曲線でも、閉じの線分があれば、終わりは閉じの線分の向き
+    for curve in ["Q35 20 30 70", "C34 30 32.03 50 30 70"] {
+        let [a, b] = [curve, "L30 70"]
+            .map(|c| draw(&path(&format!("M90 70V20H35{c}Z"), "stroke-width=\"12\" stroke-dasharray=\"1000\"", "")));
+        assert!(a.iter().zip(&b).all(|(x, y)| x.abs_diff(*y) <= 24), "{curve}");
+    }
     // 両端の接線が弦から大きく離れる小さな曲線の多い道でも、見積もりと範囲の約束を守る
     for join in ["miter", "round", "bevel"] {
         let drops: String =

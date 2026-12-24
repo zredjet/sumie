@@ -4525,13 +4525,13 @@ pub(crate) fn subpaths(
                         poly.set_first_smooth(true);
                     }
                     // 開いた線にするときの両端の向き：曲線は本当の接線（弦 1 本になる小さな曲線の弦の向きを使わない）、線とみなす
-                    // ほど平らな曲線は弦
+                    // ほど平らな曲線は弦。閉じの線分があれば、終わりはその向き
                     let tip = |s: Option<PathSeg>, d: Option<(Point, bool)>| {
                         let s = s?;
                         crate::geom::line_like(&s, &js).or(d.map(|(d, _)| d))
                     };
                     poly.start_dir = tip(head, first);
-                    poly.end_dir = tip(tail, start_from);
+                    poly.end_dir = closing.map(|(v, _)| v).or_else(|| tip(tail, start_from));
                     // 終わりの点が始めの点と同じ（か、見分けられないほど近い）なら除く（輪の始めの点の印を残す。破線の閉じの
                     // つなぎで角に戻らない）
                     if near || (poly.len() > 1 && poly.pts.last() == poly.pts.as_slice().first()) {
