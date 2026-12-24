@@ -1,8 +1,8 @@
 //! 組版の出力：L（位置）が読む、区切りごとの書体と字形の並び。木も計算した値も知らない。
 //!
 //! 字形の送りとずれは、書体の単位の整数（1 em は [`ShapedRun::em`]）のまま渡す。画面の px にして足すのは L（`text::layout`）で、送りを 1 つずつ
-//! 丸めてから足す（architecture.md §7.2 の L。Chrome 159 の実測）。1 em の大きさも L が決める（`layout::RunLook::size`。文字の大きさ ×
-//! [`ShapedRun::scale`] を、画面の px で切り捨てたり四捨五入したりしたもの）。
+//! 丸めてから足す（architecture.md §7.2 の L。Chrome 159 の実測）。1 em の大きさも L が決める（`layout::RunLook::size`。文字の大きさに、
+//! 画面への倍率・[`ShapedRun::scale`] の順に掛け、切り捨てたり四捨五入したりしたもの）。
 
 use super::buffer::GlyphPos;
 use super::input::TextRange;
