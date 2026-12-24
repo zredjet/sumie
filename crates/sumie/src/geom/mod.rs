@@ -98,6 +98,12 @@ impl Transform {
     pub(crate) fn max_scale(&self) -> f64 {
         max_singular(self.a, self.c, self.b, self.d)
     }
+
+    /// 列（x の向き・y の向きの単位の写し）の長さの大きい方。Chrome が線と破線の細かさを決める倍率（Chrome 159 の出力から。
+    /// 回転では変わらず、縦横の倍率が違えば大きい方。ADR-262）。
+    pub(crate) fn column_scale(&self) -> f64 {
+        math::max(math::hypot(self.a, self.b), math::hypot(self.c, self.d))
+    }
 }
 
 /// 変形の並びを Chrome の丸めで積む（照明の中身の箱の縁を画素まで合わせる。M4 の単位 E2d。ADR-215 (3)(イ)）：拡大と移動だけのうちは

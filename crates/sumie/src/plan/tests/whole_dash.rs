@@ -291,6 +291,51 @@ fn furthest(a: &str, b: &str) -> u8 {
     draw(a).iter().zip(draw(b)).map(|(x, y)| x.abs_diff(y)).max().unwrap()
 }
 
+/// 閉じの線分を落とす境は、線を作る座標系の x と y の差 × 変形の列の長さの大きい方：回しても傾けても、画面の差でなく要素の
+/// 座標系の差で決まる。`non-scaling-stroke` は画面の差。f32 で同じ座標も落とす（どれも Chrome 159 の出力から）。
+#[test]
+fn the_closing_line_is_measured_before_turning() {
+    let nss = "vector-effect=\"non-scaling-stroke\"";
+    // 1/16384 ÷ .8 = 7.63e-5
+    for (wrap, at, y, dropped) in [
+        ("translate(60 50) rotate(45) scale(.8)", "", 7.5e-5, true),
+        ("translate(60 50) rotate(45) scale(.8)", "", 1e-4, false),
+        ("translate(60 50) rotate(45) scale(.8)", nss, 7.5e-5, true),
+        ("translate(60 50) rotate(45) scale(.8)", nss, 1e-4, true),
+        ("translate(60 50) scale(.8)", nss, 1e-4, false),
+        ("translate(60 50) scale(.8 .1)", "", 1e-4, false),
+        ("translate(60 50) scale(.5 .1)", "", 1e-4, true),
+        // 列の長さは .721 と 1.556（いちばん伸びる向きの倍率は 1 と 1.76）
+        ("translate(60 50) scale(1 .2) rotate(45)", "", 8e-5, true),
+        ("translate(60 50) scale(1 .2) rotate(45)", "", 9e-5, false),
+        ("translate(60 50) skewX(50)", "", 3.7e-5, true),
+        ("translate(60 50) skewX(50)", "", 4e-5, false),
+    ] {
+        let wrap = format!("transform=\"{wrap}\"");
+        let [a, b] =
+            [format!("M0 -20l17 34h-34L0 {}z", y - 20.0), "M0 -20l17 34h-34z".into()].map(|d| path(&d, at, &wrap));
+        assert_eq!(furthest(&a, &b) <= 1, dropped, "{wrap} {at} {y}");
+    }
+    let wrap = "transform=\"scale(1000) translate(-12.04 -4.28)\"";
+    let [a, b] = ["M12.1 4.3L12.14 4.36H12.06L12.1000004 4.3z", "M12.1 4.3L12.14 4.36H12.06z"]
+        .map(|d| path(d, "stroke-width=\".01\"", wrap));
+    assert!(furthest(&a, &b) <= 1);
+}
+
+/// 全体が見分けられないほど小さい四角は、閉じの線分を落とさない（落とすと三角になり、miter の先が出る）。
+#[test]
+fn a_speck_keeps_its_closing_line() {
+    let dot = path("M55 35H65V45H55z", "fill=\"#000\" stroke=\"none\"", "");
+    let nss = "vector-effect=\"non-scaling-stroke\" stroke-width=\"10\"";
+    for a in [
+        path("M60 40h.00003v.00003h-.00003z", "stroke-width=\"10\"", ""),
+        path("M60 40h.0000001v.0000001h-.0000001z", "stroke-width=\"10\" stroke-linecap=\"square\"", ""),
+        path("M0 0H10V10H0z", nss, "transform=\"translate(60 40) scale(1e-06)\""),
+    ] {
+        assert!(furthest(&a, &dot) <= 2, "{a}");
+    }
+}
+
 /// つぶれた始めの区間のあとの、長さ 0 の破線：終わりの端は、つぶれた区間でなく閉じの区間の向き。
 #[test]
 fn a_leading_speck_does_not_turn_the_last_cap() {
@@ -298,6 +343,45 @@ fn a_leading_speck_does_not_turn_the_last_cap() {
         let at = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"0 5 1000 7\"");
         let [a, b] = ["M30 20v.0000001L90 30L50 80z", "M30 20L90 30L50 80z"].map(|d| path(d, &at, ""));
         assert!(furthest(&a, &b) <= 4, "{cap}");
+    }
+}
+
+/// 閉じの線分を落とすと、終わりの弦が始めの点へ動く：見る箱の外から中へ入っても、水平から斜めへ変わっても、計画と描く段の
+/// 手間は見積もりの内。
+#[test]
+fn the_moved_last_chord_is_counted() {
+    let svg = |w: u32, h: u32, body: &str| {
+        format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\" stroke-linejoin=\"bevel\">{body}</svg>"
+        )
+    };
+    // 破線の辺が見る箱の外から中へ（線分・曲線・細い線）
+    for (d, at) in [
+        ("M5 5h1M0 -2.999975V-50H400V-3.000025H0z", ""),
+        ("M5 5h1M0 -2.999975V-50H400V-3.000025Q200 -3.000025 0 -3.000025z", ""),
+        ("M5 5h1M0 -2.499975V-50H400V-2.500025H0z", "stroke-width=\".5\""),
+    ] {
+        for dash in ["stroke-dasharray=\".25\"", "stroke-dasharray=\"1 1\" pathLength=\"4000\"", ""] {
+            holds(&svg(400, 40, &format!("<path d=\"{d}\" {at} {dash}/>")), &format!("{d} {at} {dash}"));
+        }
+    }
+    // 水平から斜めへ（縁の y が固定小数の丸めの境）
+    let ring = "M0 10.001978125V11H4000V10.001928125H0z".repeat(200);
+    let src = svg(4000, 40, &format!("<path d=\"{ring}\"/>"));
+    holds(&src, "水平");
+    let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+    let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+    let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap().render.work;
+    let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
+    let all = crate::render::PixelRect { x: 0, y: 0, width: 4000, height: 40 };
+    let real = plan.estimate_region(all, &Never).unwrap().work;
+    assert!(est >= real, "{est} {real}");
+    // f32 で同じ座標（描く画素では 20 画素ほど離れる）
+    for dash in ["", "stroke-dasharray=\"1\""] {
+        let body = format!(
+            "<g transform=\"scale(16) translate(0 -16777216)\"><path stroke-width=\".5\" d=\"M1 16777217.35V16777219H11V16777216.6H1z\" {dash}/></g>"
+        );
+        holds(&svg(200, 80, &body), dash);
     }
 }
 

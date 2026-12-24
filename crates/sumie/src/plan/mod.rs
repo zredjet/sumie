@@ -711,6 +711,8 @@ fn count(
         c.ext_x1 = math::max(c.ext_x1, d.x1 + mx);
         c.ext_y1 = math::max(c.ext_y1, d.y1 + my);
     };
+    // 部分パスの最後の、長さのある区間（閉じの線分を落とすとき、終わりの弦が始めの点へ動く分を数える）
+    let mut tail: Option<PathSeg> = None;
     let mut it = path.segments();
     while let Some(seg) = it.next() {
         let curve = matches!(seg, PathSeg::Quad(..) | PathSeg::Cubic(..) | PathSeg::ArcTo(..));
@@ -739,6 +741,7 @@ fn count(
                     }
                 }
                 implicit_close(&mut c, sub_end, sub_start);
+                tail = None;
                 sub_start = Some(p);
                 sub_end = Some(p);
                 close_sub(&mut c, &mut sub);
@@ -757,6 +760,21 @@ fn count(
                     hair_seg_count(&mut c, &seg, t, (false, false, 0.0), &sp, budget)?;
                 } else {
                     in_view(&mut c, &seg, 1, t, stroke_space, view, band, flat, reach, budget)?;
+                }
+                // 計画（[`subpaths`]）が閉じの線分を落とすと、終わりの弦は始めの点へ動く（見る箱の外から中へ・水平から
+                // 斜めへ変わりうる）ので、動いた弦も数える
+                if stroke
+                    && let Some(e) = tail
+                    && same_spot(a, b, t, stroke_space)
+                {
+                    let from = last_chord_start(&e, t, flat, reach, budget)?;
+                    if hair {
+                        let moved = PathSeg::Line(from, hair_map(t, b));
+                        hair_seg_count(&mut c, &moved, &Transform::IDENTITY, (false, false, 0.0), &sp, budget)?;
+                    } else {
+                        let moved = PathSeg::Line(from, b);
+                        in_view(&mut c, &moved, 1, t, stroke_space, view, band, flat, reach, budget)?;
+                    }
                 }
                 close_sub(&mut c, &mut sub);
                 continue;
@@ -781,6 +799,9 @@ fn count(
                 n
             }
         };
+        if stroke && !matches!(seg, PathSeg::Line(a, b) if a == b) && crate::geom::seg_tangents(&seg).is_some() {
+            tail = Some(seg);
+        }
         c.points = c.points.saturating_add(n);
         sub = sub.saturating_add(n);
         // 見る箱にかかる長さ（線分は箱の中の割合、曲線は厳密な外接矩形が箱にかかれば全体。細い線は上で数えた）
@@ -4292,13 +4313,32 @@ fn edges_box(edges: &[Edge], budget: &Budget<'_>) -> Result<(PixelBox, u32), Err
 /// 部分パスの点と閉じたかを受け取る口。
 pub(crate) type SubpathFn<'a> = dyn FnMut(Poly<'_>, bool) -> Result<(), Error> + 'a;
 
-/// 閉じの線分 a → b を、長さ 0 とみなすか：描く座標系（`t`）で x と y の差がどちらも 1/16384 画素以下か、線を作る座標系
-/// （`js`）の f32 の座標で同じとき。相対の命令で始めの点に戻る形は、足し算の丸めで 1e-15 ほどの線分が残り、その向きが始めの
-/// 角の継ぎ目と端に出ていた（Chrome は同じ境で落とす。Chrome 159 の出力から。ADR-262）。
-fn closes_at_start(a: Point, b: Point, t: &Transform, js: &Transform) -> bool {
+/// 2 つの点 a・b を、線では同じ点とみなすか：線を作る座標系（`js`）で x と y の差が、どちらも 1/16384 ÷ 描く倍率（変形の列の
+/// 長さの大きい方。線を描く座標系で作るなら 1）以下か、f32 の座標で同じとき（f64 では違う点でも、Chrome は点を f32 で持つので
+/// 同じ点になる。値が変わるのを承知で比べる）。相対の命令で始めの点に戻る形は、足し算の丸めで 1e-15 ほどの閉じの線分が残り、
+/// その向きが始めの角の継ぎ目と端に出ていた（境は Chrome 159 の出力から。ADR-262）。
+fn same_spot(a: Point, b: Point, t: &Transform, js: &Transform) -> bool {
     const NEAR: f64 = 1.0 / 16384.0;
-    let (d, u, v) = (t.apply_vec(Point::new(b.x - a.x, b.y - a.y)), js.apply(a), js.apply(b));
-    (d.x.abs() <= NEAR && d.y.abs() <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
+    // 要素の座標系で作る線は描く変形の倍率、描く座標系で作る線は 1
+    let k = if *js == Transform::IDENTITY { t.column_scale() } else { 1.0 };
+    let (d, u, v) = (js.apply_vec(Point::new(b.x - a.x, b.y - a.y)), js.apply(a), js.apply(b));
+    (d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
+}
+
+/// 区間の最後の弦の始めの点（[`flatten_seg_with`] の点と同じ座標系。細い線は描く座標系）。
+fn last_chord_start(seg: &PathSeg, t: &Transform, flat: Flat, reach: f64, budget: &Budget<'_>) -> Result<Point, Error> {
+    let start = match *seg {
+        PathSeg::Move(p) => p,
+        PathSeg::Line(a, _) | PathSeg::Close(a, _) => a,
+        PathSeg::Quad(a, ..) | PathSeg::Cubic(a, ..) | PathSeg::ArcTo(a, _) => a,
+    };
+    let start = if flat == Flat::Hair { hair_map(t, start) } else { start };
+    let (mut from, mut end) = (start, start);
+    flatten_seg_with(seg, t, flat, reach, budget, &mut |p| {
+        (from, end) = (end, p);
+        Ok(())
+    })?;
+    Ok(from)
 }
 
 /// 部分パスごとに平坦化した点（ユーザー単位）を `poly` に集め、`f(点, 閉じたか)` を呼ぶ。`join_space` があれば点に滑らかさの
@@ -4325,6 +4365,10 @@ pub(crate) fn subpaths(
     let mut first: Option<(Point, bool)> = None;
     // 描く区間があったか（長さ 0 の区間だけの部分パスは、点を重ねて長さ 0 の線として渡す）
     let mut drew = false;
+    // 部分パスの始めの点と、そこから見分けられるほど離れた区間があったか（全体がごく小さい部分パスは、短い閉じの線分を
+    // 落とさない。Chrome と同じ）
+    let mut origin = Point::new(0.0, 0.0);
+    let mut wide = false;
     // 部分パスを渡す（線のときは、長さ 0 の区間だけの部分パスを長さ 0 の線にする）
     let emit = |poly: &mut PolyBuf<'_>, closed: bool, drew: bool, f: &mut SubpathFn<'_>| -> Result<(), Error> {
         if smooth
@@ -4351,12 +4395,13 @@ pub(crate) fn subpaths(
                 last = None;
                 first = None;
                 drew = false;
+                (origin, wide) = (p, false);
             }
             PathSeg::Close(a, b) => {
                 if open && smooth {
                     // 閉じの線分（長さがあれば）と、始めの点のつなぎ目（区間ごとにつなぎ目の向きを求める手間を払う）
                     budget.spend(cost::JOIN_TANGENT)?;
-                    let near = poly.len() > 2 && closes_at_start(a, b, t, &js);
+                    let near = wide && same_spot(a, b, t, &js);
                     let closing = if near { None } else { crate::geom::seg_tangents(&seg) }
                         .map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)));
                     let start_from = match closing {
@@ -4402,6 +4447,7 @@ pub(crate) fn subpaths(
                     // 長さ 0 の区間（接線がない）は点を足さない（前後のつなぎ目の滑らかさを角に戻さない。ADR-101）
                     continue;
                 };
+                wide = wide || curve || !same_spot(origin, crate::geom::flatten::end_point(&seg), t, &js);
                 if let Some((lt, lc)) = last
                     && (lc || curve)
                     && crate::geom::same_direction(lt, st)
