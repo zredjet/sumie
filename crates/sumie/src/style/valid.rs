@@ -3,8 +3,9 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::lex::{Kind as Tk, Lexer, ident_is};
+use crate::css::lex::{Kind as Tk, Lexer, Token, dashed, ident_is};
 use crate::error::Error;
+use crate::mem::MVec;
 use crate::style::props::{BoxRule, Kind};
 use crate::style::text;
 use crate::values::{self, Unit, Values};
@@ -401,136 +402,13 @@ fn css_path_ok(s: &[u8], a: crate::css::lex::Token, budget: &Budget<'_>) -> Resu
 /// 有限でない角度（`1e308turn`）も。Chrome は頭打ちにして受ける）を含む）。
 /// `@supports` では偽でなく分からない（Chrome は受けうる。ADR-106 (4)(b)。単位 3 の 9・10 回目のレビュー）。字句ごとに払う。
 pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
-    unread_but(s, range, &[], budget)
-}
-
-/// 壊れた値が、sumie が読まないので壊れた値にした形か（[`unread`] と同じ。sumie が引数まで読み切る色・変形・形の関数は、中に読まない
-/// ものがなければ、本当に壊れた値とみる。Chrome も読まない関数があれば、本当に壊れた値）。
-pub(crate) fn unread_strict(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool, Error> {
-    unread_but(s, range, READ_FUNCTIONS, budget)
-}
-
-/// sumie が引数まで読み切る関数（`rgb(from …)` のような元の色を取る形は読まない）。
-const READ_FUNCTIONS: &[&[u8]] = &[
-    b"rgb",
-    b"rgba",
-    b"hsl",
-    b"hsla",
-    b"matrix",
-    b"translate",
-    b"translatex",
-    b"translatey",
-    b"scale",
-    b"scalex",
-    b"scaley",
-    b"rotate",
-    b"skew",
-    b"skewx",
-    b"skewy",
-    b"circle",
-    b"ellipse",
-    b"inset",
-    b"polygon",
-    b"rect",
-    b"xywh",
-];
-
-/// Chrome が、sumie の知るプロパティのどれかで受け、sumie が読まない関数（Chrome 159 の `CSS.supports` で測った。画像の関数は形を
-/// 確かめずに受けるので、ここには来ない）。`--` で始まる名前（`@function`）も。
-const LATE_FUNCTIONS: &[&[u8]] = &[
-    // どのプロパティでも
-    b"if",
-    b"attr",
-    b"env",
-    // 色
-    b"color",
-    b"color-mix",
-    b"lab",
-    b"lch",
-    b"oklab",
-    b"oklch",
-    b"hwb",
-    b"light-dark",
-    b"contrast-color",
-    // 数
-    b"calc",
-    b"-webkit-calc",
-    b"min",
-    b"max",
-    b"clamp",
-    b"round",
-    b"mod",
-    b"rem",
-    b"abs",
-    b"sign",
-    b"sin",
-    b"cos",
-    b"tan",
-    b"asin",
-    b"acos",
-    b"atan",
-    b"atan2",
-    b"pow",
-    b"sqrt",
-    b"hypot",
-    b"log",
-    b"exp",
-    b"progress",
-    b"random",
-    b"sibling-index",
-    b"sibling-count",
-    b"calc-size",
-    b"anchor-size",
-    // 変形と形
-    b"matrix3d",
-    b"translate3d",
-    b"translatez",
-    b"scale3d",
-    b"scalez",
-    b"rotate3d",
-    b"rotatex",
-    b"rotatey",
-    b"rotatez",
-    b"perspective",
-    b"shape",
-    // 書体
-    b"stylistic",
-    b"styleset",
-    b"character-variant",
-    b"swash",
-    b"ornaments",
-    b"annotation",
-    b"palette-mix",
-];
-
-/// Chrome が読み、sumie が読まない長さの単位（読むものが混ざっていてもよい：先に sumie の読む口で確かめる）。
-const LATE_UNITS: &[&[u8]] = &[
-    b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
-    b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap", b"rch",
-    b"rex", b"ric", b"rlh",
-];
-
-/// [`unread`] の本体。`read` の関数は読み切るものとして、中の字句を見続ける。
-fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Result<bool, Error> {
     const OTHER_UNITS: &[&[u8]] =
         &[b"deg", b"grad", b"rad", b"turn", b"s", b"ms", b"hz", b"khz", b"dpi", b"dpcm", b"dppx", b"x", b"fr"];
     let budget = budget_ref(budget);
     let mut lex = Lexer::over(s, range, budget);
-    // `rgb(from …)`：色の関数のすぐあとの `from` は 1、そのあとに引数があれば読まない形
-    let (mut opened, mut from) = (false, false);
     loop {
         budget.spend(cost::OP_STEP)?;
         let t = lex.next()?;
-        if t.kind == Tk::Whitespace {
-            continue;
-        }
-        if from && !matches!(t.kind, Tk::RParen | Tk::Eof) {
-            return Ok(true);
-        }
-        from = opened && t.kind == Tk::Ident && ident_is(s, t.inner, t.escaped, b"from");
-        opened = !read.is_empty()
-            && t.kind == Tk::Function
-            && [b"rgb".as_slice(), b"rgba", b"hsl", b"hsla"].iter().any(|w| ident_is(s, t.inner, t.escaped, w));
         match t.kind {
             Tk::Eof => return Ok(false),
             Tk::Number | Tk::Percentage | Tk::Dimension if !t.finite => return Ok(true),
@@ -545,22 +423,14 @@ fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Res
             Tk::Function
                 if !ident_is(s, t.inner, t.escaped, b"url")
                     && !ident_is(s, t.inner, t.escaped, b"path")
-                    && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
-                    && !read.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
+                    && !values::filter::FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) =>
             {
-                return Ok(read.is_empty()
-                    || t.inner.of(s).starts_with(b"--")
-                    || LATE_FUNCTIONS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)));
+                return Ok(true);
             }
             Tk::Dimension => {
                 let mut v = Values::new(s, t.span, budget);
-                if v.length(false)?.is_none() {
-                    let known = |list: &[&[u8]]| list.iter().any(|w| ident_is(s, t.inner, t.escaped, w));
-                    // `read` のある方は、どこでも読まない単位（`10H50` など）を本当に壊れた値とみる
-                    let late = if read.is_empty() { !known(OTHER_UNITS) } else { known(LATE_UNITS) };
-                    if late {
-                        return Ok(true);
-                    }
+                if v.length(false)?.is_none() && !OTHER_UNITS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) {
+                    return Ok(true);
                 }
                 let angle =
                     [b"deg".as_slice(), b"grad", b"rad", b"turn"].iter().any(|w| ident_is(s, t.inner, t.escaped, w));
@@ -571,6 +441,236 @@ fn unread_but(s: &[u8], range: Span, read: &[&[u8]], budget: &Budget<'_>) -> Res
             _ => {}
         }
     }
+}
+
+/// 展開したあとの壊れた値の見分け（[`late`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Late {
+    /// sumie が読まない部分がない（本当に壊れた値）
+    No,
+    /// 読まない部分を、同じ型の読める値に置き換えた写しを作った。写しが正しい値なら、sumie が読まないだけの値
+    Swapped,
+    /// 何にでも展開される関数がある（Chrome は使うときまで形を確かめない）
+    Any,
+}
+
+/// 値 `s` の `range` の中の、sumie が読まない部分（Chrome 159 の `CSS.supports` がどれかのプロパティで受けるもの）を、同じ型の読める値に
+/// 置き換えて `out` に書く。関数の引数は確かめない。`viewport` は表示の領域で決まる単位を読めるか。
+pub(crate) fn late(
+    kind: Option<Kind>,
+    s: &[u8],
+    range: Span,
+    viewport: bool,
+    out: &mut MVec<'_, u8>,
+    budget: &Budget<'_>,
+) -> Result<Late, Error> {
+    let budget = budget_ref(budget);
+    let mut lex = Lexer::over(s, range, budget);
+    out.clear();
+    let mut from = range.start;
+    let mut swapped = false;
+    loop {
+        budget.spend(cost::OP_STEP)?;
+        let t = lex.next()?;
+        let mut end = t.span.end;
+        let word = match t.kind {
+            Tk::Eof => break,
+            Tk::Function => match late_call(kind, s, &t, &mut lex, &mut end)? {
+                Call::Any => return Ok(Late::Any),
+                Call::Late(w) => Some(w),
+                Call::Read => None,
+            },
+            Tk::Ident => late_word(kind, s, &t),
+            // 太さは 1000 まで
+            Tk::Number if !t.finite && kind != Some(Kind::FontWeight) => Some(NUMBER),
+            Tk::Percentage if !t.finite => Some(PERCENT),
+            Tk::Dimension => late_unit(s, &t, viewport, budget)?,
+            _ => None,
+        };
+        let Some(w) = word else { continue };
+        out.append_slice(Span { start: from, end: t.span.start }.of(s))?;
+        if matches!(t.kind, Tk::Number | Tk::Percentage | Tk::Dimension) && s.get(t.span.start as usize) == Some(&b'-')
+        {
+            out.push(b'-')?;
+        }
+        out.append_slice(w)?;
+        from = end;
+        swapped = true;
+    }
+    if !swapped {
+        return Ok(Late::No);
+    }
+    out.append_slice(Span { start: from, end: range.end }.of(s))?;
+    Ok(Late::Swapped)
+}
+
+/// [`late`] が置き換える値。
+const COLOR: &[u8] = b"red";
+const NUMBER: &[u8] = b"1";
+const PERCENT: &[u8] = b"1%";
+const LENGTH: &[u8] = b"1px";
+const ANGLE: &[u8] = b"1deg";
+/// どのプロパティでも壊れた値
+const BROKEN: &[u8] = b"!";
+
+/// 関数の見分け。
+enum Call {
+    /// 読む関数か、Chrome も読まない関数（どちらもそのままにする）
+    Read,
+    /// 読まない関数と、置き換える値
+    Late(&'static [u8]),
+    /// 何にでも展開される関数
+    Any,
+}
+
+/// 名前 `t` が `list` のどれかか。
+fn named(s: &[u8], t: &Token, list: &[&[u8]]) -> bool {
+    list.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+}
+
+/// 何にでも展開される関数か（`--` で始まる名前は `@function`）。
+fn is_free_call(s: &[u8], t: &Token) -> bool {
+    named(s, t, &[b"if", b"attr", b"env"]) || dashed(s, t.inner, t.escaped)
+}
+
+/// 関数 `t` の見分け。読まない関数なら `lex` を引数の終わりまで進め、`end` をその位置にする。
+fn late_call(kind: Option<Kind>, s: &[u8], t: &Token, lex: &mut Lexer<'_, '_>, end: &mut u32) -> Result<Call, Error> {
+    const COLORS: &[&[u8]] =
+        &[b"color", b"color-mix", b"lab", b"lch", b"oklab", b"oklch", b"hwb", b"light-dark", b"contrast-color"];
+    const TRANSFORMS: &[&[u8]] = &[
+        b"matrix3d",
+        b"translate3d",
+        b"translatez",
+        b"scale3d",
+        b"scalez",
+        b"rotate3d",
+        b"rotatex",
+        b"rotatey",
+        b"rotatez",
+        b"perspective",
+    ];
+    const NUMBERS: &[&[u8]] = &[
+        b"sign",
+        b"sin",
+        b"cos",
+        b"tan",
+        b"pow",
+        b"sqrt",
+        b"log",
+        b"exp",
+        b"progress",
+        b"sibling-index",
+        b"sibling-count",
+    ];
+    // 型が引数で決まる関数
+    const MATH: &[&[u8]] =
+        &[b"calc", b"-webkit-calc", b"min", b"max", b"clamp", b"round", b"mod", b"rem", b"abs", b"hypot", b"random"];
+    if is_free_call(s, t) {
+        return Ok(Call::Any);
+    }
+    let known = if named(s, t, COLORS) || (named(s, t, &[b"rgb", b"rgba", b"hsl", b"hsla"]) && is_relative(s, *lex)?) {
+        // 書体の名前と紛れない
+        Some(if matches!(kind, Some(Kind::Font | Kind::FontFamily)) { BROKEN } else { COLOR })
+    } else if named(s, t, TRANSFORMS) {
+        Some(b"matrix(1,0,0,1,0,0)".as_slice())
+    } else if named(s, t, NUMBERS) {
+        Some(NUMBER)
+    } else if named(s, t, &[b"asin", b"acos", b"atan", b"atan2"]) {
+        Some(ANGLE)
+    } else if named(s, t, &[b"calc-size", b"anchor-size"]) {
+        // 大きさの言葉を受けるプロパティだけ
+        let size =
+            matches!(kind, Some(Kind::SizeAuto | Kind::CssBox(BoxRule::Logical | BoxRule::Lengths { auto: true, .. })));
+        Some(if size { b"auto".as_slice() } else { BROKEN })
+    } else if named(s, t, &[b"shape"]) {
+        Some(b"circle()".as_slice())
+    } else if named(s, t, &[b"stylistic", b"styleset", b"character-variant", b"swash", b"ornaments", b"annotation"]) {
+        Some(if kind == Some(Kind::FontVariant) { b"historical-forms".as_slice() } else { BROKEN })
+    } else if named(s, t, &[b"paint"]) {
+        Some(b"linear-gradient(red,red)".as_slice())
+    } else if named(s, t, MATH) {
+        None
+    } else {
+        return Ok(Call::Read);
+    };
+    // 長さ > 角度 > 割合 > 数 の順に、引数の中の単位で決める
+    let (mut length, mut angle, mut percent) = (false, false, false);
+    let mut depth = 1u32;
+    while depth > 0 {
+        lex.budget().spend(cost::OP_STEP)?;
+        let u = lex.next()?;
+        *end = u.span.end;
+        match u.kind {
+            Tk::Eof => break,
+            Tk::Function if is_free_call(s, &u) => return Ok(Call::Any),
+            Tk::Function | Tk::LParen => {
+                length |= u.kind == Tk::Function && named(s, &u, &[b"anchor-size"]);
+                depth = depth.saturating_add(1);
+            }
+            Tk::RParen => depth = depth.saturating_sub(1),
+            Tk::Percentage => percent = true,
+            Tk::Dimension => {
+                let turn = named(s, &u, ANGLE_UNITS);
+                angle |= turn;
+                length |= !turn;
+            }
+            _ => {}
+        }
+    }
+    Ok(Call::Late(match known {
+        Some(w) => w,
+        None if length => LENGTH,
+        None if angle => ANGLE,
+        None if percent => PERCENT,
+        None => NUMBER,
+    }))
+}
+
+/// 色の関数の引数（`lex` から）が、元の色から作る形（`from <色> …`）か。
+fn is_relative(s: &[u8], mut lex: Lexer<'_, '_>) -> Result<bool, Error> {
+    let mut from = false;
+    loop {
+        lex.budget().spend(cost::OP_STEP)?;
+        let t = lex.next()?;
+        match t.kind {
+            Tk::Whitespace => {}
+            Tk::Ident if !from && named(s, &t, &[b"from"]) => from = true,
+            Tk::RParen | Tk::Eof => return Ok(false),
+            _ => return Ok(from),
+        }
+    }
+}
+
+/// 読まない言葉（システムの色・`font` の部品の書体）に置き換える値。
+fn late_word(kind: Option<Kind>, s: &[u8], t: &Token) -> Option<&'static [u8]> {
+    if kind == Some(Kind::Font) {
+        return named(s, t, &[b"-webkit-control", b"-webkit-small-control", b"-webkit-mini-control"])
+            .then_some(b"1px serif".as_slice());
+    }
+    (named(s, t, SYSTEM_COLORS) || named(s, t, &[b"-webkit-link", b"-webkit-activelink"])).then_some(COLOR)
+}
+
+/// 角度の単位。
+const ANGLE_UNITS: &[&[u8]] = &[b"deg", b"grad", b"rad", b"turn"];
+
+/// 読まない単位か、有限でない数の次元に置き換える値。
+fn late_unit(s: &[u8], t: &Token, viewport: bool, budget: &Budget<'_>) -> Result<Option<&'static [u8]>, Error> {
+    // 読む単位（後ろの 6 つは表示の領域で決まる）
+    const READ: &[&[u8]] =
+        &[b"px", b"mm", b"cm", b"in", b"pt", b"pc", b"q", b"em", b"ex", b"ch", b"ic", b"cap", b"lh", b"rlh", b"rem"];
+    const VIEWPORT: &[&[u8]] = &[b"vw", b"vh", b"vi", b"vb", b"vmin", b"vmax"];
+    const LATE: &[&[u8]] = &[
+        b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
+        b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap",
+        b"rch", b"rex", b"ric",
+    ];
+    if named(s, t, ANGLE_UNITS) {
+        let read = Values::new(s, t.span, budget_ref(budget)).angle(false)?.is_some();
+        return Ok((!read).then_some(ANGLE));
+    }
+    let late =
+        named(s, t, LATE) || (named(s, t, VIEWPORT) && !(viewport && t.finite)) || (!t.finite && named(s, t, READ));
+    Ok(late.then_some(LENGTH))
 }
 
 /// システムの色（CSS Color 4 §6.2 と、古いシステムの色 §6.2.1。sumie は読まない：ADR-66 (4)）。

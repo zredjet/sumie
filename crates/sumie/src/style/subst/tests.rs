@@ -11,13 +11,16 @@
 mod lengths;
 mod scenes;
 
+use super::{Ctx, Late, late, reads};
 use crate::cancel::Never;
 use crate::doc::{Document, Watch, parse_watch};
 use crate::error::{Error, Resource};
 use crate::limits::Limits;
+use crate::mem::MVec;
 use crate::style::ParseOptions;
-use crate::style::cascade::{Specified, WIDE_PENDING};
-use crate::style::props::prop;
+use crate::style::cascade::{ORIGIN_RULE, Specified, WIDE_PENDING};
+use crate::style::props::{lookup_css, prop};
+use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE};
 
 fn budget() -> crate::budget::Budget<'static> {
@@ -240,7 +243,7 @@ fn values_sumie_does_not_read_fall_back() {
         assert_eq!(fill(&format!("fill:lime;fill:{v}")), "lime", "{v}");
         assert_eq!(fill(&format!("fill:{v}")), "-", "{v}");
     }
-    for v in ["if(style(--q:1):red;else:blue)", "--f(1)", "RGB( FROM red r g b)", "calc(1)"] {
+    for v in ["if(style(--q:1):red;else:blue)", "--f(1)", "RGB( FROM red r g b)"] {
         assert_eq!(fill(&format!("fill:lime;fill:var(--n,{v})")), "lime", "{v}");
     }
     for v in ["var(--n,foo)", "rgb(var(--p))", "var(--p) var(--p)", "var(--n,rgb(1,2))"] {
@@ -271,6 +274,115 @@ fn values_sumie_does_not_read_fall_back() {
     for v in ["9foo", "9deg", "M1 2H50V50Z"] {
         assert_eq!(width(v), "<unset>", "{v}");
     }
+}
+
+/// 展開したあとの値を「読む・sumie が読まないだけ・壊れた値」に分けた結果が、Chrome 159 の `CSS.supports` が受けるプロパティと同じ。
+#[test]
+fn late_values_follow_the_property() {
+    const PROPS: &str = "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate";
+    const CASES: &[(&str, &str)] = &[
+        ("color-mix(in srgb,red,blue)", "fill"),
+        ("oklch(50% .1 1)", "fill"),
+        ("rgb(from red r g b)", "fill"),
+        ("rgb(from)", ""),
+        ("color-contrast(red vs blue,lime)", ""),
+        ("canvas", "fill font-family"),
+        ("Canvas foo", "font-family"),
+        ("oklch(1 1 1) foo", ""),
+        ("url(#a) Canvas", "fill"),
+        ("-webkit-link", "fill font-family"),
+        ("-webkit-foo", "font-family"),
+        ("random(1px,2px)", "width x stroke-dasharray stroke-width translate"),
+        ("sibling-index()", "x opacity font-weight stroke-dasharray stroke-width"),
+        ("progress(1,0,2)", "x opacity font-weight stroke-dasharray stroke-width"),
+        ("pow(1,2)", "x opacity font-weight stroke-dasharray stroke-width"),
+        ("-moz-calc(1px)", ""),
+        ("calc-mix(50%,1px,2px)", ""),
+        ("anchor-size(width)", "width"),
+        ("calc-size(auto,size)", "width"),
+        ("matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)", "transform"),
+        ("rotatex(1deg)", "transform"),
+        ("perspective(1px)", "transform"),
+        ("shape(from 0 0,line to 1px 1px)", "clip-path"),
+        ("stylistic(a)", "font-variant"),
+        ("small-caps stylistic(a)", "font-variant"),
+        ("paint(x)", "mask-image"),
+        ("-webkit-control", "font-family font"),
+        ("1e999", "x opacity stroke-dasharray stroke-width"),
+        ("1e999px", "width x stroke-dasharray stroke-width translate"),
+        ("1e999%", "width x opacity stroke-dasharray stroke-width translate"),
+        ("1e999deg", ""),
+        ("1e999 foo", ""),
+        ("10dvw", "width x stroke-dasharray stroke-width translate"),
+        ("10dvw 5", "stroke-dasharray"),
+        ("10svh 10%", "stroke-dasharray translate"),
+        ("linear-gradient(red,blue)", "mask-image"),
+        ("foo(1)", ""),
+        ("from", "font-family"),
+        ("linear(0,1)", ""),
+        ("symbols('a')", ""),
+        (
+            "if(style(--a:b):red;else:blue)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        (
+            "attr(x)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        (
+            "env(x)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        (
+            "--f(1)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        (
+            "foo env(x)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        (
+            "color-mix(in srgb,env(x),red)",
+            "fill width x opacity transform clip-path mask-image font-family font-variant font-weight stroke-dasharray font stroke-width translate",
+        ),
+        ("-10dvw", "x translate"),
+        ("-1e999px", "x translate"),
+    ];
+    let budget = budget();
+    let mut out = MVec::new(&budget);
+    for (v, want) in CASES {
+        let all = Span { start: 0, end: v.len() as u32 };
+        for name in PROPS.split(' ') {
+            let p = prop(lookup_css(name.as_bytes()).unwrap()).unwrap();
+            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE), viewport: true };
+            let got = reads(Some(p.kind), v.as_bytes(), all, cx, &budget).unwrap()
+                || match late(Some(p.kind), v.as_bytes(), all, true, &mut out, &budget).unwrap() {
+                    Late::No => false,
+                    Late::Any => true,
+                    Late::Swapped => {
+                        let all = Span { start: 0, end: out.len() as u32 };
+                        reads(Some(p.kind), out.as_slice(), all, cx, &budget).unwrap()
+                    }
+                };
+            assert_eq!(got, want.split(' ').any(|w| w == name), "{name}: {v}");
+        }
+    }
+}
+
+/// escape で書いたカスタムプロパティの名前でも、値の `{…}` は入れ子の規則にならない。
+#[test]
+fn escaped_custom_names_take_blocks() {
+    for name in ["--c", "\\--c", "-\\-c", "\\2d-c", "\\2d\\2d c"] {
+        // 値は `{a}`（塗りとしては壊れた値）
+        assert_eq!(fill(&format!("{name}:{{a}};fill:var(--c,red)")), "<unset>", "{name}");
+        // `;` までが値
+        let css = format!("path{{fill:lime;{name}:{{a}} fill:red;stroke:var(--c)}}");
+        assert_eq!(of(&format!("<style>{css}</style><path id=\"a\"/>"), "a", "fill"), "lime", "{name}");
+        assert_eq!(fill(&format!("{name}:navy;fill:var(--c,red)")), "navy", "{name}");
+    }
+    // `--` で始まらない名前は入れ子の規則
+    let css = "path{fill:lime;\\-c:{a} fill:red}";
+    assert_eq!(of(&format!("<style>{css}</style><path id=\"a\"/>"), "a", "fill"), "red");
 }
 
 #[test]

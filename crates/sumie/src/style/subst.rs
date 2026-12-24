@@ -28,9 +28,9 @@ use crate::style::cascade::{
     SRC_STORE, SRC_SUBST, Specified, UNSURE_REGISTERED, VERTICAL_SIZE, WIDE_INITIAL, WIDE_NONE, WIDE_PENDING,
     WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, first_node, wide_code,
 };
-use crate::style::props::{PropertyId, prop};
+use crate::style::props::{self, PropertyId, prop};
 use crate::style::shadow::{ABSENT, ShadowRoot, UseRoot};
-use crate::style::valid::{Ctx, unread_strict, valid, wide};
+use crate::style::valid::{Ctx, Late, late, valid, wide};
 use crate::values::Values;
 use crate::xml::lex::{ScanMeter, Span};
 use crate::xml::{NONE, Node, XmlDoc};
@@ -832,6 +832,8 @@ struct Expander<'a, 'b> {
     /// 展開した文字の置き場と、その前に書いた断片の並びの覚え
     text: MVec<'b, u8>,
     joined: Memo<'b, Joined>,
+    /// 読まない部分を置き換えた写し（[`late`]）
+    swap: MVec<'b, u8>,
     key: MVec<'b, u32>,
     /// 長い断片の UTF-16 の長さの覚え
     units: Memo<'b, u32>,
@@ -882,6 +884,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             parts: MVec::new(budget),
             text: MVec::new(budget),
             joined: Memo::new(budget),
+            swap: MVec::new(budget),
             key: MVec::new(budget),
             units: Memo::new(budget),
             checked: Memo::new(budget),
@@ -1452,22 +1455,23 @@ impl<'a, 'b> Expander<'a, 'b> {
             let p = prop(id);
             let cx =
                 Ctx { attr: false, unitless: p.is_some_and(|p| p.unitless_in(origin)), viewport: self.source.viewport };
-            let ok = match p {
-                Some(p) => valid(p.kind, s, v.span, cx, budget)?,
-                // 長さの属性
-                None => {
-                    let mut vals = Values::new(s, v.span, budget);
-                    vals.length(true)?.is_some() && vals.at_end()?
-                }
-            };
-            if ok {
+            let kind = p.map(|p| p.kind);
+            if reads(kind, s, v.span, cx, budget)? {
                 let (short, viewport) = (self.board.shorthands(), self.source.viewport);
                 if let Some(r) = decl_rec(short, self.source.text, viewport, id, s, v.span, budget)? {
                     c.rec = self.recs.len() as u32;
                     self.recs.push(r)?;
                 }
             } else {
-                c.result = if unread_strict(s, v.span, budget)? { CHECK_UNREAD } else { CHECK_BAD };
+                let unread = match late(kind, s, v.span, cx.viewport, &mut self.swap, budget)? {
+                    Late::No => false,
+                    Late::Any => true,
+                    Late::Swapped => {
+                        let all = Span { start: 0, end: self.swap.len() as u32 };
+                        reads(kind, self.swap.as_slice(), all, cx, budget)?
+                    }
+                };
+                c.result = if unread { CHECK_UNREAD } else { CHECK_BAD };
             }
         }
         self.checked.put(c)?;
@@ -1641,6 +1645,15 @@ pub(crate) fn exact(text: MVec<'_, u8>, budget: &Budget<'_>) -> Result<Frozen<u8
     let mut out: MVec<'_, u8> = MVec::with_capacity(budget, text.len())?;
     out.append_slice(text.as_slice())?;
     Ok(out.freeze())
+}
+
+/// 展開した値が、プロパティの形 `kind`（長さの属性ならなし）の正しい値か。
+fn reads(kind: Option<props::Kind>, s: &[u8], span: Span, cx: Ctx, budget: &Budget<'_>) -> Result<bool, Error> {
+    if let Some(kind) = kind {
+        return valid(kind, s, span, cx, budget);
+    }
+    let mut v = Values::new(s, span, budget_ref(budget));
+    Ok(v.length(true)?.is_some() && v.at_end()?)
 }
 
 /// 範囲の UTF-16 の長さ（読む分を払う）。

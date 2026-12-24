@@ -897,5 +897,15 @@ pub(crate) fn ident_is(s: &[u8], span: Span, escaped: bool, want: &[u8]) -> bool
     d.next().is_none()
 }
 
+/// 名前が `--` で始まるか（escape も解いて見る：`\--x`）。
+pub(crate) fn dashed(s: &[u8], span: Span, escaped: bool) -> bool {
+    if !escaped {
+        return span.of(s).starts_with(b"--");
+    }
+    let mut d = decode(s, span);
+    let dash = Some(u32::from(b'-'));
+    d.next() == dash && d.next() == dash
+}
+
 #[cfg(test)]
 mod tests;

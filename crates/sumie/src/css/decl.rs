@@ -13,7 +13,7 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::lex::{Kind, Lexer, Nest, Token, ident_is};
+use crate::css::lex::{Kind, Lexer, Nest, Token, dashed, ident_is};
 use crate::error::Error;
 use crate::xml::lex::Span;
 
@@ -215,7 +215,7 @@ fn declaration(
     }
     // 値：深さ 0 の `;`・`}`（規則の中）・終わりまで。空白でない字句の終わりの位置を後ろから 3 つ覚える（`!` と
     // `important` の前の値の終わり）
-    let custom = name.inner.of(s).starts_with(b"--");
+    let custom = dashed(s, name.inner, name.escaped);
     nest.clear();
     let mut first: Option<u32> = None;
     // ends[0] は最後、ends[1] はその前、ends[2] はさらに前の空白でない字句の終わり
