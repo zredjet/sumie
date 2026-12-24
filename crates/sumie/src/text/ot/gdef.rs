@@ -20,7 +20,7 @@ pub(crate) const LIGATURE: u16 = 0x20;
 pub(crate) const MARK: u16 = 0x40;
 const CLASSES: u16 = BASE | LIGATURE | MARK;
 /// 1 → 多の置き換えで作った字形。
-pub(super) const MULTIPLIED: u16 = 0x80;
+pub(in crate::text) const MULTIPLIED: u16 = 0x80;
 /// もとの字が送りのない結合の記号（分類と違い、置き換えても変わらない。ほかの字と合字にまとめたときだけ外す：合字は字とみなす）。
 /// 位置を決める表のない書体で、送りを 0 にするかに使う。
 pub(super) const COMBINING: u16 = 0x100;

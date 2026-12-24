@@ -633,9 +633,6 @@ const ALONE: &[u32] = &[
     0x10fc5, 0x10fc6, 0x10fc7, 0x10fc8, 0xa873,
 ];
 
-/// [`CURSIVE`] のうち、左から右に書くもの。
-const LTR_CURSIVE: &[&str] = &["Mong", "Phag"];
-
 /// 記号の順の規則ごとの、決まった文（どの向きでも、いつも足す。乱数の並びでは、当たらない書体がある）。
 const MARK_ORDERS: &[&str] = &[
     // ヘブライ文字：クラスの置き換え（カマツ・ダゲシュ・シンの点）と、入れ替え（カマツかパタハ・シュワーかヒリク・メテグか下の記号）
@@ -688,18 +685,13 @@ const RTL_SAMPLES: &[(&str, &str)] = &[
 
 /// 書体が 2 字以上持つ [`CURSIVE`] の文字ごとに、記号が 0〜3 個ずつ付いた字の並び `count` 個（札つき）。ときどき、つなぐ字・切る字・並べ替えを
 /// 止める字も挟む。
-fn item_texts(
-    map: &skrifa::charmap::Charmap<'_>,
-    count: usize,
-    direction: Direction,
-    rng: &mut ChaCha,
-) -> Vec<(&'static str, Vec<char>)> {
+fn item_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaCha) -> Vec<(&'static str, Vec<char>)> {
     let has = |list: &[(u32, u32)]| -> Vec<char> {
         let all = list.iter().flat_map(|r| r.0..=r.1).filter_map(char::from_u32);
         all.filter(|&c| map.map(c).is_some()).collect()
     };
     let mut out = Vec::new();
-    for c in CURSIVE.iter().filter(|c| direction == Direction::Rtl || !LTR_CURSIVE.contains(&c.script)) {
+    for c in CURSIVE {
         let (letters, marks) = (has(c.letters), has(c.marks));
         if letters.len() < 2 {
             continue;
@@ -725,8 +717,8 @@ fn item_texts(
 }
 
 /// `--items` の入力：[`item_texts`] の並びを 2 か所で切った真ん中と、[`ITEMS`]。
-fn cut_items(map: &skrifa::charmap::Charmap<'_>, count: usize, direction: Direction, rng: &mut ChaCha) -> Vec<Input> {
-    let texts = item_texts(map, count, direction, rng);
+fn cut_items(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaCha) -> Vec<Input> {
+    let texts = item_texts(map, count, rng);
     let mut out: Vec<Input> = Vec::new();
     for (script, text) in texts.into_iter().filter(|(_, t)| t.len() > 1) {
         let from = rng.below(text.len() as u64) as usize;
@@ -913,7 +905,7 @@ fn inputs_for(
     // 字の揃いの同じ書体にも違う並びを渡す（ここまでの並びは、前の記録と変わらないように、種だけで決める）
     let mut rng = ChaCha::from_u64(seed ^ name_hash(font));
     if !plain {
-        let all = item_texts(&map, 4 * random, direction, &mut rng);
+        let all = item_texts(&map, 4 * random, &mut rng);
         texts.extend(all.into_iter().map(|(_, t)| (String::new(), t.into_iter().collect())));
         let held = MARK_ORDERS.iter().filter(|t| t.chars().all(|c| c == '\u{34f}' || map.map(c).is_some()));
         texts.extend(held.map(|t| (String::new(), t.to_string())));
@@ -926,7 +918,7 @@ fn inputs_for(
             texts.push((String::new(), format!("\u{628}{}\u{628}", "\u{64e}\u{651}".repeat(17))));
         }
     }
-    let cut = if items && !plain { cut_items(&map, 4 * random, direction, &mut rng) } else { Vec::new() };
+    let cut = if items && !plain { cut_items(&map, 4 * random, &mut rng) } else { Vec::new() };
     let off = |t: &[&str]| t.iter().map(|t| (t.to_string(), 0)).collect::<Vec<_>>();
     let sets = [Vec::new(), off(&["kern"]), off(&["liga", "clig"])];
     texts
@@ -1470,12 +1462,12 @@ mod tests {
         assert_eq!(extra_ranges(Auto, Direction::Rtl, true), RTL_MORE.iter().map(|r| r.1).collect::<Vec<_>>());
     }
 
-    /// 字ごとに記号の付く並びは、書体の持つ文字の種類ごとに同じ数で、どの並びにも字がある。左から右に書く 2 つは、`rtl` だけ。
+    /// 字ごとに記号の付く並びは、書体の持つ文字の種類ごとに同じ数で、どの並びにも字がある。
     #[test]
     fn item_texts_have_letters_and_marks() {
         let bytes = std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap();
         let font = FontRef::from_index(&bytes, 0).unwrap();
-        let texts = item_texts(&font.charmap(), 40, Direction::Auto, &mut ChaCha::from_u64(1));
+        let texts = item_texts(&font.charmap(), 40, &mut ChaCha::from_u64(1));
         assert_eq!((texts.len(), texts.iter().filter(|t| t.0 == "Arab").count()), (40, 40));
         let within = |c: char, list: &[(u32, u32)]| list.iter().any(|r| (r.0..=r.1).contains(&u32::from(c)));
         let [arab, ..] = CURSIVE else { panic!() };
@@ -1491,7 +1483,6 @@ mod tests {
             assert!(all().all(|x| !within(x, c.marks)), "{}", c.script);
             assert!(all().count() > 15);
         }
-        assert!(LTR_CURSIVE.iter().all(|s| CURSIVE.iter().any(|c| c.script == *s)));
         // 方式を決めない入力には、いつも入る（ふつうの向きでも）。長いつなぎの鎖も
         for direction in [Direction::Auto, Direction::Ltr, Direction::Rtl] {
             let inputs = inputs_for(&font, 1, 1, ShapeMethod::Auto, direction, false);

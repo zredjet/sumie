@@ -41,7 +41,7 @@ use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Break, Conjunct, Script, mirror, props};
+use crate::unicode::{Break, Category, Conjunct, Script, mirror, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
@@ -295,6 +295,15 @@ fn follows(c: char) -> bool {
 /// UAX #29（GB9c）が前の子音とつなぐ子音か（AAT の書体では、自分の番号で始まる）。
 fn is_consonant(c: char) -> bool {
     props(c).conjunct() == Conjunct::Consonant
+}
+
+/// 前置きの字（GB9b）`before` の次の字 `c` が、自分の番号で始まるか。書体はひとまとまりで選ぶが、位置は別々に受ける（U+0601 の後ろの字など。
+/// `hb-shape` 15.2.0 と、`y` の並び・`textLength` での Chrome 159）。書式の字（Cf）でない前置きの字は、インド系の音節の頭の字なので、AAT の書体だけ。
+fn leaves_prefix(before: Option<&CasedChar>, c: char, aat: bool) -> bool {
+    before.is_some_and(|b| {
+        let own = props(b.c);
+        own.grapheme_break() == Break::Prepend && (aat || own.category() == Category::Cf) && !follows(c)
+    })
 }
 
 /// タイ文字の「ำ」とラオ文字の U+0EB3 の、分けた 2 字（上の輪と「า」）。
@@ -555,13 +564,19 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         out: &mut MVec<'_, NormChar>,
     ) -> Result<(), Error> {
         if missing == Missing::Base {
+            let mut before = None;
             for t in chars {
                 self.budget.spend(cost::NORM_CHAR)?;
                 // 字母の並びは、OpenType の書体なら 1 つの音節
                 let joined = !self.ways.aat && matches!(props(t.c).grapheme_break(), Break::V | Break::T);
-                if (is_hangul(t.c) && !joined) || am_parts(t.c).is_some() || (self.ways.aat && is_consonant(t.c)) {
+                if (is_hangul(t.c) && !joined)
+                    || am_parts(t.c).is_some()
+                    || (self.ways.aat && is_consonant(t.c))
+                    || leaves_prefix(before, t.c, self.ways.aat)
+                {
                     self.cluster = t.source;
                 }
+                before = Some(t);
                 let flags = if is_seen(t.c) { norm_flags::MISSING } else { norm_flags::HIDDEN };
                 out.push(NormChar { c: t.c, glyph: GlyphId(0), flags, source: t.source, cluster: self.cluster })?;
             }
@@ -580,7 +595,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 let joined = from == 0 && self.cluster != t.source && props(t.c).category().is_mark();
                 deep = if joined { self.marked(chars)? } else { !is_selector(t.c) && self.marked(rest)? };
             }
-            if is_hangul(t.c) || (self.ways.aat && is_consonant(t.c)) {
+            let before = from.checked_sub(1).and_then(|k| chars.get(k));
+            if is_hangul(t.c) || (self.ways.aat && is_consonant(t.c)) || leaves_prefix(before, t.c, self.ways.aat) {
                 self.cluster = t.source;
             }
             let used = if self.ways.aat { 0 } else { self.hangul(*t, rest)? };

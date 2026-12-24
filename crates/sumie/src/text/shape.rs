@@ -30,7 +30,7 @@ use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange,
 use super::item::{CapsQuery, TextItem, TextItems, WholeItem, synth_marks};
 use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
-use super::ot::gdef::{Combining, MARK};
+use super::ot::gdef::{Combining, MARK, MULTIPLIED};
 use super::ot::gpos::{self, MarkWidths, Order};
 use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side, VALUE_BITS};
 use super::ot::{Layout, gsub};
@@ -184,6 +184,9 @@ struct RunWay<'a, 'x> {
     first: FirstWay,
     /// 右から左に組むか（文字の種類の本来の向き。区切りの向きが逆なら、字の並びを裏返してから渡す）
     backward: bool,
+    /// 書体が、略の印（U+070F）を語の上の線に伸ばす（`stch`）。線は描かないので（既知の差。ADR-261）、`stch` で分けた字形は、位置が決まったあとで
+    /// 送りを 0 にして、描かない：線はほかの字の位置を変えない（`hb-shape` 15.2.0）
+    hides_line: bool,
     /// `font-kerning: none` でない
     kern: bool,
     /// 送りとずれに掛ける数（1 か [`EM_PARTS`]）
@@ -561,16 +564,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let asked = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"mark"))?;
             attaches = gpos && found == [true] && asked.is_none_or(|v| v & VALUE_BITS != 0);
         }
-        let mut joins = Joins::None;
+        let (mut joins, mut hides_line) = (Joins::None, false);
         if parts.morx.is_none() && takes_joins(item.script, chosen) {
             joins = if matches!(&item.script.tag(), b"Arab" | b"Syrc") {
-                let mut rclt = false;
-                // 手間：決まった 2 回
-                for side in [Side::Gsub, Side::Gpos] {
-                    let mut found = [false];
-                    parts.layout.find_features(budget, side, own_tags, &[Tag(*b"rclt")], &mut found)?;
-                    rclt |= found == [true];
-                }
+                let (mut subs, mut places) = ([false; 2], [false]);
+                parts.layout.find_features(budget, Side::Gsub, own_tags, &[Tag(*b"rclt"), Tag(*b"stch")], &mut subs)?;
+                parts.layout.find_features(budget, Side::Gpos, own_tags, &[Tag(*b"rclt")], &mut places)?;
+                let rclt = subs[0] || places[0];
+                hides_line = subs[1];
                 Joins::Arabic { syriac: item.script.tag() == *b"Syrc", rclt }
             } else {
                 Joins::Clustered
@@ -615,6 +616,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             first: parts.first(gpos),
             // 裏返す区切りは、組まずに断っている（[`turns`](super::script::turns)）
             backward: rtl,
+            hides_line,
             kern,
             fine: if fine { EM_PARTS } else { 1 },
             tracked: parts.trak.is_some(),
@@ -926,6 +928,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 }
             }
         }
+        if way.hides_line {
+            for (g, p) in glyphs.iter().zip(pos.as_mut_slice()) {
+                budget.spend(1)?;
+                if is_line(g, room.norm.as_slice()) {
+                    p.x_advance = 0;
+                }
+            }
+        }
         // 組み手が途中で止まるのは、持ち分を使い切ったときと、字形の数の頭打ちだけ。`morx` で置き換える書体では、置き換えの計画は使わないが、位置の
         // 計画と同じ 1 つなので、頭打ちは分けずに見る
         let capped = steps.exhausted() || buffer.capped() || plan.complex();
@@ -936,10 +946,17 @@ impl<'a, 'b> Shaper<'a, 'b> {
             roots: roots.as_slice(),
             extra: extra.as_slice(),
             owns: owns.as_slice(),
+            hides_line: way.hides_line,
         };
         done.write(budget, room.norm.as_slice(), way.fine, part.keep, tracks, out)?;
         Ok(if capped { marks::CAPPED } else { 0 })
     }
+}
+
+/// 略の印（U+070F）を分けた、線の字形か（[`RunWay::hides_line`]）。
+fn is_line(g: &Glyph, norm: &[NormChar]) -> bool {
+    g.flags & MULTIPLIED != 0
+        && usize::try_from(g.source).ok().and_then(|k| norm.get(k)).is_some_and(|n| n.c == '\u{70f}')
 }
 
 /// 字形の並びと、それと同じ数の並び（位置・送りの端数・`trak` の回数）を、一緒に裏返す。
@@ -1335,6 +1352,8 @@ struct Placed<'x, 'a> {
     extra: &'x [i32],
     /// `trak` の量を足す回数（1 か 0）。-1 は、足した分ごと左へ戻した字形
     owns: &'x [i32],
+    /// [`RunWay::hides_line`]
+    hides_line: bool,
 }
 
 impl Placed<'_, '_> {
@@ -1375,7 +1394,11 @@ impl Placed<'_, '_> {
             let source = usize::try_from(g.source).ok().and_then(|k| norm.get(k));
             let missing = g.id == GlyphId(0) && source.is_some_and(|n| n.flags & norm_flags::MISSING != 0);
             let flags = (if missing { glyph_flags::MISSING } else { 0 })
-                | (if g.flags & IGNORABLE != 0 { glyph_flags::BLANK } else { 0 })
+                | (if g.flags & IGNORABLE != 0 || (self.hides_line && is_line(g, norm)) {
+                    glyph_flags::BLANK
+                } else {
+                    0
+                })
                 | if own > 0 { glyph_flags::TRACKED } else { 0 };
             let back_x = i32::try_from(back.extra).unwrap_or(0);
             // 端数は、細かい単位の区切りにだけある

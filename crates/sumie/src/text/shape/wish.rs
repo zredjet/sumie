@@ -91,6 +91,7 @@ impl FeatureWays {
             Joins::None => 1,
             _ if first => 1,
             Joins::Arabic { syriac, rclt } => match &tag.0 {
+                b"stch" => 1,
                 b"ccmp" | b"locl" => 2,
                 b"isol" => 3,
                 b"fina" => 4,
@@ -463,7 +464,7 @@ pub(super) fn plan_features(
     };
     let (forms, more): (&[Tag], &[Tag]) = match ways.joins {
         Joins::None => (&[], &[]),
-        Joins::Arabic { .. } => (&JOINS, &[Tag(*b"mset")]),
+        Joins::Arabic { .. } => (&JOINS, &[Tag(*b"mset"), Tag(*b"stch")]),
         Joins::Clustered => (&JOINS, &CLUSTERED_ON),
     };
     // 手間：`push` が 1 つずつ。字ごとに値の違うものは、範囲の外では当てない
