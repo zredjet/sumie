@@ -624,36 +624,52 @@ impl<'a> GlyphShape<'a> {
 
     /// 寄せない字の曲線の部分 `part`（始めと終わりの向き `u`・`v`）を広げたものを、2 次 1 本か線 1 本で置けるなら、それ：
     ///
-    /// - 向きが 90° を超えて変われば置かない（ちょうど 90° は置く）
-    /// - 広げた端の接線が、どちらも前か、どちらも後ろで交われば、交わりを制御点にした 2 次。真ん中の点を広げた所の法線が 2 次に
-    ///   当たればその点と、当たらなければ 2 次の真ん中と比べ、[`FREE_TOL`] を超えて離れるなら置かない
-    /// - 片側でしか交わらなければ、終わりの点と始めの接線（前へ伸びる半直線）、始めの点と終わりの接線（同じ）の距離が、どちらも
-    ///   [`FREE_TOL`] 以下のときだけ線（測った 168 形で外れ 0。端の間の距離では、曲がる側が短い形で外れる）
+    /// - 広げた端の接線が片側でしか交わらなければ（向きがどれだけ変わっても）、終わりの点と始めの接線、始めの点と終わりの接線（どちらも、
+    ///   輪郭の進む向きへ伸びる半直線）の距離が、どちらも [`FREE_TOL`] 以下のときだけ線（測った 256 形で外れ 0。端の間の距離では、曲がる
+    ///   側が短い形で外れる）
+    /// - どちらも前か、どちらも後ろで交われば、向きの変わりが 90° まで（ちょうどは置く）のときだけ、交わりを制御点にした 2 次。真ん中の点を
+    ///   広げた所から [`FREE_TOL`] より離れるなら置かない。離れは、2 次の真ん中（t = 0.5）で見て、超えたら、広げた所の法線が 2 次に当たる点
+    ///   （t）で見直す。見直すときの許しは、当たる点が端に近いほど小さい（1 − |2t − 1| 倍。測った 252 形で外れ 0）
     fn laid(&self, pen: &Side, part: &PathSeg, (u, v): (Point, Point)) -> Option<PathSeg> {
-        if dot(u, v) < 0.0 || !onward(part, u, v) {
+        if !onward(part, u, v) {
             return None;
         }
+        let sharp = dot(u, v) < 0.0;
         let (a, b) = (pen.off(start_point(part), u), pen.off(end_point(part), v));
         let ab = Point::new(b.x - a.x, b.y - a.y);
         let bend = cross(u, v);
         if bend.abs() <= STRAIGHT {
+            if sharp {
+                return None;
+            }
             let straight = cross(u, ab).abs() <= STRAIGHT;
             return (straight || length(ab) <= FREE_TOL).then_some(PathSeg::Line(a, b));
         }
         let (s, t) = (cross(ab, v) / bend, cross(u, ab) / bend);
         if s * t <= 0.0 {
-            // `p` から、原点から `d` の向きへ伸びる半直線までの距離
-            let far = |p: Point, d: Point| if dot(p, d) < 0.0 { length(p) } else { cross(d, p).abs() };
+            // `p` から、原点から `d`（輪郭の進む向き）へ伸びる半直線までの距離
+            let far = |p: Point, d: Point| {
+                let on = dot(p, d) * if pen.back { -1.0 } else { 1.0 };
+                if on < 0.0 { length(p) } else { cross(d, p).abs() }
+            };
             let near = far(ab, u) <= FREE_TOL && far(Point::new(-ab.x, -ab.y), v) <= FREE_TOL;
             return near.then_some(PathSeg::Line(a, b));
+        }
+        if sharp {
+            return None;
         }
         let c = Point::new(a.x + u.x * s, a.y + u.y * s);
         let (_, along) = parts(part).next().and_then(|half| seg_tangents(&half))?;
         let along = unit(along);
         let m = pen.off(point_at(part, 0.5), along);
         let ahead = |p: Point| dot(Point::new(p.x - m.x, p.y - m.y), along);
-        let q = quad_at(a, c, b, level(ahead(a), ahead(c), ahead(b)).unwrap_or(0.5));
-        (length(Point::new(q.x - m.x, q.y - m.y)) <= FREE_TOL).then_some(PathSeg::Quad(a, c, b))
+        let miss = |t: f64| {
+            let q = quad_at(a, c, b, t);
+            length(Point::new(q.x - m.x, q.y - m.y))
+        };
+        let near = miss(0.5) <= FREE_TOL
+            || level(ahead(a), ahead(c), ahead(b)).is_some_and(|t| miss(t) <= FREE_TOL * (1.0 - (2.0 * t - 1.0).abs()));
+        near.then_some(PathSeg::Quad(a, c, b))
     }
 
     /// 曲線の 1 部分（始めと終わりの向き `u`・`v`）を広げた、始めの点を除く点を渡す。
@@ -1084,7 +1100,7 @@ impl Side {
                 out.point(p)?;
             }
         } else if sharp && self.join == Join::Round {
-            return self.arc(p, u, v, out);
+            return self.round_corner(p, u, v, out);
         } else if let (true, Some(tip)) = (sharp, self.tip_of(p, u, v)) {
             out.point(tip)?;
         } else if !sharp && along < ROUND {
@@ -1119,8 +1135,8 @@ impl Side {
     }
 
     /// 頂点 `p` のまわりの、向き `u` から `v` までの丸い角の、始めの点を除く点（Chrome で測った割り方）：輪郭の進む向きの始めから 90° で
-    /// 1 度切り、それぞれを [`Side::round`] で置く。
-    fn arc(&self, p: Point, u: Point, v: Point, out: &mut Placed<'_, '_>) -> Result<(), Error> {
+    /// 1 度切り、それぞれを [`Side::round_part`] で置く。
+    fn round_corner(&self, p: Point, u: Point, v: Point, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         // 広げる側と逆へ 90° 曲がった向き
         let on = |d: Point| if self.h > 0.0 { Point::new(d.y, -d.x) } else { Point::new(-d.y, d.x) };
         let cut = if self.back {
@@ -1130,15 +1146,15 @@ impl Side {
             on(u)
         };
         if dot(u, v) < 0.0 {
-            self.round(p, u, cut, out)?;
-            return self.round(p, cut, v, out);
+            self.round_part(p, u, cut, out)?;
+            return self.round_part(p, cut, v, out);
         }
-        self.round(p, u, v, out)
+        self.round_part(p, u, v, out)
     }
 
     /// 90° までの丸い角。端の接線の交わりを制御点にした 2 次 1 本と弧とのずれの見込みが [`ARC_TOL`] を超えるなら、同じ角度の 2・4・8 …
     /// 本に割る（1 度割るごとに見込みは 1/4）。
-    fn round(&self, p: Point, u: Point, v: Point, out: &mut Placed<'_, '_>) -> Result<(), Error> {
+    fn round_part(&self, p: Point, u: Point, v: Point, out: &mut Placed<'_, '_>) -> Result<(), Error> {
         let bow = |u: Point, v: Point| {
             let k = self.h / (1.0 + dot(u, v));
             [self.off(p, u), Point::new(p.x - (u.y + v.y) * k, p.y + (u.x + v.x) * k), self.off(p, v)]
