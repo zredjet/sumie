@@ -85,7 +85,18 @@ pub(crate) struct Images<'b> {
     pub(crate) broken: MVec<'b, u64>,
 }
 
-impl Images<'_> {
+impl<'b> Images<'b> {
+    /// 1 つも読んでいないもの。
+    pub(crate) fn none(budget: &'b Budget<'b>) -> Images<'b> {
+        Images {
+            entries: MVec::new(budget),
+            recs: MVec::new(budget),
+            px: MVec::new(budget),
+            used: false,
+            broken: MVec::new(budget),
+        }
+    }
+
     /// 要素 `node` の記録（なければ None）。
     fn entry(&self, node: u32) -> Option<&ImageEntry> {
         let e = self.entries.as_slice();

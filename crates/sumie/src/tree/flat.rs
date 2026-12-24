@@ -815,6 +815,16 @@ fn run_seq<'b>(
             open.pop();
             let g = groups.get(gi as usize).copied();
             stack.push(t)?;
+            if t.seq == SEQ_CLIP {
+                // 節が 2 つ以上ある、clip の子（文字）：全部の節の被覆に、子の clip-path を 1 度掛けてから重ねる
+                stack.push(Task::op(OP_CLIP_CHILD_END, 0))?;
+                if let Some(g) = g
+                    && let Some(x) = effects.get(g.clip as usize)
+                {
+                    stack.push(Task::effect(g.clip, t.xform.then(&x.transform), x.bbox))?;
+                }
+                return Ok(());
+            }
             if g.is_some_and(|g| clip_only(&g, cx)) {
                 stack.push(Task::op(OP_CLIP_POP, gi))?;
                 return Ok(());
@@ -827,19 +837,17 @@ fn run_seq<'b>(
                         stack.push(Task::effect(e, t.xform.then(&x.transform), x.bbox))?;
                     }
                 }
-                if t.seq != SEQ_CLIP {
-                    filter_ends(&g, gi, &t.xform, stack)?;
-                }
+                filter_ends(&g, gi, &t.xform, stack)?;
             }
             return Ok(());
         }
         if pos >= t.end {
             return Ok(());
         }
-        // この位置で始まる群を開く（clip の中身は層にしない：子の clip-path は、節を描いてから掛ける）。鎖の群は始まりの昇順
-        // なので、ここで見る群の始まりはみな今の位置
+        // この位置で始まる群を開く（clip の中身は層にしない：子の clip-path は、節を描いてから掛ける。文字は 1 つの群に節がいくつもある
+        // ので、群の終わりまで被覆を開いておく）。鎖の群は始まりの昇順なので、ここで見る群の始まりはみな今の位置
         let mut child_clips = 0u32;
-        let gi_start = t.gi;
+        let mut gi_start = t.gi;
         while let Some(g) = groups.get(t.gi as usize) {
             if g.first > pos {
                 break;
@@ -849,8 +857,15 @@ fn run_seq<'b>(
             t.gi = chains.group_after(here);
             if g.end > g.first && g.layered() {
                 if t.seq == SEQ_CLIP {
-                    if g.clip != NONE {
+                    if g.clip == NONE || t.mode == CLIP_SUM {
+                        continue;
+                    }
+                    if t.k == pos && chains.node_after(t.k) >= g.end {
                         child_clips = child_clips.saturating_add(1);
+                    } else {
+                        open.push(here)?;
+                        ops.push(Op { kind: OP_CLIP_CHILD_BEGIN, mode: 0, pad: [0; 2], a: 0 })?;
+                        gi_start = t.gi;
                     }
                 } else if clip_only(g, cx)
                     && let Some(x) = effects.get(g.clip as usize)
@@ -919,7 +934,8 @@ fn run_seq<'b>(
             }
             continue;
         }
-        if t.mode == CLIP_SUM {
+        // 和の型と、開いた子の被覆の中の節（自分の clip-path がないもの）は、そのまま重ねる
+        if t.mode == CLIP_SUM || (child_clips == 0 && open.len() > t.gbase as usize) {
             ops.push(Op { kind: OP_CLIP_PAINT, mode: 0, pad: [0; 2], a: at })?;
             continue;
         }

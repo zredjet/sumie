@@ -23,7 +23,7 @@ use crate::font::name::NameKind;
 use crate::font::set::{FaceId, FontSet};
 use crate::font::sfnt::Table;
 use crate::font::var::Variations;
-use crate::geom::{Point, Rect};
+use crate::geom::{Point, Rect, Transform};
 use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
@@ -48,6 +48,9 @@ pub(in crate::tree) struct TextBlock {
     pub(in crate::tree) advance_box: Rect,
     /// 画面への倍率（使えない倍率は 1。画面の単位の線の太さと破線を割る）
     pub(in crate::tree) scale: f64,
+    /// 字の箱（面積がなくても）の右端と下端が、どちらも原点を越える（1 か 0）
+    pub(in crate::tree) reaches: u32,
+    pad: u32,
     /// 警告の印（[`warn`]）
     warn: u32,
     /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
@@ -209,12 +212,17 @@ pub(in crate::tree) fn with_maker<'a, 'b, R>(
     budget: &'b Budget<'b>,
     f: &mut dyn FnMut(&mut TextMaker<'_, 'a, 'b>) -> Result<R, Error>,
 ) -> Result<R, Error> {
-    let mut fonts = FontParts {
+    let mut fonts = font_parts(d, set, budget);
+    with_shaper(set, budget, &mut fonts, f)
+}
+
+#[inline(never)]
+fn font_parts<'a, 'b>(d: &'a Document<'_>, set: &'a FontSet, budget: &'b Budget<'b>) -> FontParts<'a, 'b> {
+    FontParts {
         selector: FontSelector::new(budget, set, fallbacks(&d.fonts)),
         book: StyleBook::new(budget),
         variations: Variations::new(budget),
-    };
-    with_shaper(set, budget, &mut fonts, f)
+    }
 }
 
 #[inline(never)]
@@ -242,7 +250,21 @@ fn with_tables<'a, 'b, R>(
     }
     let mut used = MVec::new(budget);
     used.resize_to(set.faces().len(), false)?;
-    let mut maker = TextMaker {
+    let mut maker = empty_maker(set, budget, fonts, shaper, taller, used);
+    f(&mut maker)
+}
+
+/// 覚えも表も空の道具（組み立てを別の関数の枠に置く）。
+#[inline(never)]
+fn empty_maker<'t, 'a, 'b>(
+    set: &'a FontSet,
+    budget: &'b Budget<'b>,
+    fonts: &'t mut FontParts<'a, 'b>,
+    shaper: &'t mut Shaper<'a, 'b>,
+    taller: [Option<u32>; 3],
+    used: MVec<'b, bool>,
+) -> TextMaker<'t, 'a, 'b> {
+    TextMaker {
         budget,
         set,
         ids: FlowIds::new(),
@@ -268,8 +290,7 @@ fn with_tables<'a, 'b, R>(
         warned: Interner::new(budget),
         warns: WARNS.map(|_| MVec::new(budget)),
         ends: MVec::new(budget),
-    };
-    f(&mut maker)
+    }
 }
 
 /// 組んだ `text`：字のたどりの結果（写しごとの値）と、組んだ形（写しで分け合う）。
@@ -289,6 +310,8 @@ const EMPTY_BLOCK: TextBlock = TextBlock {
     bounds: Rect::EMPTY,
     advance_box: Rect::EMPTY,
     scale: 1.0,
+    reaches: 0,
+    pad: 0,
     warn: 0,
     later: 0,
 };
@@ -307,10 +330,10 @@ impl<'b> TextMaker<'_, '_, 'b> {
             let later = flow.later;
             return Ok(Composed { flow, block: EMPTY_BLOCK, later });
         }
-        let mut rows = self.values.copy_text(d, &flow)?;
         // `text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）
         let ctm = start.place.then(&item.ctm);
         let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
+        let mut rows = self.values.copy_text(d, &flow, scale)?;
         self.write_key(&flow, &rows, scale)?;
         let block = match self.blocks.get(self.key.as_slice())? {
             Some(known) => known,
@@ -543,6 +566,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
     ) -> Result<(), Error> {
         let budget = self.budget;
         let mut part: Option<BlockPart> = None;
+        let mut lines = Rect::EMPTY;
         for piece in layout.pieces.as_slice() {
             budget.spend(cost::TEXT_PIECE)?;
             let Some(head) = flow.chars.get(piece.chars.from as usize) else { continue };
@@ -561,13 +585,15 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 p.sized = u32::from(tall.is_some());
             }
             let tall = tall.unwrap_or((0.0, 0.0));
-            let (shape, reach) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
+            let (shape, drawn) = self.add_glyphs(piece, turn, (shaped, layout), &mut block.warn)?;
             block.bounds = block.bounds.union(&reference_box(piece, turn, tall, &shape));
+            add_line(&mut lines, piece, turn, tall);
             self.add_cells(piece, turn, (shaped, layout), &mut block.advance_box)?;
             if let Some(p) = &mut part {
-                add_box(&mut p.bounds, piece, turn, &reach);
+                p.bounds = p.bounds.union(&drawn);
             }
         }
+        block.reaches = u32::from(lines.x1 > 0.0 && lines.y1 > 0.0);
         self.close_part(part)
     }
 
@@ -634,7 +660,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(())
     }
 
-    /// かけらの字形を項目にして、字の形の箱と、描きうる所の箱（どちらもかけらの中の u・v）を返す。
+    /// かけらの字形を項目にして、字の形の箱（かけらの中の u・v）と、描きうる所の箱（`text` の座標系）を返す。描きうる所は、描く変形そのもので
+    /// 写す：かけらの原点が巨大でも、丸めで字の幅が消えない。
     fn add_glyphs(
         &mut self,
         piece: &TextPiece,
@@ -644,8 +671,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
     ) -> Result<(Rect, Rect), Error> {
         let budget = self.budget;
         let from = self.index(self.glyphs.len())?;
-        let (mut bounds, mut reach) = (Rect::EMPTY, Rect::EMPTY);
-        let mut linear: Option<(u32, LinearNo)> = None;
+        let (mut bounds, mut drawn) = (Rect::EMPTY, Rect::EMPTY);
+        let mut linear: Option<(u32, LinearNo, [f64; 4])> = None;
         for placed in piece.glyphs.of(layout.glyphs.as_slice()) {
             budget.spend(cost::TEXT_GLYPH)?;
             let (Some(glyph), Some(run), Some(look)) = (
@@ -664,26 +691,25 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 *warned |= warn::BROKEN;
             }
             let Some(rec) = self.outlines.row(outline).copied().filter(|r| r.verbs[1] != 0) else { continue };
-            let no = match linear {
-                Some((run, no)) if run == placed.run => no,
+            let (no, [a, b, c, d]) = match linear {
+                Some((run, no, m)) if run == placed.run => (no, m),
                 _ => {
-                    let no = self.linear_no(piece.linear(look.size))?;
-                    linear = Some((placed.run, no));
-                    no
+                    let m = piece.linear(look.size);
+                    let no = self.linear_no(m)?;
+                    linear = Some((placed.run, no, m));
+                    (no, m)
                 }
             };
-            let shape = |grow| shape_box(piece, turn, (placed.x, placed.y), look.size, &rec, grow);
-            bounds = bounds.union(&shape(1.0));
-            if rec.synth.bold != 0 {
-                reach = reach.union(&shape(BOLD_MITER));
-            }
+            bounds = bounds.union(&shape_box(piece, turn, (placed.x, placed.y), look.size, &swollen(&rec, 1.0)));
+            let to = Transform { a, b, c, d, e: placed.x, f: placed.y };
+            drawn = drawn.union(&swollen(&rec, BOLD_MITER).transformed(&to));
             self.glyphs.push(GlyphItem { outline, linear: no, x: placed.x, y: placed.y })?;
         }
         let n = self.index(self.glyphs.len())?.saturating_sub(from);
         if n != 0 {
             self.pieces.push(GlyphPiece { glyphs: [from, n], lines: [0; 2] })?;
         }
-        Ok((bounds, bounds.union(&reach)))
+        Ok((bounds, drawn))
     }
 
     fn linear_no(&mut self, m: [f64; 4]) -> Result<LinearNo, Error> {
@@ -695,7 +721,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(LinearNo(no))
     }
 
-    /// 書体が見つからなかった字を、字ごとにまとめる。
+    /// 書体が見つからなかった字を、続きの同じ字ごとにまとめる（前に組んだ `text` の行には足さない）。
     fn lost_chars(&mut self, shaped: &ShapedText<'_>, rows: &TextRows<'_>) -> Result<[u32; 2], Error> {
         let from = self.lost.len();
         for g in shaped.glyphs.as_slice() {
@@ -704,8 +730,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 continue;
             }
             let Some(c) = rows.chars.get(g.source as usize).map(|c| c.c) else { continue };
+            let own = self.lost.len() > from;
             match self.lost.last_mut() {
-                Some(last) if last.c == c => last.count = last.count.saturating_add(1),
+                Some(last) if own && last.c == c => last.count = last.count.saturating_add(1),
                 _ => self.lost.push(LostChar { c, count: 1 })?,
             }
         }
@@ -756,22 +783,29 @@ fn reference_box(piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64), sh
     Rect { x0, y0, x1, y1 }
 }
 
+/// かけらの送りの箱の角を足す（面積がなくても）。
+fn add_line(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), (up, down): (f64, f64)) {
+    let right = math::max(piece.width, 0.0);
+    for (u, v) in [(0.0, -up), (right, -up), (0.0, down), (right, down)] {
+        let (x, y) = piece.point(turn, u, v);
+        out.add(Point { x, y });
+    }
+}
+
 /// 箱の短い辺が、長い辺のこの割合までなら、幅のない箱を回した計算の誤差とみる（2⁻⁴⁰）。
 const THINNEST: f64 = 1.0 / 1_099_511_627_776.0;
 
 /// 合成の太字の線の角（miter）の限り（ADR-227 (1)）：角は、線の幅の半分のこの倍まで出る。
 const BOLD_MITER: f64 = 4.0;
 
-/// 原点が `at`（ユーザー単位）の字形の、字の形の箱をかけらの中の u・v で返す（合成の太字は、線の幅の半分の `grow` 倍だけ広げる）。
-fn shape_box(
-    piece: &TextPiece,
-    (cos, sin): (f64, f64),
-    at: (f64, f64),
-    size: f64,
-    rec: &super::OutlineRec,
-    grow: f64,
-) -> Rect {
-    let b = rec.bounds;
+/// 字の形の箱（1 em の座標。縦は上向き）を、合成の太字の線の幅の半分の `grow` 倍だけ広げる。
+fn swollen(rec: &super::OutlineRec, grow: f64) -> Rect {
+    let (b, by) = (rec.bounds, f64::from(rec.synth.bold) / 65536.0 / 2.0 * grow);
+    if b.is_empty() { b } else { Rect { x0: b.x0 - by, y0: b.y0 - by, x1: b.x1 + by, y1: b.y1 + by } }
+}
+
+/// 原点が `at`（ユーザー単位）の字形の、字の形の箱 `b`（[`swollen`]）をかけらの中の u・v で返す。
+fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f64, b: &Rect) -> Rect {
     if b.is_empty() {
         return Rect::EMPTY;
     }
@@ -779,13 +813,7 @@ fn shape_box(
     let along = if piece.stretch == 0.0 { 0.0 } else { (at.0 - piece.x) / piece.stretch };
     let down = at.1 - piece.y;
     let (u, v) = (along * cos + down * sin, down * cos - along * sin);
-    let bold = f64::from(rec.synth.bold) / 65536.0 / 2.0 * grow;
-    Rect {
-        x0: u + size * (b.x0 - bold),
-        y0: v - size * (b.y1 + bold),
-        x1: u + size * (b.x1 + bold),
-        y1: v - size * (b.y0 - bold),
-    }
+    Rect { x0: u + size * b.x0, y0: v - size * b.y1, x1: u + size * b.x1, y1: v - size * b.y0 }
 }
 
 /// かけらの中の箱を、回して伸ばして、`text` の座標系の外接矩形に足す（空なら足さない）。

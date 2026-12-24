@@ -683,17 +683,15 @@ pub(super) fn image(out: &mut Out<'_>, view: [f64; 4]) -> Result<(), Error> {
     add(&mut out.lit, at, b)
 }
 
-/// 文字の続き 1 つを E に足す：箱は `text` 全体の外接矩形 `whole`（線があれば太さ `line` の半分だけ広げる。
-/// なければ 0）。
-pub(super) fn lit_text(out: &mut Out<'_>, whole: &Rect, line: f64) -> Result<(), Error> {
-    let Some(b) = path_box(whole) else {
-        out.lit.last = Rect::EMPTY;
-        return Ok(());
-    };
-    let grown = if line > 0.0 { widened(b, near(f64::from(near(line)) / 2.0)) } else { b };
+/// 文字の続き 1 つを足す。E には `text` 全体の外接矩形 `whole` を `text` の線の分だけ広げた箱を、描く箱（[`Lit::last`]）には続きの字の
+/// 形の箱 `ink` をその要素の線の分だけ広げた箱を使う（どちらも太さの全部。縁の 1 画素の明るさが Chrome と同じ）。
+pub(super) fn lit_text(out: &mut Out<'_>, whole: (&Rect, f64), ink: (&Rect, f64)) -> Result<(), Error> {
+    let grown = |(r, line): (&Rect, f64)| path_box(r).map(|b| if line > 0.0 { widened(b, near(line)) } else { b });
+    out.lit.last = grown(ink).map_or(Rect::EMPTY, |b| round_out(&b));
+    let (Some(b), Some(fill)) = (grown(whole), path_box(whole.0)) else { return Ok(()) };
     let at = depth(out);
-    (out.lit.last, out.lit.fill) = (round_out(&grown), b);
-    add(&mut out.lit, at, grown)
+    out.lit.fill = fill;
+    add(&mut out.lit, at, b)
 }
 
 /// 線の端の点の箱（line の要素）。
@@ -779,7 +777,7 @@ pub(super) fn close(
     let frame = lit.stack.last().and_then(|x| lit.children(x.base, out.open.as_slice()));
     let Some(mut b) = lit.stack.pop() else { return Ok(None) };
     // 層かもしれない群は、部分木に隔てられない混ぜ方の要素があるときだけ層になる
-    if b.kind == PLAIN || (b.kind == MAYBE && o.style_blend == 0) {
+    if b.kind == PLAIN || (b.kind == MAYBE && o.style_blend & super::BLEND_ANY == 0) {
         return Ok(Some(b));
     }
     let some = lit.runs.len() > b.from as usize;

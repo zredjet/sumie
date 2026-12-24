@@ -5,14 +5,14 @@
 //! `text` 全体の外接矩形から決める。`tspan` の塗りと効果でも同じ（Chrome と同じ）。
 
 use super::{
-    DeclKey, DeclSlot, FILT_EMPTY, Out, Painted, VALL_MARKER, attach_marks, budget_ref, cap_of, close_open, f32x,
-    in_template, join_of, later_in, line_flags, lit, mark_empty, node_paints, open_group, paint, pend_paints, too_big,
-    used_dash, visible_union,
+    BLEND_SPAN, DeclKey, DeclSlot, FILT_EMPTY, Out, Painted, VALL_MARKER, attach_marks, budget_ref, cap_of, close_open,
+    f32x, in_template, join_of, later_in, line_flags, lit, mark_empty, node_paints, open_group, paint, pend_paints,
+    too_big, used_dash, visible_union,
 };
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
-use crate::doc::refs::{EDGE_HREF, EDGE_USE, Edge};
+use crate::doc::refs::{EDGE_USE, Edge};
 use crate::doc::textflow::{FlowElem, TextFlow};
 use crate::doc::walk::{Goals, MODE_CLIP, MODE_MAIN, TextStart, WANT_IMAGE, WalkItem, walk_text};
 use crate::error::{Error, Later};
@@ -66,11 +66,14 @@ pub(super) fn visit_text<'b>(
             to.out.bbox = to.out.bbox.union(&seen);
         }
     }
+    super::refuse_unclipped(d, item, to.out)?;
+    let reach = stroke_reach(&item.computed);
     let whole = if usable(&block.bounds) { block.bounds } else { Rect::EMPTY };
-    add_boxes(to.out, &whole, &item.computed, block.scale);
-    // 箱に面積のない `text`（大きさ 0 の字だけ・幅のない字だけなど）は、filter も描かない
+    add_boxes(to.out, &whole, reach);
+    // 箱に面積のない `text`（大きさ 0 の字だけ・幅のない字だけなど）の filter は、字の箱の右端と下端が原点を越えるときだけ描く（Chrome と同じ。
+    // 範囲が箱の割合なら、箱がないので描かない）。中の要素の filter は描かない
     let area = whole.x0 < whole.x1 && whole.y0 < whole.y1;
-    if !area {
+    if !area && block.reaches == 0 {
         mark_empty(to.out, item.node);
     }
     // clipPath の中の見えない `text` は、中に見える要素があっても切り抜きに入らない（Chrome と同じ）
@@ -96,7 +99,7 @@ pub(super) fn visit_text<'b>(
                 && e.boxless == 0
             {
                 ends.push(e.to)?;
-                open_span(d, &inner_item(item, flow, e), &whole, block.scale, to.out, budget)?;
+                open_span(d, &inner_item(item, flow, e), &whole, reach, to.out, budget)?;
             }
             next = next.saturating_add(1);
         }
@@ -226,8 +229,8 @@ fn text_holders<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Result<MVec<'b,
             stack.push(i)?;
         }
     }
-    // 参照先の節ごとに、参照する節の並び（数えてから並べる）
-    let copies = |e: &Edge| matches!(e.kind, EDGE_USE | EDGE_HREF);
+    // 参照先の節ごとに、中身を写して使う節（`use`・feImage・pattern）の並び（数えてから並べる）
+    let copies = |e: &Edge| e.kind == EDGE_USE;
     let mut ends: MVec<'b, u32> = MVec::with_capacity(budget, nodes.len())?;
     ends.resize_to(nodes.len(), 0)?;
     for e in d.refs.edges.as_slice().iter().filter(|e| copies(e)) {
@@ -290,12 +293,12 @@ fn inner_item(text: &WalkItem, flow: &TextFlow<'_>, e: &FlowElem) -> WalkItem {
     WalkItem { node: e.node, parent: up, computed, parent_ctm: text.ctm, parent_known: text.ctm_known, ..*text }
 }
 
-/// 文字の中の要素の群を開き、箱に `text` 全体の外接矩形を入れておく。
+/// 文字の中の要素の群を開き、箱に `text` 全体の外接矩形を入れておく（`reach` は [`stroke_reach`]）。
 fn open_span(
     d: &Document<'_>,
     item: &WalkItem,
     whole: &Rect,
-    scale: f64,
+    reach: f64,
     out: &mut Out<'_>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
@@ -311,7 +314,8 @@ fn open_span(
     } else if c.fx & FX_MASK != 0 {
         later_in(out.templates.as_mut_slice(), t, Later::Mask, pos)?;
     }
-    add_boxes(out, whole, c, scale);
+    super::refuse_unclipped(d, item, out)?;
+    add_boxes(out, whole, reach);
     // 見える字が来るまでは、中身のない要素とみる（[`set_seen`]）
     mark_empty(out, item.node);
     Ok(())
@@ -324,15 +328,15 @@ fn set_seen(out: &mut Out<'_>) {
     }
 }
 
-/// 文字の中の要素の群を閉じ、見える字があったことを外の要素へ伝える。混ぜ方は外へ伝えない：文字の中の要素の mix-blend-mode は、外の
-/// 群を隔てる印にならない（Chrome と同じ。外の群が不透明度などで層になれば、そこで止まる）。
+/// 文字の中の要素の群を閉じ、見える字があったことを外の要素へ伝える。混ぜ方は、文字の中の要素のものとして伝える（[`BLEND_SPAN`]：
+/// 引けない mask・filter の群のほかは、外の群を隔てる印にならない。Chrome と同じ）。
 fn close_span(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
     let seen = out.open.last().is_some_and(|o| o.filt & FILT_EMPTY == 0);
     let outer = out.open.len().checked_sub(2);
-    let mixed = outer.and_then(|k| out.open.get(k)).map_or(0, |o| o.style_blend);
+    let had = outer.and_then(|k| out.open.get_mut(k)).map_or(0, |o| core::mem::take(&mut o.style_blend));
     close_open(d, out, budget)?;
     if let Some(o) = outer.and_then(|k| out.open.get_mut(k)) {
-        o.style_blend = mixed;
+        o.style_blend = had | if o.style_blend != 0 { BLEND_SPAN } else { 0 };
     }
     if seen {
         set_seen(out);
@@ -346,21 +350,20 @@ fn line_unit(c: &Computed, scale: f64) -> f64 {
     if c.line.non_scaling != 0 { scale } else { 1.0 }
 }
 
-/// 線の太さ（`text` の座標。線がなければ 0）。
-fn line_width(c: &Computed, scale: f64) -> f64 {
-    if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 { c.stroke_width / line_unit(c, scale) } else { 0.0 }
+/// 線の箱を外接矩形から広げる量：`text` の要素の線の太さの全部（図形は半分）。中の `tspan`・`a` の線は見ず、`text` の分をそのまま使う。
+/// 画面の単位の線も、倍率で割らない（どれも Chrome と同じ）。
+fn stroke_reach(c: &Computed) -> f64 {
+    if c.stroke.kind != PAINT_NONE && c.stroke_width > 0.0 { c.stroke_width } else { 0.0 }
 }
 
-/// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。
-fn add_boxes(out: &mut Out<'_>, whole: &Rect, c: &Computed, scale: f64) {
+/// いちばん上の開いた要素の箱に、`text` 全体の外接矩形を足す（要る箱だけ）。線の箱は `reach` だけ四方へ広げる。
+fn add_boxes(out: &mut Out<'_>, whole: &Rect, reach: f64) {
     let (boxes, visible) = (out.bbox_need > 0, out.vbox_need > 0);
     if !(boxes || visible) || whole.is_empty() {
         return;
     }
     let Some(o) = out.open.as_mut_slice().last_mut() else { return };
-    // 線があれば、太さの半分だけ四方へ広げる
-    let h = line_width(c, scale) / 2.0;
-    let grown = Rect { x0: whole.x0 - h, y0: whole.y0 - h, x1: whole.x1 + h, y1: whole.y1 + h };
+    let grown = Rect { x0: whole.x0 - reach, y0: whole.y0 - reach, x1: whole.x1 + reach, y1: whole.y1 + reach };
     if boxes {
         o.bbox = o.bbox.union(whole);
         if usable(&grown) {
@@ -406,7 +409,8 @@ fn add_text_part(
     let out = &mut *to.out;
     if out.lit.need > 0 {
         let style = flow.elems.get(part.elem as usize).and_then(|e| flow.styles.get(e.style as usize));
-        lit::lit_text(out, whole, line_width(style.unwrap_or(&text.computed), scale))?;
+        let line = stroke_reach(style.unwrap_or(&text.computed));
+        lit::lit_text(out, (whole, stroke_reach(&text.computed)), (&part.bounds, line))?;
     }
     let bounds = part.bounds.transformed(&text.ctm);
     let Some(item) = &drawn_part(text, flow, part).filter(|_| usable(&bounds)) else { return Ok(()) };
