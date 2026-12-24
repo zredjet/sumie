@@ -591,19 +591,43 @@ fn tiles_cover_every_letter() {
     assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
 }
 
-/// 縮めて回した filter の最後の写しは、中身の箱で縁を切る：四角い字（Noto Sans の「l」）は、同じ形の図形とちょうど同じ絵になる。
+/// 斜めに縮む filter（いちばん縮む向きが 0.8 倍を下回る）の最後の写しは、中身の箱で縁を切る：四角い字（Noto Sans の「l」）は、同じ形の
+/// 図形とちょうど同じ絵になる。
 #[test]
 fn filtered_letters_match_the_same_shape() {
     let f = noto();
     let of = |inner: &str| {
-        let defs = "<filter id=\"f\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\"><feOffset/></filter>";
-        draw(&f, &format!("{defs}<g transform=\"rotate(10) scale(.4)\"><g filter=\"url(#f)\">{inner}</g></g>"))
+        let defs = "<filter id=\"f\" x=\"-1\" y=\"-1\" width=\"3\" height=\"3\" color-interpolation-filters=\"sRGB\"><feOffset/></filter>";
+        draw(&f, &format!("{defs}<g transform=\"matrix(1 0 .8 .6 3.3 7.7)\"><g filter=\"url(#f)\">{inner}</g></g>"))
     };
-    let text = of("<text x=\"60\" y=\"350\" font-size=\"1000\">l</text>");
-    assert!(text == of("<path d=\"M145 350V-410H233V350Z\"/>") && ink(&text) > 1000.0);
-    let line = "stroke=\"red\" stroke-width=\"20\"";
-    let text = of(&format!("<text x=\"60\" y=\"350\" font-size=\"1000\" {line}>l</text>"));
-    assert!(text == of(&format!("<path d=\"M145 350H233V-410H145Z\" {line}/>")));
+    let text = of("<text x=\"-50\" y=\"210\" font-size=\"250\">l</text>");
+    assert!(text == of("<path d=\"M-28.75 210V20H-6.75V210Z\"/>") && ink(&text) > 1000.0);
+    let line = "stroke=\"red\" stroke-width=\"6\" stroke-linejoin=\"bevel\"";
+    let text = of(&format!("<text x=\"-50\" y=\"210\" font-size=\"250\" {line}>l</text>"));
+    assert!(text == of(&format!("<path d=\"M-28.75 210H-6.75V20H-28.75Z\" {line}/>")));
+}
+
+/// 寄せない字の、1 px より細い線の濃さは、字ごとの向きで変わる：1 つの節の中でも、単色でもグラデーションでも、字ごとに引いた絵と同じ。
+#[test]
+fn thin_strokes_keep_the_shade_of_each_letter() {
+    let f = noto();
+    let of = |paint: &str, x: &str, rotate: &str, s: &str| {
+        draw(
+            &f,
+            &format!(
+                "<linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x2=\"160\"><stop stop-color=\"red\"/><stop offset=\"1\" \
+                 stop-color=\"#00f\"/></linearGradient><g transform=\"scale(1 .3)\"><text x=\"{x}\" rotate=\"{rotate}\" y=\"450\" \
+                 font-size=\"300\" fill=\"none\" stroke=\"{paint}\" stroke-width=\".4\">{s}</text></g>"
+            ),
+        )
+    };
+    for paint in ["#000", "url(#g)"] {
+        let (both, left, right) =
+            (of(paint, "0 70", "0 60", "ll"), of(paint, "0", "0", "l"), of(paint, "70", "60", "l"));
+        let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
+        assert!(ink(&left) > 10.0 && ink(&right) > 10.0, "{paint}：{} {}", ink(&left), ink(&right));
+        assert!(both == sum, "{paint}：{}", most(&both, &sum));
+    }
 }
 
 /// 破線の並びは、数が同じでも単位が違えば別のもの。
@@ -640,6 +664,33 @@ fn strokes_reach_into_the_region() {
                 assert!(p[..] == whole[(y * SIDE + i) * 4..][..4], "{look}：{i} 列 {y} 行");
             }
         }
+    }
+}
+
+/// 塗りはキャンバスの外にあって、線だけが入ってくる字も描く：整数の画素だけずらして中に入れた絵の切り出しと同じ。「l」は幅
+/// 0.085〜0.173 em の長方形で、どの例も右の端がキャンバスの左の端の外にある。終わりの例は、合成の太字のとがった先だけが入る「(」。
+#[test]
+fn thin_and_bold_strokes_reach_in_from_outside() {
+    let f = noto();
+    for look in [
+        // 寄せる字
+        "x=\"-20\" font-size=\"60\" stroke-width=\"24\"",
+        // 寄せない字：太い線・1 px より細い線（太さの半分より外の画素にも届く）・合成の太字の縁に引く線
+        "x=\"-58\" font-size=\"300\" stroke-width=\"24\"",
+        "x=\"-52.25\" font-size=\"300\" stroke-width=\".25\"",
+        "x=\"-55\" font-size=\"300\" stroke-width=\".25\" font-weight=\"bold\"",
+        "x=\"-55\" font-size=\"300\" stroke-width=\"2\" font-weight=\"bold\"",
+        "x=\"-109\" dy=\"-90\" font-size=\"300\" stroke-width=\".25\" stroke-linejoin=\"round\" font-weight=\"bold\" \
+         font-family=\"'Mplus 1p'\"",
+    ] {
+        let letter = if look.contains("Mplus") { "(" } else { "l" };
+        let text = format!("<text y=\"190\" fill=\"none\" stroke=\"red\" {look}>{letter}</text>");
+        let outside = planned(&f, &text).1;
+        let inside = planned(&f, &format!("<g transform=\"translate(80)\">{text}</g>")).1;
+        let (a, b) = (region(&outside, 0, 0, SIDE - 80, SIDE), region(&inside, 80, 0, SIDE - 80, SIDE));
+        assert!(ink(&a) > 1.0, "{look}：{}", ink(&a));
+        // 細い線の濃さは、座標の丸めで 1 だけ違いうる
+        assert!(most(&a, &b) <= 1, "{look}：{}", most(&a, &b));
     }
 }
 
