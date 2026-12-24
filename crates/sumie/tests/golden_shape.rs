@@ -399,7 +399,7 @@ fn shaped(
         };
         let done = shape_run(&set, 0, &input, &mut |g| {
             glyph_count += 1;
-            let numbers = [0, g.glyph.into(), 0, g.cluster, 0, 0].map(i64::from);
+            let numbers = [0, g.glyph, 0, g.cluster, 0, 0].map(i64::from);
             let places = [g.advance[0], g.advance[1], g.offset[0], g.offset[1]].map(i64::from);
             glyphs.extend(numbers.iter().chain(&places).flat_map(|v| v.to_le_bytes()));
         });

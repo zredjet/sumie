@@ -18,7 +18,7 @@ use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
 use sumie_testkit::font_gen::SelectSlope;
 use sumie_testkit::font_gen::item::{ItemCase, ItemCaseSpan, char_font};
-use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Spec, Sub, Value};
+use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Script, Spec, Sub, Value};
 use sumie_testkit::font_gen::shape::{ShapeCase, ShapeValues, shape_case, shape_seeds};
 use sumie_testkit::stack::on_small_stack;
 
@@ -257,6 +257,48 @@ fn work_is_proportional_to_the_characters() {
         assert!(large.0 < small.0 * 9 / 2, "{unit} {caps}：{small:?} {large:?}");
         assert!(large.0 < 6_000 * 6_000, "{unit} {caps}：1 字あたり {}", large.0 / 6_000);
         assert!(large.1 < small.1 * 9 / 2 && large.1 < 6_000 * 1_000, "{unit}：確保の山 {small:?} {large:?}");
+    }
+}
+
+/// 記号 1 字だけの `tspan` が `n` 個並ぶ文（つなぎの形を持つ書体と、位置の表のない書体）。頭の字は `first`。
+fn mark_spans(first: char, mark: char, n: usize) -> (FontSet, ShapeCase) {
+    let text: String = [first, mark].iter().collect();
+    let base = char_font("Alpha", "Regular", 400, &text);
+    let forms = [*b"fina", *b"init", *b"isol", *b"medi"];
+    let lookups = (0..4u16).map(|k| Lookup::new(1, vec![Sub::Single(vec![(1, 3 + k % 2)])])).collect();
+    let features: Vec<_> = (0u16..).zip(forms).map(|(k, t)| (t, vec![k])).collect();
+    let mut gsub = LayoutSpec::simple(&features, lookups);
+    let default = gsub.scripts[0].default.clone();
+    gsub.scripts = [b"arab", b"mong"].map(|t| Script { tag: *t, default: default.clone(), langs: vec![] }).into();
+    let font = Spec { gsub: Some(gsub), ..Spec::default() }.tables(base).build();
+    let (_, mut case) = long_case("f", 0);
+    let span = case.item.spans.remove(0);
+    let texts = std::iter::once(vec![first]).chain(std::iter::repeat_with(|| vec![mark]).take(n));
+    case.item.spans = texts.map(|text| ItemCaseSpan { text, ..span.clone() }).collect();
+    case.values = vec![ShapeValues::default(); n + 1];
+    (font_set(&[font]), case)
+}
+
+/// 記号 1 字だけの `tspan` がいくつ並んでも、手間は個数に比例する（つなぎの形は、区切りごとに外の 10 字までしか見ない）。
+#[test]
+fn work_is_proportional_to_spans_of_marks() {
+    let most = if std::env::var_os("SUMIE_LARGE").is_some() { 100_000 } else { 6_000 };
+    for (first, mark) in [('\u{1820}', '\u{18a9}'), ('\u{64e}', '\u{64b}'), ('a', '\u{301}'), ('\u{5b0}', '\u{5b1}')] {
+        let work = |n: usize| {
+            let (set, case) = mark_spans(first, mark, n);
+            let (out, heap) = run(&set, &case, &Never);
+            check("記号だけの tspan", &out, &heap);
+            assert_eq!(out.chars, n + 1);
+            println!(
+                "{mark:?} {n} 個：並び {}・字形 {}・手間 {}・山 {}",
+                out.runs, out.glyphs, out.work, out.counted_peak
+            );
+            (out.work, out.counted_peak)
+        };
+        let (small, large) = (work(most / 4), work(most));
+        assert!(large.0 < small.0 * 9 / 2, "{mark:?}：{small:?} {large:?}");
+        assert!(large.0 < most as u64 * 40_000, "{mark:?}：1 個あたり {}", large.0 / most as u64);
+        assert!(large.1 < small.1 * 9 / 2, "{mark:?}：確保の山 {small:?} {large:?}");
     }
 }
 
