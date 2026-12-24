@@ -207,10 +207,11 @@ fn cost_row() -> u64 {
     crate::cost::RASTER_ROW
 }
 
-/// 副走査線ごとに交わりを並べて求めた被覆（どの画素も、副走査線 4 本の、中にある長さの和）。交わりのある列の答え合わせに使う。
-fn counted(edges: &[Edge], x: i64, y: i64, rule: FillRule) -> (i64, usize) {
+/// 副走査線ごとに交わりを並べて求めた被覆（どの画素も、副走査線 4 本の、中にある長さの和）と、画素の中の交わりの数の最大・
+/// 巻き数の幅（左の境と、交わりごとの値）。交わりのある列の答え合わせに使う。
+fn counted(edges: &[Edge], x: i64, y: i64, rule: FillRule) -> (i64, usize, (i64, i64)) {
     let (left, right) = (x * ONE, (x + 1) * ONE);
-    let (mut total, mut most) = (0i64, 0usize);
+    let (mut total, mut most, mut lo, mut hi) = (0i64, 0usize, i64::MAX, i64::MIN);
     for s in 0..SUB_ROWS {
         let at = y * ONE + sub_y(s);
         let mut hits: Vec<(i64, i64)> = edges
@@ -220,63 +221,87 @@ fn counted(edges: &[Edge], x: i64, y: i64, rule: FillRule) -> (i64, usize) {
             .collect();
         hits.sort_unstable();
         most = most.max(hits.iter().filter(|h| (left..right).contains(&h.0)).count());
-        let (mut w, mut from) = (0i64, left);
-        for (hx, d) in hits {
-            let hx = hx.clamp(from, right);
+        let (before, from_left): (Vec<(i64, i64)>, Vec<_>) = hits.into_iter().partition(|h| h.0 < left);
+        let (mut w, mut from): (i64, i64) = (before.iter().map(|h| h.1).sum(), left);
+        (lo, hi) = (lo.min(w), hi.max(w));
+        for (hx, d) in from_left.into_iter().filter(|h| h.0 < right) {
             total += if inside(w, rule) { hx - from } else { 0 };
             from = hx;
             w += d;
+            (lo, hi) = (lo.min(w), hi.max(w));
         }
         total += if inside(w, rule) { right - from } else { 0 };
     }
-    (total * FULL / (ONE * SUB_ROWS as i64), most)
+    (total * FULL / (ONE * SUB_ROWS as i64), most, (lo, hi))
 }
 
-/// 同じ所に重なる辺は、交わりが上限（[`SUB_MAX_CROSS`]）までなら、いくつ重なっても数え上げた被覆と同じ。超えれば面積の被覆。
+/// `n` 枚の四角を、ほぼ同じ所に重ねた辺（`slack` までの幅で点ごとにずらす）。
+fn stacked(r: &mut Rng, n: usize, slack: f64, budget: &Budget<'_>) -> Vec<Edge> {
+    let base: Vec<(f64, f64)> = (0..4).map(|_| (r.f(2.0, 22.0), r.f(2.0, 22.0))).collect();
+    let polys: Vec<Vec<(f64, f64)>> =
+        (0..n).map(|_| base.iter().map(|p| (p.0 + r.f(-slack, slack), p.1 + r.f(-slack, slack))).collect()).collect();
+    let refs: Vec<&[(f64, f64)]> = polys.iter().map(|p| p.as_slice()).collect();
+    edges_of(&refs, budget)
+}
+
+/// 同じ所に重なる辺は、交わりが上限（[`SUB_MAX_CROSS`]）までなら、いくつ重なっても数え上げた被覆と同じ（巻き数の幅が規則の
+/// 線形な区間に収まる画素は、面積の被覆）。
 #[test]
 fn stacked_edges_keep_the_counted_coverage() {
     let budget = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
     let mut r = Rng(0x5eed_2a5e_0007);
     let (mut few, mut many, mut over) = (0, 0, 0);
     for n in [3usize, 7, 8, 9, 10, 17, 40, 63, 64, 65, 100, 127, 128, 129, 200] {
-        for case in 0..6 {
-            // 傾いた細い帯を、ぴったり同じ所か、少しずつずらして n 枚重ねる
-            let slack = [0.0, 0.0, 0.004, 0.3, 1.5, 6.0][case];
-            let base: Vec<(f64, f64)> = (0..4).map(|_| (r.f(2.0, 22.0), r.f(2.0, 22.0))).collect();
-            let polys: Vec<Vec<(f64, f64)>> = (0..n)
-                .map(|_| base.iter().map(|p| (p.0 + r.f(-slack, slack), p.1 + r.f(-slack, slack))).collect())
-                .collect();
-            let refs: Vec<&[(f64, f64)]> = polys.iter().map(|p| p.as_slice()).collect();
-            let e = edges_of(&refs, &budget);
+        for (case, slack) in [0.0, 0.0, 0.004, 0.3, 1.5, 6.0].into_iter().enumerate() {
+            let e = stacked(&mut r, n, slack, &budget);
             for rule in [FillRule::NonZero, FillRule::EvenOdd] {
                 let g = grid(&e, rect_px(0, 0, 24, 24), rule, true);
                 for y in 0..24i64 {
                     for x in 0..24i64 {
-                        let (want, most) = counted(&e, x, y, rule);
-                        let got = g[(y * 24 + x) as usize];
-                        // 交わりが 3 つ以上の列は、巻き数の幅が線形な区間に収まるとき（面積の被覆）を除いて数え上げと同じ
-                        if most > SUB_MAX_CROSS {
-                            over += 1;
-                        } else if most > SUB_INSERT {
-                            many += 1;
-                            assert!((got - want).abs() <= FULL / 8, "{n} 枚 {case} ({x}, {y}) {got} {want}");
-                            if slack == 0.0 {
-                                assert_eq!(got, want, "{n} 枚 {case} ({x}, {y})");
-                            }
-                        } else if most > 2 && slack == 0.0 {
-                            few += 1;
-                            assert_eq!(got, want, "{n} 枚 {case} ({x}, {y})");
+                        let (want, most, (lo, hi)) = counted(&e, x, y, rule);
+                        if affine(lo, hi, rule) {
+                            continue;
                         }
+                        match most {
+                            0..=SUB_INSERT => few += 1,
+                            _ if most <= SUB_MAX_CROSS => many += 1,
+                            _ => {
+                                over += 1;
+                                continue;
+                            }
+                        }
+                        assert_eq!(g[(y * 24 + x) as usize], want, "{n} 枚 {case} ({x}, {y})");
                     }
                 }
             }
         }
     }
-    assert!(few > 200 && many > 1000 && over > 200, "{few} {many} {over}");
+    assert!(few > 1000 && many > 1000 && over > 200, "{few} {many} {over}");
 }
 
-/// 交わりの多い列の道と少ない列の道は、同じ交わりから同じ被覆と巻き数の幅を求める。払う上限も、交わり 1 つにつき
-/// [`crate::cost::SUB_SWEEP`] の内。
+/// 交わりの多い画素も、範囲の左の外にまとめた列も、範囲だけを描くと全体の切り出しと同じ。
+#[test]
+fn stacked_edges_match_in_every_column() {
+    let budget = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Rng(0x5eed_2a5e_000a);
+    for n in [9usize, 64, 127, 128, 129, 200] {
+        for (case, slack) in [0.0, 0.004, 0.3, 1.5, 6.0, 12.0].into_iter().enumerate() {
+            let e = stacked(&mut r, n, slack, &budget);
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let full = grid(&e, rect_px(0, 0, 24, 24), rule, true);
+                for x in 0..24i64 {
+                    let part = grid(&e, rect_px(x, 0, x + 1, 24), rule, true);
+                    for (y, got) in (0..24i64).zip(part) {
+                        assert_eq!(got, full[(y * 24 + x) as usize], "{n} 枚 {case} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 交わりの多い列の道と少ない列の道は、同じ交わりから同じ被覆と巻き数の幅を求める。払う上限は、交わり 1 つにつき
+/// [`crate::cost::SUB_SWEEP`] の内で、集めと並べの回数（多い列は m × ⌈log₂ m⌉）より小さくない。
 #[test]
 fn both_ways_of_sorting_agree() {
     let budget = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
@@ -304,8 +329,12 @@ fn both_ways_of_sorting_agree() {
         }
         for idx in 0..5usize {
             let most = usize::from(subs.column_bound(idx).1);
-            let all: u64 = (0..SUB_ROWS).map(|s| u64::from(subs.cells.as_slice()[idx * SUB_ROWS + s].n)).sum();
-            assert!(all == 0 || subs.column_bound(idx).0 <= all * crate::cost::SUB_SWEEP);
+            let counts = (0..SUB_ROWS).map(|s| u64::from(subs.cells.as_slice()[idx * SUB_ROWS + s].n));
+            let all: u64 = counts.clone().sum();
+            let sorting = |m: u64| if m > SUB_INSERT as u64 { m * u64::from(m.next_power_of_two().ilog2()) } else { m };
+            let least: u64 = counts.map(|m| m.min(SUB_MAX_CROSS as u64)).map(|m| 1 + m + sorting(m)).sum();
+            let bound = subs.column_bound(idx).0;
+            assert!(all == 0 || (least..=all * crate::cost::SUB_SWEEP).contains(&bound), "{least} {bound} {all}");
             if most == 0 || most > SUB_INSERT {
                 continue;
             }
