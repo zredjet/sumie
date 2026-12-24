@@ -260,6 +260,11 @@ pub(crate) const fn ceil_log2(n: u64) -> u64 {
     if n <= 1 { 0 } else { u64::BITS.saturating_sub(n.saturating_sub(1).leading_zeros()) as u64 }
 }
 
+/// 節の `specs` 個の指定の値から、`display` と `content-visibility` を 2 分で 2 度ずつ探す手間。
+pub(crate) const fn display_looks(specs: usize) -> u64 {
+    ceil_log2((specs as u64).saturating_add(1)).saturating_mul(SEARCH_STEP.saturating_mul(4))
+}
+
 /// 併合の 1 段で 1 つの要素を比べて写す手間（比べる関数は O(1) で軽いとする。要素の大きさの写しを足す）。
 pub(crate) const fn merge_step(size: u64) -> u64 {
     MERGE_STEP.saturating_add(copy(size))

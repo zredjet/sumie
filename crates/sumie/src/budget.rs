@@ -88,6 +88,12 @@ impl<'c> Budget<'c> {
         Ok(())
     }
 
+    /// 見積もりに入れていない仕事の前に、その手間の分だけ、次に中止の印を読むのを早める（手間には数えない）。
+    pub(crate) fn unpaid(&self, units: u64) -> Result<(), Error> {
+        self.next_check.set(self.next_check.get().saturating_sub(units));
+        self.spend(0)
+    }
+
     /// 中止の印だけを見る（手間はもう払ってある走査の、塊の間で呼ぶ）。
     pub(crate) fn poll(&self) -> Result<(), Error> {
         if self.cancel.cancelled() { Err(Error::Cancelled) } else { Ok(()) }

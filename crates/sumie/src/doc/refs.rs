@@ -277,11 +277,20 @@ fn ctx_set(shadow: &Shadow, sstate: &mut [CtxState], r: u32, i: u32, st: CtxStat
 }
 
 /// 指定の値を持たない節（文字の節・SVG でない要素）：影の木の文脈ごとに、親の受け継ぐ参照をそのまま渡す。
-fn pass_through(shadow: &Shadow, sstate: &mut [CtxState], active: &[u32], i: u32, parent: u32) {
+fn pass_through(
+    shadow: &Shadow,
+    sstate: &mut [CtxState],
+    active: &[u32],
+    i: u32,
+    parent: u32,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     for &r in active {
+        shadow.pay_context(budget)?;
         let p = ctx_parent(shadow, sstate, r, i, parent);
         ctx_set(shadow, sstate, r, i, CtxState { inh: p.inh, lists: Lists { t: [NONE; 3] } });
     }
+    Ok(())
 }
 
 /// 節ごとに 1 度だけ引いた値（属性と style 属性の宣言の置き場の位置・プロパティと、引いた先か並びの番号）。
@@ -1029,7 +1038,7 @@ pub(crate) fn build(
             own_lists.push(Lists { t: [NONE; 3] })?;
             inh.push(parent_inh)?;
             hidden.push(0)?;
-            pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent);
+            pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent, budget)?;
             continue;
         }
         let pos = node.pos;
@@ -1073,7 +1082,7 @@ pub(crate) fn build(
         if !svg {
             own_lists.push(Lists { t: [NONE; 3] })?;
             inh.push(parent_inh)?;
-            pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent);
+            pass_through(&styles.shadow, sstate.as_mut_slice(), sweep.active(), i as u32, parent, budget)?;
             continue;
         }
         // 画像の href：外を指せば読まなかった参照に載せる（image は辺を張らない：`#` の参照は描かない。data: は木を作る段が
@@ -1354,6 +1363,9 @@ fn node_specs(
     for c in 0..nctx {
         let root = if c == 0 { NONE } else { active.get(c.saturating_sub(1)).copied().unwrap_or(NONE) };
         let in_shadow = root != NONE;
+        if in_shadow {
+            styles.shadow.pay_context(budget)?;
+        }
         if c == 1 {
             // 文書の文脈で張った辺を鍵にする
             for e in edges.as_slice().get(node_edges..).unwrap_or(&[]) {

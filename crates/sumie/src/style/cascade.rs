@@ -16,7 +16,7 @@ use crate::css::matcher::{MatchSink, Matcher};
 use crate::css::select::NONE;
 use crate::css::sheet::{COND_MEDIA, COND_SUPPORTS_IMPORT, Sheet};
 use crate::error::Error;
-use crate::mem::{Frozen, MVec, Plain, stable_sort};
+use crate::mem::{Frozen, MVec, Plain, lower_bound, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cond::{Env, Tri, media, supports, supports_import};
 use crate::style::props::{
@@ -174,6 +174,12 @@ impl Styles {
         let b = ix.get((node as usize).saturating_add(1)).copied().unwrap_or(0) as usize;
         self.specs.as_slice().get(a..b).unwrap_or(&[])
     }
+}
+
+/// 節の指定の値の並び `specs`（プロパティの番号の順）の、`id` の値。2 分で探すので、呼び手の節ごとの手間に含む。
+pub(crate) fn spec_of(specs: &[Specified], id: Option<PropertyId>) -> Option<&Specified> {
+    let id = id?;
+    specs.get(lower_bound(specs, |s| s.prop < id)).filter(|s| s.prop == id)
 }
 
 /// 入れ子の svg・use・symbol に CSS で書いた幅と高さは、子の `inherit` だけが使う。値の分からない条件の規則で決まったものは、

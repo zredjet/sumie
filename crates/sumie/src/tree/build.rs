@@ -27,7 +27,7 @@ use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, LimitError, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
-use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
+use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE, spec_of};
 use crate::style::computed::{
     Axis, Base, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY,
     G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
@@ -3445,7 +3445,7 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
             continue;
         }
         let id = lookup(name, false);
-        if !d.styles.of(node).iter().any(|s| Some(s.prop) == id) {
+        if spec_of(d.styles.of(node), id).is_none() {
             return Ok(true);
         }
     }

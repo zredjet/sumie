@@ -89,3 +89,21 @@ fn chunk_len_keeps_chunks_below_the_interval() {
     }
     assert_eq!(chunk_len(1) as u64, CANCEL_INTERVAL - 1);
 }
+
+/// 払わない仕事も、中止の印を見る間には数える（手間と上限には数えない）。
+#[test]
+fn unpaid_work_brings_the_check_closer() {
+    let flag = AtomicBool::new(true);
+    for (paid, unpaid) in [(0u64, 100u64), (4, 224), (1000, 1), (0, CANCEL_INTERVAL - 1)] {
+        let b = Budget::new(Stage::Parse, u64::MAX, 0, &flag);
+        let mut done = 0u64;
+        while b.unpaid(unpaid).and_then(|()| b.spend(paid)).is_ok() {
+            done += paid + unpaid;
+            assert!(done < 2 * CANCEL_INTERVAL, "{paid} {unpaid}");
+        }
+        assert!(b.work() < CANCEL_INTERVAL + paid);
+    }
+    let b = Budget::new(Stage::Parse, 0, 0, &Never);
+    assert_eq!(b.unpaid(1 << 15), Ok(()));
+    assert_eq!(b.work(), 0);
+}

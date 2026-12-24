@@ -634,7 +634,8 @@ fn global_pass<'b>(
             g.grad_attrs = g.grad_attrs.saturating_add(rows);
             g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(bytes);
         }
-        for s in contexts(styles, &sweep, i as u32) {
+        for s in contexts(styles, &sweep, i as u32, budget) {
+            let s = s?;
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
             let p = Some(s.prop);
@@ -776,7 +777,8 @@ pub(crate) fn node_weights<'b>(
             sweep.advance(&styles.shadow, i as u32)?;
             let mut own = if node.parent == NONE { 0 } else { chain.get(node.parent as usize).copied().unwrap_or(0) };
             if node.kind == KIND_ELEMENT {
-                for s in contexts(styles, &sweep, i as u32) {
+                for s in contexts(styles, &sweep, i as u32, budget) {
+                    let s = s?;
                     budget.spend(cost::OP_STEP)?;
                     let p = Some(s.prop);
                     if (p == fill_id || p == stroke_id) && s.wide == WIDE_NONE {
@@ -866,6 +868,9 @@ pub(crate) fn node_weights<'b>(
         let mut rows = (0u64, 0u64);
         let mut own_d: Option<PathCount> = None;
         for root in core::iter::once(NONE).chain(sweep.active().iter().copied()) {
+            if root != NONE {
+                styles.shadow.pay_context(budget)?;
+            }
             let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<PathCount>);
             let r = length_rows(styles, root, i as u32, budget)?;
             rows = (rows.0.max(r.0), rows.1.max(r.1));
@@ -1401,9 +1406,18 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
-/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
-fn contexts<'s>(styles: &'s Styles, sweep: &'s Sweep<'_>, i: u32) -> impl Iterator<Item = &'s Specified> + 's {
-    core::iter::once(NONE).chain(sweep.active().iter().copied()).flat_map(move |r| styles.of_in(r, i).iter())
+/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる（文脈ごとに払う）。
+fn contexts<'s>(
+    styles: &'s Styles,
+    sweep: &'s Sweep<'_>,
+    i: u32,
+    budget: &'s Budget<'_>,
+) -> impl Iterator<Item = Result<&'s Specified, Error>> + 's {
+    let copies = sweep.active().iter().flat_map(move |&r| {
+        let paid = styles.shadow.pay_context(budget);
+        paid.err().map(Err).into_iter().chain(styles.of_in(r, i).iter().map(Ok))
+    });
+    styles.of(i).iter().map(Ok).chain(copies)
 }
 
 /// 根から展開したあとの和（`refs::count_instances` の根の数え）。

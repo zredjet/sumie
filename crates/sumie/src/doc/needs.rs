@@ -20,7 +20,7 @@ use crate::doc::refs::{
 };
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, stable_sort};
-use crate::style::cascade::{Specified, Styles, WIDE_NONE};
+use crate::style::cascade::{Specified, Styles, WIDE_INHERIT, WIDE_NONE, spec_of};
 use crate::style::computed::Bufs;
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
@@ -169,6 +169,9 @@ fn needs_into(
             continue;
         }
         let local = n.local.of(input);
+        if flags.is_empty() {
+            budget.unpaid(cost::display_looks(styles.of(i).len()))?;
+        }
         // filter の直下の fe…（filter の並びの辺で入った filter の子）には、自分の条件と display が効かない（Chrome は display:
         // none・条件が偽の feImage も描く。M4 の単位 C3 の 1 回目のレビュー。木の型紙も fe… の条件を照らさない：ADR-201 (3)）
         let fe_child = !via_ref && in_filter && local.starts_with(b"fe");
@@ -294,7 +297,7 @@ fn maybe_contents(
     bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
-    let inherits = specs.iter().any(|s| Some(s.prop) == ids[0] && s.wide == crate::style::cascade::WIDE_INHERIT);
+    let inherits = spec_of(specs, ids[0]).is_some_and(|s| s.wide == WIDE_INHERIT);
     Ok(inherits || read_word(specs, ids[0], b"contents", bufs, budget)?)
 }
 
@@ -306,8 +309,7 @@ fn read_word(
     bufs: Bufs<'_>,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
-    let spec = specs.iter().find(|s| Some(s.prop) == id).copied();
-    let Some(s) = spec.filter(|s| s.wide == WIDE_NONE) else { return Ok(false) };
+    let Some(s) = spec_of(specs, id).filter(|s| s.wide == WIDE_NONE) else { return Ok(false) };
     Values::new(bufs.of(s.src), s.value, budget).eat_ident(word)
 }
 
@@ -355,18 +357,26 @@ fn shadow_flags<'b>(
     }
     let n = doc.nodes.len();
     out.resize_to(n, 0)?;
+    // 指定の値から探す手間は、写しのある文書だけ払う（ほかの文書の見積もりには入れていないので、中止の印だけを見る）
+    let look = |specs: &[Specified]| {
+        let units = cost::display_looks(specs.len());
+        if styles.shadow.copied { budget.spend(units) } else { budget.unpaid(units) }
+    };
     let mut sweep = Sweep::new(budget);
     for i in 0..n {
         budget.spend(cost::OP_STEP)?;
         sweep.advance(&styles.shadow, i as u32)?;
+        look(styles.of(i as u32))?;
         let local = doc.node(i as u32).filter(|x| x.ns == NS_SVG).map_or(&[][..], |x| x.local.of(bufs.input));
         let (mut none, mut cv) = hidden_flags(styles.of(i as u32), local, ids, bufs, budget)?;
         let mut contents = maybe_contents(styles.of(i as u32), ids, bufs, budget)?;
         for &r in sweep.active() {
+            styles.shadow.pay_context(budget)?;
             if styles.shadow.absent(r, i as u32) {
                 continue;
             }
             let specs = styles.of_in(r, i as u32);
+            look(specs)?;
             let (a, b) = hidden_flags(specs, local, ids, bufs, budget)?;
             none &= a;
             cv &= b;

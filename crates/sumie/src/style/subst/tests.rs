@@ -36,7 +36,17 @@ fn with<R>(body: &str, f: impl FnOnce(&Document<'_>) -> R) -> R {
     let d = parse_watch(src.as_bytes(), &ParseOptions::DEFAULT, &Never, &mut w).unwrap();
     assert!(w.max_spend < crate::budget::CANCEL_INTERVAL, "{}", w.max_spend);
     assert!(!w.over_released);
+    in_order(&d);
     f(&d)
+}
+
+/// 表の行は、文書でも影の木でもプロパティの番号の順（`spec_of` が 2 分で探す）。
+fn in_order(d: &Document<'_>) {
+    let roots = std::iter::once(NONE).chain(0..d.styles.shadow.roots.as_slice().len() as u32);
+    for (r, i) in roots.flat_map(|r| (0..d.xml.nodes.len() as u32).map(move |i| (r, i))) {
+        let specs = d.styles.of_in(r, i);
+        assert!(specs.windows(2).all(|w| w[0].prop < w[1].prop || w[0].prop >= super::ATTR_FIRST), "{specs:?}");
+    }
 }
 
 fn node(d: &Document<'_>, id: &str) -> u32 {
