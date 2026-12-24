@@ -154,6 +154,18 @@ pub(crate) fn flatten_seg_with(
     Ok(())
 }
 
+/// 区間の始めの点。
+pub(crate) fn start_point(seg: &PathSeg) -> Point {
+    match *seg {
+        PathSeg::Move(a)
+        | PathSeg::Line(a, _)
+        | PathSeg::Quad(a, ..)
+        | PathSeg::Cubic(a, ..)
+        | PathSeg::ArcTo(a, _)
+        | PathSeg::Close(a, _) => a,
+    }
+}
+
 /// 区間の終わりの点。
 pub(crate) fn end_point(seg: &PathSeg) -> Point {
     match *seg {

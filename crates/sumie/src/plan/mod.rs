@@ -712,8 +712,19 @@ fn count(
         c.ext_x1 = math::max(c.ext_x1, d.x1 + mx);
         c.ext_y1 = math::max(c.ext_y1, d.y1 + my);
     };
-    // 部分パスの最後の、長さのある区間（閉じの線分を落とすとき、終わりの弦が始めの点へ動く分を数える）
-    let mut tail: Option<PathSeg> = None;
+    // 短い線分を落とす歩き（計画と同じ）と、部分パスの最後の残した区間・その始めの点（落とすと動く弦を数える）
+    let mut spots = Spots::new(t, stroke_space);
+    let mut tail: Option<(PathSeg, Point)> = None;
+    // 落とした線分の分だけ動いた弦（平坦化の点の座標系）を数える
+    let moved_chord = |c: &mut Counts, a: Point, b: Point| -> Result<(), Error> {
+        let moved = PathSeg::Line(a, b);
+        if hair {
+            hair_seg_count(c, &moved, &Transform::IDENTITY, (false, false, 0.0), &sp, budget)?;
+        } else {
+            in_view(c, &moved, 1, t, stroke_space, view, band, flat, reach, budget)?;
+        }
+        Ok(())
+    };
     let mut it = path.segments();
     while let Some(seg) = it.next() {
         let curve = matches!(seg, PathSeg::Quad(..) | PathSeg::Cubic(..) | PathSeg::ArcTo(..));
@@ -743,6 +754,7 @@ fn count(
                 }
                 implicit_close(&mut c, sub_end, sub_start);
                 tail = None;
+                spots.begin(p);
                 sub_start = Some(p);
                 sub_end = Some(p);
                 close_sub(&mut c, &mut sub);
@@ -762,19 +774,19 @@ fn count(
                 } else {
                     in_view(&mut c, &seg, 1, t, stroke_space, view, band, flat, reach, budget)?;
                 }
-                // 計画（[`subpaths`]）が閉じの線分を落とすと、終わりの弦は始めの点へ動く（見る箱の外から中へ・水平から
-                // 斜めへ変わりうる）ので、動いた弦も数える
-                if stroke
-                    && let Some(e) = tail
-                    && same_spot(a, b, t, stroke_space)
-                {
-                    let from = last_chord_start(&e, t, flat, reach, budget)?;
-                    if hair {
-                        let moved = PathSeg::Line(from, hair_map(t, b));
-                        hair_seg_count(&mut c, &moved, &Transform::IDENTITY, (false, false, 0.0), &sp, budget)?;
-                    } else {
-                        let moved = PathSeg::Line(from, b);
-                        in_view(&mut c, &moved, 1, t, stroke_space, view, band, flat, reach, budget)?;
+                // 計画（[`subpaths`]）が短い線分を落とすと、終わりの弦は始めの点へ、閉じの弦は残した点からに動く（見る箱の
+                // 外から中へ・水平から斜めへ変わりうる）ので、動いた弦も数える
+                if stroke {
+                    let moved = match tail {
+                        Some((e, start)) if spots.closes(b) => {
+                            Some(chord_ends(&e, start, t, flat, reach, budget)?.last_start)
+                        }
+                        _ if spots.from(a) != a => Some(if hair { hair_map(t, spots.from(a)) } else { spots.from(a) }),
+                        _ => None,
+                    };
+                    if let Some(from) = moved {
+                        let to = if hair { hair_map(t, b) } else { b };
+                        moved_chord(&mut c, from, to)?;
                     }
                 }
                 close_sub(&mut c, &mut sub);
@@ -800,8 +812,17 @@ fn count(
                 n
             }
         };
-        if stroke && !matches!(seg, PathSeg::Line(a, b) if a == b) && crate::geom::seg_tangents(&seg).is_some() {
-            tail = Some(seg);
+        if stroke && crate::geom::seg_tangents(&seg).is_some() {
+            let (a, from) = (crate::geom::flatten::start_point(&seg), spots.kept);
+            let (step, kept) = spots.step(seg);
+            if step != Spot::Drop {
+                tail = Some((kept, from));
+                // 前の短い線分を落とすと、この区間の始めの弦が動く
+                if spots.wide && from != a {
+                    let ends = chord_ends(&kept, from, t, flat, reach, budget)?;
+                    moved_chord(&mut c, ends.start, ends.first_end)?;
+                }
+            }
         }
         c.points = c.points.saturating_add(n);
         sub = sub.saturating_add(n);
@@ -4335,20 +4356,86 @@ fn same_spot(a: Point, b: Point, t: &Transform, js: &Transform) -> bool {
     (d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
 }
 
-/// 区間の最後の弦の始めの点（[`flatten_seg_with`] の点と同じ座標系。細い線は描く座標系）。
-fn last_chord_start(seg: &PathSeg, t: &Transform, flat: Flat, reach: f64, budget: &Budget<'_>) -> Result<Point, Error> {
-    let start = match *seg {
-        PathSeg::Move(p) => p,
-        PathSeg::Line(a, _) | PathSeg::Close(a, _) => a,
-        PathSeg::Quad(a, ..) | PathSeg::Cubic(a, ..) | PathSeg::ArcTo(a, _) => a,
-    };
+/// 線の区間を折れ線に残すか（[`Spots::step`]）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    /// 残す
+    Keep,
+    /// 残す。部分パスの始めの点から見分けられるほど離れた最初の区間なので、前の短い線分は落とす
+    First,
+    /// 見分けられないほど短い線分なので落とす
+    Drop,
+}
+
+/// 線の部分パスの、見分けられないほど短い線分（[`same_spot`]）を落とす歩き。計画（[`subpaths`]）と見積もり（[`count`]）が
+/// 同じ順で呼ぶ。Chrome と同じく、直前に残した点からの差で見て、全体がごく小さい部分パスでは落とさない（ADR-262）。
+struct Spots<'t> {
+    t: &'t Transform,
+    js: &'t Transform,
+    /// 直前に残した点（`wide` でなければ始めの点）
+    kept: Point,
+    /// 始めの点から見分けられるほど離れた区間か、曲線があったか
+    wide: bool,
+}
+
+impl<'t> Spots<'t> {
+    fn new(t: &'t Transform, js: &'t Transform) -> Spots<'t> {
+        Spots { t, js, kept: Point::new(0.0, 0.0), wide: false }
+    }
+
+    fn begin(&mut self, p: Point) {
+        (self.kept, self.wide) = (p, false);
+    }
+
+    /// 長さのある区間を 1 つ進める。線分は、残した点から引き直した区間を返す。
+    fn step(&mut self, seg: PathSeg) -> (Spot, PathSeg) {
+        let end = crate::geom::flatten::end_point(&seg);
+        let line = matches!(seg, PathSeg::Line(..));
+        if line && same_spot(self.kept, end, self.t, self.js) {
+            return (if self.wide { Spot::Drop } else { Spot::Keep }, seg);
+        }
+        let step = if self.wide { Spot::Keep } else { Spot::First };
+        let seg = if line { PathSeg::Line(self.kept, end) } else { seg };
+        (self.kept, self.wide) = (end, true);
+        (step, seg)
+    }
+
+    /// 閉じの線分の始めの点（道の今の点が `a`）。
+    fn from(&self, a: Point) -> Point {
+        if self.wide { self.kept } else { a }
+    }
+
+    /// `b` への閉じの線分を落とすか。
+    fn closes(&self, b: Point) -> bool {
+        self.wide && same_spot(self.kept, b, self.t, self.js)
+    }
+}
+
+/// 区間を平坦化した弦の、始めの弦の両端と、終わりの弦の始めの点（[`flatten_seg_with`] の点と同じ座標系。細い線は描く
+/// 座標系）。
+struct ChordEnds {
+    start: Point,
+    first_end: Point,
+    last_start: Point,
+}
+
+/// `start` から始めた区間の [`ChordEnds`]。
+fn chord_ends(
+    seg: &PathSeg,
+    start: Point,
+    t: &Transform,
+    flat: Flat,
+    reach: f64,
+    budget: &Budget<'_>,
+) -> Result<ChordEnds, Error> {
     let start = if flat == Flat::Hair { hair_map(t, start) } else { start };
-    let (mut from, mut end) = (start, start);
+    let (mut first_end, mut from, mut end) = (None, start, start);
     flatten_seg_with(seg, t, flat, reach, budget, &mut |p| {
+        first_end = first_end.or(Some(p));
         (from, end) = (end, p);
         Ok(())
     })?;
-    Ok(from)
+    Ok(ChordEnds { start, first_end: first_end.unwrap_or(start), last_start: from })
 }
 
 /// 部分パスごとに平坦化した点（ユーザー単位）を `poly` に集め、`f(点, 閉じたか)` を呼ぶ。`join_space` があれば点に滑らかさの
@@ -4375,10 +4462,7 @@ pub(crate) fn subpaths(
     let mut first: Option<(Point, bool)> = None;
     // 描く区間があったか（長さ 0 の区間だけの部分パスは、点を重ねて長さ 0 の線として渡す）
     let mut drew = false;
-    // 部分パスの始めの点と、そこから見分けられるほど離れた区間があったか（全体がごく小さい部分パスは、短い閉じの線分を
-    // 落とさない。Chrome と同じ）
-    let mut origin = Point::new(0.0, 0.0);
-    let mut wide = false;
+    let mut spots = Spots::new(t, &js);
     // 部分パスを渡す（線のときは、長さ 0 の区間だけの部分パスを長さ 0 の線にする）
     let emit = |poly: &mut PolyBuf<'_>, closed: bool, drew: bool, f: &mut SubpathFn<'_>| -> Result<(), Error> {
         if smooth
@@ -4405,14 +4489,15 @@ pub(crate) fn subpaths(
                 last = None;
                 first = None;
                 drew = false;
-                (origin, wide) = (p, false);
+                spots.begin(p);
             }
             PathSeg::Close(a, b) => {
                 if open && smooth {
                     // 閉じの線分（長さがあれば）と、始めの点のつなぎ目（区間ごとにつなぎ目の向きを求める手間を払う）
                     budget.spend(cost::JOIN_TANGENT)?;
-                    let near = wide && same_spot(a, b, t, &js);
-                    let closing = if near { None } else { crate::geom::seg_tangents(&seg) }
+                    let a = spots.from(a);
+                    let near = spots.closes(b);
+                    let closing = if near { None } else { crate::geom::seg_tangents(&PathSeg::Close(a, b)) }
                         .map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)));
                     let start_from = match closing {
                         Some((v, _)) => {
@@ -4452,12 +4537,24 @@ pub(crate) fn subpaths(
                 budget.spend(cost::JOIN_TANGENT)?;
                 drew = true;
                 let curve = !matches!(seg, PathSeg::Line(..));
+                // 長さ 0 の区間（接線がない）は点を足さない（前後のつなぎ目の滑らかさを角に戻さない。ADR-101）
+                if crate::geom::seg_tangents(&seg).is_none() {
+                    continue;
+                }
+                let (step, seg) = spots.step(seg);
+                match step {
+                    Spot::Drop => continue,
+                    Spot::First => {
+                        // 前の、見分けられないほど短い線分は落とす
+                        poly.truncate(1);
+                        (first, last) = (None, None);
+                    }
+                    Spot::Keep => {}
+                }
                 let Some((st, et)) = crate::geom::seg_tangents(&seg).map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)))
                 else {
-                    // 長さ 0 の区間（接線がない）は点を足さない（前後のつなぎ目の滑らかさを角に戻さない。ADR-101）
                     continue;
                 };
-                wide = wide || curve || !same_spot(origin, crate::geom::flatten::end_point(&seg), t, &js);
                 if let Some((lt, lc)) = last
                     && (lc || curve)
                     && crate::geom::same_direction(lt, st)

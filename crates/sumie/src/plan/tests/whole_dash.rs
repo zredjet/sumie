@@ -8,12 +8,13 @@
     clippy::unwrap_used
 )]
 //! 閉じた部分パスの全体が 1 本の破線に入るときの始めの角：道の全体が軸に沿う長方形 1 つのときだけつなぎ、ほかは始めの点で
-//! 始まり終わる開いた線にする（条件は Chrome 159 の出力から）。見分けられないほど短い閉じの線分は、角にも端にも使わない。
+//! 始まり終わる開いた線にする（条件は Chrome 159 の出力から）。見分けられないほど短い線分は、角にも端にも使わない。
 
 use crate::budget::Budget;
 use crate::cancel::Never;
 use crate::error::Stage;
 use crate::fuzzing::{Check, render_ops_limited};
+use crate::geom::stroke::PolyBuf;
 use crate::geom::{PathRef, PathWriter, Transform};
 use crate::mem::MVec;
 use crate::{PixmapMut, RenderOptions};
@@ -336,20 +337,64 @@ fn a_speck_keeps_its_closing_line() {
     }
 }
 
-/// つぶれた始めの区間のあとの、長さ 0 の破線：終わりの端は、つぶれた区間でなく閉じの区間の向き。
+/// 見分けられないほど短い線分（直前に残した点からの x と y の差が、どちらも 1/16384 画素以下）は、始め・途中・終わりの
+/// どこにあっても、角にも端にも破線の点にも使わない。足して境を超えれば残す（どれも Chrome 159 の出力から）。
 #[test]
-fn a_leading_speck_does_not_turn_the_last_cap() {
-    for cap in ["butt", "round", "square"] {
-        let at = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"0 5 1000 7\"");
-        let [a, b] = ["M30 20v.0000001L90 30L50 80z", "M30 20L90 30L50 80z"].map(|d| path(d, &at, ""));
-        assert!(furthest(&a, &b) <= 4, "{cap}");
+fn a_short_line_is_dropped_anywhere() {
+    for (at, d) in [
+        ("始め", "M30 20{}L90 30L50 80z"),
+        ("途中", "M30 20L90 30{}L50 80z"),
+        ("閉じの前", "M30 20L90 30L50 80L30 20{}z"),
+        ("開いた始め", "M30 20{}L90 30L50 80"),
+        ("開いた終わり", "M30 20L90 30L50 80{}"),
+        ("曲線の前", "M30 20{}C40 10 80 10 90 30L50 80z"),
+        ("曲線のあと", "M30 20C40 10 80 10 90 30{}L50 80z"),
+    ] {
+        for dash in ["", "1000", "0 5 1000 7", "60 7", "12 9"] {
+            for cap in ["butt", "round", "square"] {
+                let at_ = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"{dash}\"");
+                let draw_ = |s: &str| path(&d.replace("{}", s), &at_, "");
+                for s in ["v.0000001", "v.00006", "h-.00006", "l.00005 .00005", "v.00005v-.00005", "v.00005h.00005"] {
+                    assert!(furthest(&draw_(s), &draw_("")) <= 4, "{at} {dash} {cap} {s}");
+                }
+            }
+        }
+        // 2 つ目で境を超えるので残す（1e-4 の線分 1 本と同じ）
+        let at_ = "stroke-width=\"10\" stroke-linecap=\"square\"";
+        let [two, one, none] = ["v.00005v.00005", "v.0001", ""].map(|s| path(&d.replace("{}", s), at_, ""));
+        assert!(furthest(&two, &one) <= 4 && furthest(&one, &none) > 100, "{at}");
     }
 }
 
-/// 閉じの線分を落とすと、終わりの弦が始めの点へ動く：見る箱の外から中へ入っても、水平から斜めへ変わっても、計画と描く段の
+/// 短い線分を落とした折れ線は、はじめからない折れ線と同じ：始めの点のつなぎ目の滑らかさも、残した最初の区間で決める。
+#[test]
+fn a_dropped_line_leaves_no_trace() {
+    let polys = |d: &str| {
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        let (mut verbs, mut coords): (MVec<'_, u8>, MVec<'_, f64>) = (MVec::new(&b), MVec::new(&b));
+        crate::values::path::path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let (id, mut poly, mut out) = (Transform::IDENTITY, PolyBuf::new(&b), vec![]);
+        let flat = super::super::Flat::Tol(0.1);
+        super::super::subpaths(path, &id, flat, 0.0, &mut poly, Some(&id), &b, &mut |p, closed| {
+            out.push((p.pts.len(), p.smooth.to_vec(), closed));
+            Ok(())
+        })
+        .unwrap();
+        out
+    };
+    let ring = "A20 20 0 0 1 40 80A20 20 0 0 1 40 40z";
+    let plain = polys(&format!("M40 40{ring}M5 5H9"));
+    assert!(plain[0].1[0] != 0 && plain[0].2 && plain.len() == 2);
+    for s in ["v.00005", "h-.00005v.00005", "v.0000001"] {
+        assert_eq!(polys(&format!("M40 40{s}{ring}M5 5H9{s}")), plain, "{s}");
+    }
+}
+
+/// 短い線分を落とすと、前後の弦が残した点へ動く：見る箱の外から中へ入っても、水平から斜めへ変わっても、計画と描く段の
 /// 手間は見積もりの内。
 #[test]
-fn the_moved_last_chord_is_counted() {
+fn the_moved_chords_are_counted() {
     let svg = |w: u32, h: u32, body: &str| {
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" fill=\"none\" stroke=\"#000\" stroke-width=\"2\" stroke-linejoin=\"bevel\">{body}</svg>"
@@ -360,6 +405,12 @@ fn the_moved_last_chord_is_counted() {
         ("M5 5h1M0 -2.999975V-50H400V-3.000025H0z", ""),
         ("M5 5h1M0 -2.999975V-50H400V-3.000025Q200 -3.000025 0 -3.000025z", ""),
         ("M5 5h1M0 -2.499975V-50H400V-2.500025H0z", "stroke-width=\".5\""),
+        // 始め（線分・曲線・細い線）と途中と、閉じの始めの点
+        ("M5 5h1M0 -2.999975V-3.000025H400V-50H0z", ""),
+        ("M5 5h1M0 -2.999975V-3.000025Q200 -3.000025 400 -3.000025V-50H0z", ""),
+        ("M5 5h1M0 -2.499975V-2.500025H400V-50H0z", "stroke-width=\".5\""),
+        ("M5 5h1M9 -50L0 -2.999975V-3.000025H400V-50z", ""),
+        ("M5 5h1M400 -3.000025V-50H0V-2.999975V-3.000025z", ""),
     ] {
         for dash in ["stroke-dasharray=\".25\"", "stroke-dasharray=\"1 1\" pathLength=\"4000\"", ""] {
             holds(&svg(400, 40, &format!("<path d=\"{d}\" {at} {dash}/>")), &format!("{d} {at} {dash}"));
