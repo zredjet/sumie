@@ -8,7 +8,7 @@
 | `m0/` | 照合の道具を試す小さな例（大きさの決め方：width・height・viewBox だけ・どちらもない。`emoji.svg` は Kura の設定の resvg が絵文字を描かないことの確かめ（ADR-56 (2)。`sumie-tools` の無視にしてある試験 `emoji_is_not_drawn_by_resvg`）） |
 | `m1-probe/`・`m2-probe/` | M1・M2 の範囲を決めた照らし（`sumie-tools probe --set m1`・`--set m2` が書く。表は各フォルダの `README.md`） |
 | `m3-probe/` | M3 の描き方を決める照らし（`sumie-tools probe --set m3` が書く。表は `README.md`、読み取りは `FINDINGS.md`。ADR-113 (9)） |
-| `m3/` | M3 の実装の端の場合（手で書いたもの。群：隔て・不透明度の中の混ぜ方・根の不透明度と背景・plus-lighter・不透明度 0 など、細い線のタイル、画像、長さ 0 の点の端がほかの線に重なるもの（`stroke-dots.svg`））と、機能を組み合わせた例（グラデーション・pattern・clip と mask・marker・層と混ぜ方・入れ子の svg と symbol の切り取り。600 × 520 のものは 256 のタイルの継ぎ目をまたぐ）。照合の関門（`compare-sumie`）とゴールデンの入力（全体と、範囲の行：右下の 4 分の 1・1 画素の列） |
+| `m3/` | M3 の実装の端の場合（手で書いたもの。群：隔て・不透明度の中の混ぜ方・根の不透明度と背景・plus-lighter・不透明度 0 など、細い線のタイル、画像、長さ 0 の点の端がほかの線に重なるもの（`stroke-dots.svg`）、破線を付けた長さ 0 の部分パス（`dash-dots.svg`））と、機能を組み合わせた例（グラデーション・pattern・clip と mask・marker・層と混ぜ方・入れ子の svg と symbol の切り取り。600 × 520 のものは 256 のタイルの継ぎ目をまたぐ）。照合の関門（`compare-sumie`）とゴールデンの入力（全体と、範囲の行：右下の 4 分の 1・1 画素の列） |
 | `m4-probe/` | M4（filter）の描き方を決める照らし（`sumie-tools probe --set m4` が書く。表は `README.md`。共有のメモの m4-plan.md §7 の B 群・ADR-197） |
 | `m5-probe/` | M5（文字）の描き方を決める照らし（`sumie-tools probe --set m5` が書く。表は `README.md`。共有のメモの m5-plan.md §7 の B 群）。macOS のシステムの書体を名指しするので、結果は OS の版に結びつく。照合の関門には入れない |
 | `m6-probe/` | M6（文字の残り）の単位 C が測った値の端の場合（`sumie-tools probe --set m6` が書く。式と表は `README.md`。共有のメモの m6-plan.md §5）。`tests/fonts/resvg/` の書体だけを名前で指す（Chrome には道具が注ぎ込む）。照合の関門には入れない |
