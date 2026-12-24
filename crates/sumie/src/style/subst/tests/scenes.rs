@@ -435,6 +435,14 @@ fn sizes_of_uses_take_the_values_of_the_target() {
             &format!("<symbol id='s'>{r}</symbol><use href='#s' width='24' height='24' x='48'/>"),
         );
     }
+    // 書いてある場所でだけ参照先に当たる規則（写しの中では参照先が根なので、`g>symbol` は当たらない）
+    same(
+        &format!(
+            "<style>*{{--size:24px}}g>symbol{{--size:48px}}</style><g><symbol id='s'>{r}</symbol></g><use href='#s' \
+             width='var(--size)' height='var(--size)'/>"
+        ),
+        &plain(24, 24),
+    );
     // 写しの中の `use`。参照先が `g` なら `use` の値（使わない）
     same(
         &format!(

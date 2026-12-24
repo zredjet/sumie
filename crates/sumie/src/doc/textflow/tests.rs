@@ -423,7 +423,7 @@ fn text_length_takes_var() {
 /// 位置の並びの `var()`：項に分けてから、項ごとに展開する（Chrome 159 の `getStartPositionOfChar`）。
 #[test]
 fn position_lists_take_var() {
-    let vars = "--l:30;--w:5 30 60;--t:;--s: 30 ;--e:1em;--pc:10%;--c:red;--in:inherit;--v:var(--l)";
+    let vars = "--l:30;--w:5 30 60;--t:;--s: 30 ;--e:1em;--pc:10%;--c:red;--in:inherit;--v:var(--l);--d:10dvw";
     let x = |v: &str| {
         let f = one(&format!("<g style='{vars}'><text x='{v}' dx='{v}'>abcdef</text></g>"));
         let e = &f.elems[0];
@@ -435,6 +435,7 @@ fn position_lists_take_var() {
         ("5 var(--l) 160", &[5.0, 30.0, 160.0]),
         ("var(--l),40", &[30.0, 40.0]),
         ("var(--l) , 40", &[30.0, 40.0]),
+        ("5&#9;var(--l)&#10;60&#13;7", &[5.0, 30.0, 60.0, 7.0]),
         ("VAR(--l) v\\61r(--v)", &[30.0, 30.0]),
         ("var(--s) 60", &[30.0, 60.0]),
         ("var(--l)/**/ 60", &[30.0, 60.0]),
@@ -458,6 +459,7 @@ fn position_lists_take_var() {
         ("foo var(--l)", &[]),
         ("var(--l);40", &[]),
         ("var(--l) !important", &[]),
+        ("5 var(--d) 60", &[]),
         (",var(--l)", &[]),
         (" var(--l)", &[]),
         // 字の数まで

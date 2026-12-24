@@ -294,6 +294,7 @@ fn late_values_follow_the_property() {
         ("-webkit-link", "fill font-family"),
         ("-webkit-foo", "font-family"),
         ("random(1px,2px)", "width x stroke-dasharray stroke-width translate"),
+        ("random(1%,2%)", "width x opacity stroke-dasharray stroke-width translate"),
         ("sibling-index()", "x opacity font-weight stroke-dasharray stroke-width"),
         ("progress(1,0,2)", "x opacity font-weight stroke-dasharray stroke-width"),
         ("pow(1,2)", "x opacity font-weight stroke-dasharray stroke-width"),
@@ -351,13 +352,18 @@ fn late_values_follow_the_property() {
     ];
     let budget = budget();
     let mut out = MVec::new(&budget);
-    for (v, want) in CASES {
+    // 大きさの決まっていない文書では、表示の領域の単位も読まない
+    let sizes = "width x stroke-dasharray stroke-width translate";
+    let unsized_doc = [("10vw", sizes), ("-10vw", "x translate"), ("10dvw", sizes), ("10foo", "")];
+    for (v, want, viewport) in
+        CASES.iter().map(|c| (c.0, c.1, true)).chain(unsized_doc.iter().map(|c| (c.0, c.1, false)))
+    {
         let all = Span { start: 0, end: v.len() as u32 };
         for name in PROPS.split(' ') {
             let p = prop(lookup_css(name.as_bytes()).unwrap()).unwrap();
-            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE), viewport: true };
+            let cx = Ctx { attr: false, unitless: p.unitless_in(ORIGIN_RULE), viewport };
             let got = reads(Some(p.kind), v.as_bytes(), all, cx, &budget).unwrap()
-                || match late(Some(p.kind), v.as_bytes(), all, true, &mut out, &budget).unwrap() {
+                || match late(Some(p.kind), v.as_bytes(), all, viewport, &mut out, &budget).unwrap() {
                     Late::No => false,
                     Late::Any => true,
                     Late::Swapped => {
@@ -788,6 +794,10 @@ fn copies_are_shared_by_the_environment() {
     assert_eq!(roots(&format!("{sym}<defs><g id=\"d\" style=\"--c:red\">{use_}</g></defs>")), 0);
     assert_eq!(roots(&format!("{sym}<g style=\"--c:red\">{use_}{use_}</g>{use_}")), 1);
     assert_eq!(roots(&format!("{sym}<g style=\"--c:red\">{use_}</g><g style=\"--c:red\">{use_}</g>")), 2);
+    // 幅を参照先の値で展開しても、`use` の場所の組は変わらない
+    let own = "<symbol id=\"s\" style=\"--w:9\"><path fill=\"var(--c)\"/></symbol>";
+    let sized = "<use href=\"#s\" width=\"var(--w)\"/>";
+    assert_eq!(roots(&format!("{own}<g style=\"--c:red\">{sized}{sized}</g>")), 1);
 }
 
 /// 根は節の昇順（`Sweep` の前提）、`use` の表は文脈・節の昇順で重ならない。倍々の部品も、値が同じなら写しは段ごとに 1 つ。
