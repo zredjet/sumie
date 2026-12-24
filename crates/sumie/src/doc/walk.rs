@@ -280,7 +280,7 @@ pub(crate) fn walk_text(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let mut w = Walker::start(d, WalkOptions { build: true }, goals, budget, f);
+    let mut w = Walker::start_walk(d, WalkOptions { build: true }, goals, budget, f);
     let Some(w) = w.as_mut().map_err(|e| *e)? else { return Ok(()) };
     let ids = TextIds::new();
     w.text = Some(TextStack { ids: &ids, levels: MVec::new(budget), out });
@@ -313,7 +313,7 @@ pub(crate) fn walk_with(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let mut w = Walker::start(d, opts, &Goals::NONE, budget, f);
+    let mut w = Walker::start_walk(d, opts, &Goals::NONE, budget, f);
     let Some(w) = w.as_mut().map_err(|e| *e)? else { return Ok(()) };
     w.go_through(f)
 }
@@ -340,7 +340,7 @@ struct Walker<'a, 'd, 'b> {
 
 impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     /// 根を計算して `f` に渡し、根の段を積む（根が要素でなければ None）。
-    fn start(
+    fn start_walk(
         d: &'a Document<'d>,
         opts: WalkOptions,
         goals: &'a Goals<'a>,
@@ -1138,7 +1138,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     }
 }
 
-/// 根の計算した値と、子の値を解く基準（[`Walker::start`] の積み上げの大きさを抑えるために分けた）。
+/// 根の計算した値と、子の値を解く基準（[`Walker::start_walk`] の積み上げの大きさを抑えるために分けた）。
 #[inline(never)]
 fn root_values(
     d: &Document<'_>,
