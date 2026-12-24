@@ -92,6 +92,8 @@ const HAS_REVERT_LAYER: u8 = 2;
 const HAS_IMPORTANT: u8 = 4;
 /// [`VarDecl::flags`]：もう警告を出した。
 const WARNED: u8 = 8;
+/// [`VarDecl::flags`]：外側の `svg` の `width` か `height` 属性（CSS の値としては壊れた単位のない数も、文書の大きさには使う）。
+const ROOT_SIDE: u8 = 16;
 
 /// 値の中の `var()`。書いた順（外の `var()` が、その代わりの値の中のものより先）。
 #[repr(C)]
@@ -243,6 +245,13 @@ impl<'b> Vars<'b> {
             return Ok(Declared::Plain);
         }
         self.enroll(s, src, value, What::Attribute, u32::from(id), pos)
+    }
+
+    /// 宣言 `no` は、外側の `svg` の `width` か `height` 属性。
+    pub(crate) fn root_side(&mut self, no: u32) {
+        if let Some(d) = self.decls.get_mut(no as usize) {
+            d.flags |= ROOT_SIDE;
+        }
     }
 
     fn enroll(&mut self, s: &[u8], src: u8, value: Span, what: What, id: u32, pos: u32) -> Result<Declared, Error> {
@@ -802,6 +811,8 @@ pub(crate) fn expand_root<'b>(
 /// [`Expander::hushed`] の番号：文書の表と、影の木の表。
 const HUSH_DOC: usize = 0;
 const HUSH_CONTENT: usize = 1;
+/// [`Expander::quiet`]：文書の表を解いたときに出したか溜めた警告なので、出さない。
+const HUSH_AGAIN: usize = 2;
 
 struct Expander<'a, 'b> {
     source: Source<'a>,
@@ -1040,7 +1051,6 @@ impl<'a, 'b> Expander<'a, 'b> {
         let mut content = Acc::new(NONE, NestedSize::EMPTY, budget);
         self.expand_doc(&mut plan, tables, shadow, &mut doc, &mut content)?;
         doc.index.push(doc.specs.len() as u32)?;
-        self.quiet = None;
         let (roots, uses) = self.copies(&plan, tables, shadow.map_or(0, |s| s.outer), &mut content)?;
         doc.warns.append_slice(self.warns.as_slice())?;
         Ok(Expanded { doc, shadow: content, copied: roots.len() > bases.len(), roots, uses, text: self.text })
@@ -1568,8 +1578,11 @@ impl<'a, 'b> Expander<'a, 'b> {
 
     /// 使うときに壊れた宣言 `no` の警告を 1 度だけ出す（描くか分からない所なら溜める）。
     fn warn(&mut self, no: u32) -> Result<(), Error> {
-        if let Some(h) = self.quiet.and_then(|q| self.hushed.get_mut(q)) {
-            return h.push(Hush { at: self.at, decl: no });
+        if let Some(q) = self.quiet {
+            return match self.hushed.get_mut(q) {
+                Some(h) => h.push(Hush { at: self.at, decl: no }),
+                None => Ok(()),
+            };
         }
         let Some(d) = self.vars.decls.get_mut(no as usize).filter(|d| d.flags & WARNED == 0) else { return Ok(()) };
         d.flags |= WARNED;
@@ -1596,7 +1609,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             return Ok(Outcome::Spec(spec(none, SRC_INPUT, WIDE_UNSET), None));
         };
         let c = self.check_value(v, Some(id), origin)?;
-        if c.result != CHECK_OK {
+        if c.result != CHECK_OK && !self.sizes_root(no, v)? {
             self.warn(no)?;
         }
         Ok(match (c.result, c.wide) {
@@ -1606,6 +1619,15 @@ impl<'a, 'b> Expander<'a, 'b> {
             (_, WIDE_NONE) => Outcome::Spec(spec(v.span, v.src, WIDE_NONE), self.recs.get(c.rec as usize).copied()),
             (_, w) => Outcome::Spec(spec(none, SRC_INPUT, w), None),
         })
+    }
+
+    /// 宣言 `no` を展開した値 `v` が、CSS の値としては壊れていても、文書の大きさには使えるか（無視していないので警告しない）。
+    fn sizes_root(&self, no: u32, v: VarVal) -> Result<bool, Error> {
+        if self.vars.decls.get(no as usize).is_none_or(|d| d.flags & ROOT_SIDE == 0) {
+            return Ok(false);
+        }
+        let mut x = Values::new(self.bytes(v.src), v.span, self.budget);
+        Ok(x.length(true)?.is_some_and(|l| l.value >= 0.0) && x.at_end()?)
     }
 
     /// 要素の展開を待つ値 `specs`（勝ちの後ろに、戻る候補。`levels` はその層）を解いて `rows` に書く。

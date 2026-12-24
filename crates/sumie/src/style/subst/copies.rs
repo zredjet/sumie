@@ -11,8 +11,8 @@
 //! - 写した要素の数は `Limits::instances` で抑える
 
 use super::{
-    ABSENT, Acc, Budget, Custom, Error, Expander, MVec, Plain, Resource, ShadowRoot, Source, Table, WIDE_PENDING,
-    XmlDoc, cost, stable_sort,
+    ABSENT, Acc, Budget, Custom, Error, Expander, HUSH_AGAIN, MVec, Plain, Resource, ShadowRoot, Source, Table,
+    WIDE_PENDING, XmlDoc, cost, stable_sort,
 };
 use crate::css::matcher::kept_in_use_shadow;
 use crate::mem::lower_bound_try;
@@ -317,11 +317,14 @@ impl<'b> Expander<'_, 'b> {
             budget.spend(cost::OP_STEP)?;
             self.leave(n.parent, 0)?;
             let i = i as u32;
+            // 書いてある場所の値は、もう 1 度解くだけ（警告は、文書の表を解いたときのまま）
+            self.quiet = Some(HUSH_AGAIN);
             self.enter(i, t.doc.customs(i as usize), Some(i.saturating_add(1)))?;
             let Some(l) = links.next_if(|l| l.node == i) else { continue };
             if !plan.is_shown(i) {
                 continue;
             }
+            self.quiet = None;
             let base = t.base_of(NONE, i, budget)?;
             let (root, new) = self.content(&mut m, l, base, out)?;
             if root != base {

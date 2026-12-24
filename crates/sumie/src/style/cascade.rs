@@ -507,6 +507,9 @@ fn animation(local: &[u8]) -> bool {
     matches!(local, b"animate" | b"animateMotion" | b"animateTransform" | b"animateColor" | b"set" | b"discard")
 }
 
+/// 長さの幾何のプロパティ。
+const GEOMETRY: [&[u8]; 9] = [b"x", b"y", b"width", b"height", b"rx", b"ry", b"cx", b"cy", b"r"];
+
 /// 幾何のプロパティのプレゼンテーション属性を、この要素で読むか（`outer` は外側の svg か）。use・symbol・入れ子の svg の
 /// width・height は XML の属性で、CSS のプロパティにしない（SVG 2 の geometry・Chrome と同じ。木を作る段が属性として読む。
 /// Chrome は `use` の写しの symbol だけ、その属性か use の属性を計算した値にも持つ：子の `inherit` が受けないのは既知の差）。
@@ -1827,12 +1830,20 @@ impl Out<'_, '_> {
             {
                 match vars.attribute(buf, src, a.value, id, a.pos)? {
                     Declared::Plain => {}
+                    // 幾何の属性は、終わりの `!important` を受けない（Chrome と同じ。ほかの属性では効く）
+                    Declared::Decl { important: true, .. } if GEOMETRY.contains(&name) => {
+                        self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
+                        continue;
+                    }
                     Declared::Bad => {
                         self.warn_invalid(Warn { pos: a.pos, kind: WarningKind::InvalidValue, pad: 0 })?;
                         continue;
                     }
                     Declared::Decl { no, important } => {
                         let tier = if important { TIER_ATTR_IMPORTANT } else { TIER_ATTR };
+                        if outer && matches!(name, b"width" | b"height") {
+                            vars.root_side(no);
+                        }
                         let key = Key { tier, idx: k as u32, ..Key::default() };
                         self.board.offer(id, key, pending(e, id, src, ORIGIN_ATTR, no), None)?;
                         continue;

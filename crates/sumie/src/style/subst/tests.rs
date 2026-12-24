@@ -8,6 +8,7 @@
     clippy::unwrap_used
 )]
 
+mod edges;
 mod lengths;
 mod scenes;
 
