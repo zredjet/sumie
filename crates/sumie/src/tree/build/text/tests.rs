@@ -843,7 +843,8 @@ fn texts_without_area_reach_the_boxes_outside() {
         // 線の箱は形の clip-path、外接矩形は箱の割合の clipPath で見る
         let clip = if stroke { "style='clip-path:inset(0) stroke-box'" } else { "clip-path='url(#c)'" };
         let t = tree(&format!(
-            "<clipPath id='c' clipPathUnits='objectBoundingBox'><path d='M0 0H1V1H0z'/></clipPath>\
+            "<marker id='m'><path d='M0 0h1v1z'/></marker>\
+             <clipPath id='c' clipPathUnits='objectBoundingBox'><path d='M0 0H1V1H0z'/></clipPath>\
              <g {clip}><rect x='60' y='50' width='40' height='30'/>{body}</g>"
         ));
         let kind = if stroke { crate::tree::TEMPLATE_SHAPE } else { crate::tree::TEMPLATE_CLIP };
@@ -898,12 +899,33 @@ fn texts_without_area_reach_the_boxes_outside() {
         ("<g><g display='contents'><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
         ("<g><g><path d='M0 0z'/></g></g>", alone),
         ("<g><path d='M0 0z'/></g>", [0.0, 0.0, 100.0, 80.0]),
+        // 線か、始め・終わりの marker で広がる図形があれば、原点の点でも外へ伝わる（面積のない `text` の線では伝わらない）
+        ("<g><g><path d='M0 0h0' stroke='red' stroke-width='9'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g display='contents'><g><path d='M0 0z' stroke='red'/></g></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><g><path d='M0 0z' stroke='red'/></g></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M0 0z' stroke='red' stroke-width='0'/></g></g>", alone),
+        ("<g><g><path d='M0 0z' stroke='none' stroke-width='9'/></g></g>", alone),
+        ("<g><g><path d='M0 0z' marker-start='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M0 0' marker-start='url(#m)'/></g></g>", alone),
+        ("<g><g><path d='M0 0' marker-end='url(#m)'/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M0 0z' marker-mid='url(#m)'/></g></g>", alone),
+        ("<g><g><text stroke='red' stroke-width='9'><tspan/></text></g></g>", alone),
+        // どの描く要素の子も数える
+        ("<g><rect x='30' y='30' width='9' height='9'/></g>", [30.0, 30.0, 100.0, 80.0]),
+        ("<g><circle cx='30' cy='30' r='9'/></g>", [21.0, 21.0, 100.0, 80.0]),
+        ("<g><ellipse cx='30' cy='30' rx='9' ry='4'/></g>", [21.0, 26.0, 100.0, 80.0]),
+        ("<g><line x1='30' y1='20' x2='70' y2='60'/></g>", [30.0, 20.0, 100.0, 80.0]),
+        ("<g><polyline points='30,20 70,60'/></g>", [30.0, 20.0, 100.0, 80.0]),
+        ("<g><polygon points='30,20 70,60'/></g>", [30.0, 20.0, 100.0, 80.0]),
         ("<g><g><path d='M30 30z'/></g></g>", [30.0, 30.0, 100.0, 80.0]),
     ] {
         assert_eq!(of(body, false), want, "{body}");
         let lined = body.replacen("<text", "<text stroke='red' stroke-width='9'", 1);
         // 線の箱には、表示の領域の切り取りと、面積のある図形・字が入る
-        if !body.contains("<svg") && !body.contains(">a\u{ad}") && !body.contains("\u{ad}a<") {
+        if body.contains("<text")
+            && ["<svg", "stroke", ">a\u{ad}"].iter().all(|x| !body.contains(x))
+            && !body.contains("\u{ad}a<")
+        {
             assert_eq!(of(&lined, true), alone, "{lined}");
         }
     }

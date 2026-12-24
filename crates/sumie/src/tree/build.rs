@@ -943,12 +943,13 @@ const VALL_REL: u8 = 2;
 /// 丸めの段が増える。照明の中身の箱を決められないものにする。feImage の型紙は読まない。M4 の単位 E2d）。
 const VALL_LAYER: u8 = 4;
 /// [`Open::vall`] の印（外接矩形の要る所だけ。親へ伝えるかは [`pass_box`] が決める）：箱のある子がある・箱を計算し直すきっかけの子が
-/// ある・箱を持たない要素（`display: contents`）。
+/// ある・箱を持たない要素（`display: contents`）・線か marker で外接矩形より広がる図形がある。
 const VALL_BOXED: u8 = 8;
 const VALL_TOUCHED: u8 = 16;
 const VALL_THROUGH: u8 = 32;
-/// 上の 3 つ。
-const VALL_BOX: u8 = VALL_BOXED | VALL_TOUCHED | VALL_THROUGH;
+const VALL_WIDE: u8 = 64;
+/// 上の 4 つ。
+const VALL_BOX: u8 = VALL_BOXED | VALL_TOUCHED | VALL_THROUGH | VALL_WIDE;
 
 impl Open {
     fn new(item: &WalkItem, group: u32, owner: u32, kind: u8) -> Open {
@@ -1370,38 +1371,30 @@ fn open_apart(out: &mut Out<'_>, o: Open) -> Result<(), Error> {
 
 /// 閉じた要素 `o` に外接矩形があるか（親の箱に足すか）。親 `p` に印を付ける。
 ///
-/// Chrome は入れ物の箱を、きっかけになる子があるときだけ計算する：描く要素（形のないものも）・変形のある入れ物・箱が原点の点でない
-/// 入れ物。きっかけのない入れ物（原点の点だけの入れ物しかないもの）は、箱がないとみる。計算するときは、箱のある子を全部足す。
+/// Chrome は入れ物の箱を、きっかけになる子があるときだけ計算する：描く要素（形のないものも）・変形のある入れ物・箱が原点の点でないか、
+/// 線か marker で広がる入れ物。きっかけのない入れ物（原点の点だけの入れ物しかないもの）は、箱がないとみる。計算するときは、箱のある子を
+/// 全部足す（foreignObject と、逆にできない変形の要素は、木に入らないのできっかけに数えない。既知の差）。
 fn pass_box(d: &Document<'_>, o: &Open, p: &mut Open) -> bool {
     // 表示の領域の切り取りの群と、箱を持たない要素は、中の様子をそのまま伝える
     if o.node == p.node || o.vall & VALL_THROUGH != 0 {
-        p.vall |= o.vall & (VALL_BOXED | VALL_TOUCHED);
+        p.vall |= o.vall & (VALL_BOXED | VALL_TOUCHED | VALL_WIDE);
         return o.vall & VALL_BOXED != 0;
     }
     let drawn = d.xml.node(o.node).is_some_and(|n| {
         n.ns == NS_SVG
             && matches!(
                 n.local.of(d.input),
-                b"rect"
-                    | b"circle"
-                    | b"ellipse"
-                    | b"line"
-                    | b"polyline"
-                    | b"polygon"
-                    | b"path"
-                    | b"image"
-                    | b"text"
-                    | b"foreignObject"
+                b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path" | b"image" | b"text"
             )
     });
     let b = &o.bbox;
     let origin = b.x0 == 0.0 && b.y0 == 0.0 && b.x1 == 0.0 && b.y1 == 0.0;
     let boxed = o.vall & VALL_BOXED != 0 && (drawn || o.vall & VALL_TOUCHED != 0);
-    if drawn || o.ctm_children != p.ctm_children || boxed && !origin {
+    if drawn || o.ctm_children != p.ctm_children || boxed && (!origin || o.vall & VALL_WIDE != 0) {
         p.vall |= VALL_TOUCHED;
     }
     if boxed {
-        p.vall |= VALL_BOXED;
+        p.vall |= VALL_BOXED | o.vall & VALL_WIDE;
     }
     boxed
 }
@@ -2976,6 +2969,13 @@ fn visit(
     {
         o.vall |= VALL_MARKER;
     }
+    // 始め（描く区間があるときだけ）か終わりの marker は、図形の箱を広げる（[`pass_box`]。隠れた図形のものと、中身のない marker は
+    // 見分けない。既知の差）
+    if (!only_moves && mark_targets[0] != crate::xml::NONE || mark_targets[2] != crate::xml::NONE)
+        && let Some(o) = out.open.as_mut_slice().last_mut()
+    {
+        o.vall |= VALL_WIDE;
+    }
     if only_moves && !marked {
         return Ok(());
     }
@@ -3856,6 +3856,9 @@ fn shape_geometry(
         {
             o.bbox = o.bbox.union(&local_b);
             o.vall |= VALL_BOXED;
+            if c.stroke.kind != crate::style::computed::PAINT_NONE && c.stroke_width > 0.0 {
+                o.vall |= VALL_WIDE;
+            }
             if [sbox.x0, sbox.y0, sbox.x1, sbox.y1].iter().all(|v| v.is_finite()) {
                 o.sbox = o.sbox.union(&sbox);
             }
