@@ -83,8 +83,8 @@ pub(crate) struct Greek {
     after_letter: bool,
     /// ギリシャ文字とその記号が続いているか
     in_letter: bool,
-    /// 今の字が母音か（子音の後ろに分けて書いたアクセントは、次の字に効かない）
-    vowel: bool,
+    /// 今の字の後ろに分けて書いたアクセントが、次の字に効くか（母音だけ）
+    passes: bool,
     accent: Accent,
     /// 今の字に、もう分音記号があるか（後ろに分けて書いた分音記号を重ねない）
     dialytika: bool,
@@ -98,7 +98,7 @@ impl Greek {
             words,
             after_letter: false,
             in_letter: false,
-            vowel: false,
+            passes: false,
             accent: Accent::None,
             dialytika: false,
             keep_accent: false,
@@ -139,7 +139,6 @@ impl Greek {
         let iota = any_mark(|m| m == YPOGEGRAMMENI);
         let big = root(base).as_slice().first().copied().unwrap_or(base);
         let before = if split { Accent::None } else { self.accent };
-        self.vowel = matches!(big, 'Α' | 'Ε' | 'Η' | 'Ι' | 'Ο' | 'Υ' | 'Ω');
         let mut out = Emit::NONE;
         let mut added = false;
         if big == ETA && !iota && !(self.words && self.after_letter) {
@@ -165,7 +164,10 @@ impl Greek {
         if iota {
             out.push('\u{399}');
         }
-        self.accent = if own_accent && !added { Accent::Own } else { Accent::None };
+        // 分音記号の付いた ι・υ のアクセントは、次の字に効かない。分けて書いたアクセントのために足したものだけは別（Chrome と同じ）
+        let bare = !added || !dialytika && before == Accent::Mark;
+        self.passes = bare && matches!(big, 'Α' | 'Ε' | 'Η' | 'Ι' | 'Ο' | 'Υ' | 'Ω');
+        self.accent = if bare && own_accent { Accent::Own } else { Accent::None };
         self.dialytika = added;
         self.after_letter = true;
         self.in_letter = true;
@@ -174,7 +176,7 @@ impl Greek {
 
     /// ギリシャ文字の後ろの記号。
     fn mark(&mut self, c: char) -> Emit {
-        if self.vowel && is_accent(c) && self.accent == Accent::None {
+        if self.passes && is_accent(c) && self.accent == Accent::None {
             self.accent = Accent::Mark;
         }
         if matches!(c, DIAERESIS | DIALYTIKA_TONOS) {
