@@ -3,8 +3,9 @@
 //! - 字句を読みながら計算する。入れ子は明示の積み上げ（[`MATH_DEPTH`] 段まで。かっこも 1 段。Chrome 159 と同じ）で、値の木は持たない
 //! - 値は型（長さ・角度・時間・周波数・解像度・割合の指数）を持つ。足し引きと比べは同じ型だけ、掛け算と割り算は指数を足し引き
 //!   する。`calc(1px*1px/1px)`・`calc(1px*(1turn/1deg))` は受け、`calc(1px*2px)` のように余った型は呼び手が断る
-//! - 割合の読み方は所による（[`Percents`]）：長さになる所では「数 ＋ 割合」の組で持つ。基準が分かっていればすぐに数にし、
-//!   分からなければ組のまま進めて、組で書けない式（`min(1px,5%)` など）に [`SPLIT`] の印を付ける
+//! - 割合の読み方は所による（[`Percents`]）：長さになる所では「数 ＋ 割合」の組と、基準で数にした値の両方を持って進め、組で
+//!   書けない式（`min(1px,5%)` など）に [`SPLIT`] の印を付ける（組は受け継いだ先の基準で解き直せる。印のある値は、その基準でしか
+//!   正しくない）
 //! - NaN と ±∞ は計算の中だけで許す。外へは [`Num::as_number`]・[`Num::as_length`]・[`Num::as_angle`] が有限の値にして出す（NaN は 0。
 //!   長さは ±2²⁵、角度の ∞ は 0。Chrome 159 で測った）
 //! - 演算の順は書いた順。`round`・`mod`・`rem` の余りは正確な余り（f64 の `%`）で求める
@@ -32,28 +33,26 @@ const ANGLE: usize = 1;
 const TIME: usize = 2;
 const FREQUENCY: usize = 3;
 const RESOLUTION: usize = 4;
-const PERCENT: usize = 5;
 
-/// 型（基本の型ごとの指数）。
-type Dims = [i8; 6];
-const NUMBER: Dims = [0; 6];
+/// 型（基本の型ごとの指数。割合は長さとして数える）。
+type Dims = [i8; 5];
+const NUMBER: Dims = [0; 5];
 
 const fn unit_dims(k: usize) -> Dims {
     match k {
-        LENGTH => [1, 0, 0, 0, 0, 0],
-        ANGLE => [0, 1, 0, 0, 0, 0],
-        TIME => [0, 0, 1, 0, 0, 0],
-        FREQUENCY => [0, 0, 0, 1, 0, 0],
-        RESOLUTION => [0, 0, 0, 0, 1, 0],
-        _ => [0, 0, 0, 0, 0, 1],
+        LENGTH => [1, 0, 0, 0, 0],
+        ANGLE => [0, 1, 0, 0, 0],
+        TIME => [0, 0, 1, 0, 0],
+        FREQUENCY => [0, 0, 0, 1, 0],
+        _ => [0, 0, 0, 0, 1],
     }
 }
 
-/// 長さの項があった・割合の項があった・組で書けない式だった（値は使えない）。
+/// 長さの項があった・割合の項があった・組で書けない式だった（`full` だけが正しい）。
 pub(crate) const HAS_LENGTH: u8 = 1;
 pub(crate) const HAS_PERCENT: u8 = 2;
 pub(crate) const SPLIT: u8 = 4;
-/// `pct` を使っている（割合を数にできていない）。
+/// `pct` を使っている（`v` ＋ `pct`% の組）。
 const PAIR: u8 = 8;
 
 /// 割合の読み方。
@@ -61,7 +60,8 @@ const PAIR: u8 = 8;
 pub(crate) enum Percents {
     /// 書けない（角度・`font-weight` など）
     No,
-    /// 割合という型（`opacity`・色の成分など）
+    /// 割合という型（`opacity`・色の成分など）。基準が 100 の長さとみて計算し、答えが割合だけなら割合（`calc(50% + 1px)` は
+    /// 読めず、`calc(1px/50%)` は 0.02。Chrome 159 と同じ）
     Own,
     /// 長さになる。基準（100% の長さ）が分かっていれば渡す
     Of(Option<f64>),
@@ -73,15 +73,17 @@ pub(crate) struct Scene<'f> {
     pub(crate) px: &'f dyn Fn(f64, Unit) -> Option<f64>,
 }
 
-/// 計算の途中と結果の値：`v`（px・度・秒・Hz・dppx・割合の数）と、長さになる割合の係数 `pct`（基準が分からないときだけ）。
+/// 計算の途中と結果の値：`v`（px・度・秒・Hz・dppx・割合の数）と長さになる割合の係数 `pct`、それを基準で数にした `full`（割合が
+/// なければ `v` と同じ。基準が分からなければ NaN）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Num {
     pub(crate) v: f64,
     pub(crate) pct: f64,
-    dims: [i8; 6],
+    pub(crate) full: f64,
+    dims: [i8; 5],
     pub(crate) flags: u8,
-    pad: u8,
+    pad: [u8; 2],
 }
 
 impl Plain for Num {}
@@ -90,22 +92,29 @@ impl Num {
     const ZERO: Num = Num::made(0.0, NUMBER, 0);
 
     const fn made(v: f64, dims: Dims, flags: u8) -> Num {
-        Num { v, pct: 0.0, dims, flags, pad: 0 }
+        Num { v, pct: 0.0, full: v, dims, flags, pad: [0; 2] }
     }
 
-    /// 単位のない数か。
+    /// 単位のない数か（`full`）。
     pub(crate) fn as_number(&self) -> Option<f64> {
-        (self.dims == NUMBER).then(|| calm(self.v, f64::from(f32::MAX)))
+        (self.dims == NUMBER).then(|| calm(self.full, f64::from(f32::MAX)))
     }
 
-    /// 割合（[`Percents::Own`] の所）。
+    /// 割合（[`Percents::Own`] の所。基準が 100 なので `full` が割合の数）。
     pub(crate) fn as_percent(&self) -> Option<f64> {
-        (self.dims == unit_dims(PERCENT)).then(|| calm(self.v, f64::from(f32::MAX)))
+        let only = self.flags & HAS_PERCENT != 0 && self.flags & HAS_LENGTH == 0;
+        (self.dims == unit_dims(LENGTH) && only).then(|| calm(self.full, f64::from(f32::MAX)))
     }
 
-    /// 長さ：px と割合の係数（組で書けない式は [`SPLIT`] を先に見る）。
+    /// 長さ：px と割合の係数。組で書けない式なら `full`（[`SPLIT`] を見て分ける）。
     pub(crate) fn as_length(&self) -> Option<(f64, f64)> {
-        (self.dims == unit_dims(LENGTH)).then(|| (calm(self.v, LENGTH_MAX), calm(self.pct, f64::from(f32::MAX))))
+        let v = if self.flags & SPLIT != 0 { self.full } else { self.v };
+        (self.dims == unit_dims(LENGTH)).then(|| (calm(v, LENGTH_MAX), calm(self.pct, f64::from(f32::MAX))))
+    }
+
+    /// 長さを基準で数にした px。
+    pub(crate) fn as_px(&self) -> Option<f64> {
+        (self.dims == unit_dims(LENGTH)).then(|| calm(self.full, LENGTH_MAX))
     }
 
     /// 角度（度）。大きすぎれば 0（Chrome 159 は ±2867080569122160 度 ＝ 360 の倍数に切るので、向きは 0 度と同じ）。
@@ -115,10 +124,10 @@ impl Num {
 
     /// 角度（度）。±∞ をそのまま返す（`oblique` は ±90 度に切る）。NaN は 0。
     pub(crate) fn as_angle_raw(&self) -> Option<f64> {
-        (self.dims == unit_dims(ANGLE)).then(|| if self.v.is_nan() { 0.0 } else { self.v })
+        (self.dims == unit_dims(ANGLE)).then(|| if self.full.is_nan() { 0.0 } else { self.full })
     }
 
-    /// 割合の項だけでできているか（基準の分からない所で、割合のまま計算できる）。
+    /// 割合の項だけでできているか（基準に依らず、割合のまま計算できる）。
     fn pure_percent(&self) -> bool {
         self.paired() && self.flags & HAS_LENGTH == 0 && self.v == 0.0
     }
@@ -127,15 +136,18 @@ impl Num {
         self.flags & PAIR != 0
     }
 
-    fn needing_basis(mut self) -> Num {
-        self.flags |= SPLIT;
-        self
+    /// 値が基準に依るか（組か、組で書けない式か）。
+    fn needs_basis(&self) -> bool {
+        self.flags & (PAIR | SPLIT) != 0
     }
 
-    fn negated(mut self) -> Num {
-        self.v = -self.v;
-        self.pct = -self.pct;
-        self
+    /// 組では書けない値にする（あとは `full` だけを使う）。
+    fn needing_basis(self) -> Num {
+        Num { v: self.full, pct: 0.0, flags: self.flags & !PAIR | SPLIT, ..self }
+    }
+
+    fn negated(self) -> Num {
+        Num { v: -self.v, pct: -self.pct, full: -self.full, ..self }
     }
 }
 
@@ -351,7 +363,8 @@ fn plus(a: Num, b: Num) -> Option<Num> {
     if a.dims != b.dims {
         return None;
     }
-    Some(Num { v: a.v + b.v, pct: a.pct + b.pct, flags: a.flags | b.flags, ..a })
+    let out = Num { v: a.v + b.v, pct: a.pct + b.pct, full: a.full + b.full, flags: a.flags | b.flags, ..a };
+    Some(if out.flags & SPLIT != 0 { out.needing_basis() } else { out })
 }
 
 fn times(a: Num, b: Num) -> Option<Num> {
@@ -359,8 +372,9 @@ fn times(a: Num, b: Num) -> Option<Num> {
     for (d, e) in dims.iter_mut().zip(b.dims) {
         *d = d.checked_add(e)?;
     }
-    let out = Num { v: a.v * b.v, pct: 0.0, dims, flags: a.flags | b.flags, pad: 0 };
+    let out = Num { v: a.v * b.v, pct: 0.0, full: a.full * b.full, dims, flags: a.flags | b.flags, pad: [0; 2] };
     Some(match (a.paired(), b.paired()) {
+        _ if out.flags & SPLIT != 0 => out.needing_basis(),
         (false, false) => tidied(out),
         (true, false) => Num { pct: a.pct * b.v, ..out },
         (false, true) => Num { pct: a.v * b.pct, ..out },
@@ -373,19 +387,21 @@ fn over(a: Num, b: Num) -> Option<Num> {
     for (d, e) in dims.iter_mut().zip(b.dims) {
         *d = d.checked_sub(e)?;
     }
-    let out = Num { v: a.v / b.v, pct: 0.0, dims, flags: a.flags | b.flags, pad: 0 };
+    let out = Num { v: a.v / b.v, pct: 0.0, full: a.full / b.full, dims, flags: a.flags | b.flags, pad: [0; 2] };
     Some(match (a.paired(), b.paired()) {
+        _ if out.flags & SPLIT != 0 => out.needing_basis(),
         (false, false) => tidied(out),
         (true, false) => Num { pct: a.pct / b.v, ..out },
         // 割合どうしの比は基準に依らない（ただの数なので、割合の印も落とす）
         (true, true) if a.pure_percent() && b.pure_percent() => {
-            tidied(Num { v: a.pct / b.pct, flags: (a.flags | b.flags) & !PAIR, ..out })
+            let v = a.pct / b.pct;
+            tidied(Num { v, full: v, flags: out.flags & !PAIR, ..out })
         }
         _ => out.needing_basis(),
     })
 }
 
-/// 2 つの値をそのまま比べられる軸：どちらも割合がなければ `v`、どちらも割合だけなら `pct`。
+/// 2 つの値をそのまま比べられる軸：どちらも基準に依らなければ `v`、どちらも割合だけなら `pct`。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Axis {
     Value,
@@ -393,7 +409,7 @@ enum Axis {
 }
 
 fn axis_of(a: &Num, b: &Num) -> Option<Axis> {
-    if !a.paired() && !b.paired() {
+    if !a.needs_basis() && !b.needs_basis() {
         Some(Axis::Value)
     } else if a.pure_percent() && b.pure_percent() {
         Some(Axis::Percent)
@@ -407,26 +423,25 @@ fn alike(a: Num, b: Num, f: impl Fn(f64, f64) -> f64) -> Option<Num> {
     if a.dims != b.dims {
         return None;
     }
-    let out = Num { v: 0.0, pct: 0.0, flags: a.flags | b.flags, ..a };
+    let full = f(a.full, b.full);
+    let out = Num { v: full, pct: 0.0, full, flags: a.flags | b.flags, ..a };
     Some(match axis_of(&a, &b) {
-        Some(Axis::Value) => Num { v: f(a.v, b.v), ..out },
-        Some(Axis::Percent) => Num { pct: f(a.pct, b.pct), ..out },
+        Some(Axis::Value) => out,
+        Some(Axis::Percent) => Num { v: 0.0, pct: f(a.pct, b.pct), ..out },
         None => out.needing_basis(),
     })
 }
 
-/// 同じ型の 2 つの値から、数か角度を求める（割合と長さを混ぜられない。Chrome と同じ）。
+/// 同じ型の 2 つの値から、数か角度を求める（割合だけ・長さだけ・両方の和のどれかに揃っていなければ読めない。Chrome と同じ）。
 fn against(a: Num, b: Num, dims: Dims, f: impl Fn(f64, f64) -> f64) -> Option<Num> {
     let kind = |x: &Num| x.flags & (HAS_PERCENT | HAS_LENGTH);
-    let mixed = HAS_PERCENT | HAS_LENGTH;
-    if a.dims != b.dims || a.dims == unit_dims(LENGTH) && (kind(&a) != kind(&b) || kind(&a) == mixed) {
+    if a.dims != b.dims || a.dims == unit_dims(LENGTH) && kind(&a) != kind(&b) {
         return None;
     }
-    let out = Num::made(0.0, dims, (a.flags | b.flags) & SPLIT);
     Some(match axis_of(&a, &b) {
-        Some(Axis::Value) => Num { v: f(a.v, b.v), ..out },
-        Some(Axis::Percent) => Num { v: f(a.pct, b.pct), ..out },
-        None => out.needing_basis(),
+        Some(Axis::Percent) => Num::made(f(a.pct, b.pct), dims, 0),
+        Some(Axis::Value) => Num::made(f(a.full, b.full), dims, 0),
+        None => Num::made(f(a.full, b.full), dims, SPLIT),
     })
 }
 
@@ -597,8 +612,8 @@ impl Frame {
         use Func::*;
         let n = self.args;
         self.args = n.saturating_add(1);
-        let number = |x: &Num| (x.dims == NUMBER).then_some(x.v);
-        let plain = |v: f64, x: &Num| Num::made(v, NUMBER, x.flags & SPLIT);
+        let number = |x: &Num| (x.dims == NUMBER).then_some(x.full);
+        let plain = |v: f64, x: &Num| Num::made(v, NUMBER, if x.needs_basis() { SPLIT } else { 0 });
         let done = |v: Option<Num>| v.map(Step::Done);
         match self.func {
             Calc if last => Some(Step::Done(x)),
@@ -620,7 +635,7 @@ impl Frame {
                 done(if op == Hypot { alike(self.a, self.a, |a, _| a.abs()) } else { Some(self.a) })
             }
             Sin | Cos | Tan if last && n == 0 => {
-                let deg = if x.dims == unit_dims(ANGLE) { x.v } else { number(&x)? * math::RAD_TO_DEG };
+                let deg = if x.dims == unit_dims(ANGLE) { x.full } else { number(&x)? * math::RAD_TO_DEG };
                 done(Some(plain(trig_of(self.func, deg), &x)))
             }
             Asin | Acos | Atan if last && n == 0 => {
@@ -630,7 +645,7 @@ impl Frame {
                     Acos => math::acos(v),
                     _ => math::atan(v),
                 };
-                done(Some(Num::made(rad * math::RAD_TO_DEG, unit_dims(ANGLE), x.flags & SPLIT)))
+                done(Some(Num { dims: unit_dims(ANGLE), ..plain(rad * math::RAD_TO_DEG, &x) }))
             }
             Sqrt if last && n == 0 => done(Some(plain(number(&x)?.sqrt(), &x))),
             Exp if last && n == 0 => done(Some(plain(math::exp(number(&x)?), &x))),
@@ -645,20 +660,22 @@ impl Frame {
                         v
                     }
                 };
-                Some(Step::Done(match axis_of(&x, &x) {
-                    Some(Axis::Value) => plain(sign(x.v), &x),
-                    Some(Axis::Percent) => plain(sign(x.pct), &x),
-                    None => plain(0.0, &x).needing_basis(),
+                // 割合だけの値の符号は基準に依らない
+                Some(Step::Done(if x.pure_percent() {
+                    Num::made(sign(x.pct), NUMBER, 0)
+                } else {
+                    plain(sign(x.full), &x)
                 }))
             }
             Log if n == 0 => {
                 number(&x)?;
                 self.a = x;
-                if last { done(Some(plain(logarithm(x.v, None), &x))) } else { Some(Step::More) }
+                if last { done(Some(plain(logarithm(x.full, None), &x))) } else { Some(Step::More) }
             }
             Log if last && n == 1 => {
                 let (a, b) = (number(&self.a)?, number(&x)?);
-                done(Some(Num::made(logarithm(a, Some(b)), NUMBER, (self.a.flags | x.flags) & SPLIT)))
+                let either = if x.needs_basis() { x } else { self.a };
+                done(Some(plain(logarithm(a, Some(b)), &either)))
             }
             Pow | Mod | Rem | Atan2 | Clamp | Progress | Round if n == 0 && !last => {
                 self.a = x;
@@ -672,7 +689,8 @@ impl Frame {
             }
             Pow if last && n == 1 => {
                 let (a, b) = (number(&self.a)?, number(&x)?);
-                done(Some(Num::made(power_of(a, b), NUMBER, (self.a.flags | x.flags) & SPLIT)))
+                let either = if x.needs_basis() { x } else { self.a };
+                done(Some(plain(power_of(a, b), &either)))
             }
             Mod if last && n == 1 => done(alike(self.a, x, mod_of)),
             Rem if last && n == 1 => done(alike(self.a, x, rem_of)),
@@ -696,10 +714,11 @@ impl Frame {
                 let (v, from) = (self.a, self.b);
                 let flat = against(v, from, NUMBER, |_, _| 0.0)?;
                 let end = against(from, x, NUMBER, |_, _| 0.0)?;
-                let at = |x: &Num| if x.paired() { x.pct } else { x.v };
-                let mut out = plain(progress_of(at(&v), at(&from), at(&x)), &flat);
-                out.flags |= end.flags;
-                Some(Step::Done(out))
+                // 割合だけなら割合のまま（3 つとも同じ種類）
+                let pure = v.pure_percent() && from.pure_percent() && x.pure_percent();
+                let at = |x: &Num| if pure { x.pct } else { x.full };
+                let out = progress_of(at(&v), at(&from), at(&x));
+                Some(Step::Done(Num::made(out, NUMBER, flat.flags | end.flags)))
             }
             _ => None,
         }
@@ -710,14 +729,16 @@ impl Frame {
         use Func::*;
         match self.func {
             Calc | Min | Max | Clamp | Abs | Sign | Progress | Sqrt | Hypot => cost::OP_STEP,
-            Sin | Cos | Tan => {
-                cost::POW.saturating_add(remainder_steps(self.sum.v, if self.sum.dims == NUMBER { 1.0 } else { 360.0 }))
-            }
+            Sin | Cos | Tan => cost::POW
+                .saturating_add(remainder_steps(self.sum.full, if self.sum.dims == NUMBER { 1.0 } else { 360.0 })),
             Asin | Acos | Atan | Atan2 | Exp | Pow => cost::POW,
             Log => cost::POW.saturating_mul(if self.args > 0 { 2 } else { 1 }),
             // 余りの桁の回し（引数は閉じる前の積と、終わった引数）
             Mod | Rem | Round => {
-                let one = |a: &Num, b: &Num| remainder_steps(a.v, b.v).max(remainder_steps(a.pct, b.pct));
+                let one = |a: &Num, b: &Num| {
+                    let (full, pct) = (remainder_steps(a.full, b.full), remainder_steps(a.pct, b.pct));
+                    full.saturating_add(if a.paired() && b.paired() { pct } else { 0 })
+                };
                 cost::OP_STEP.saturating_add(match self.args {
                     0 => one(&self.sum, &Num::made(1.0, NUMBER, 0)),
                     _ => one(&self.a, &self.sum),
@@ -758,7 +779,7 @@ impl Values<'_, '_> {
         let Some(first) = func_of(self.s, &t) else { return Ok(Read::Other) };
         self.next()?;
         let x = self.math_body(first, scene)?;
-        // 長さでない値に割合が残っていれば、基準がないと決まらない
+        // 長さでない値に割合が残っていれば、組では書けない
         Ok(x.map_or(Read::Bad, |x| {
             Read::Value(if x.paired() && x.dims != unit_dims(LENGTH) { x.needing_basis() } else { x })
         }))
@@ -861,12 +882,13 @@ impl Values<'_, '_> {
         match t.kind {
             Kind::Number => return Some(Num::made(v, NUMBER, 0)),
             Kind::Percentage => {
-                return match scene.percents {
-                    Percents::No => None,
-                    Percents::Own => Some(Num::made(v, unit_dims(PERCENT), 0)),
-                    Percents::Of(Some(basis)) => Some(Num::made(basis * v / 100.0, unit_dims(LENGTH), HAS_PERCENT)),
-                    Percents::Of(None) => Some(Num { pct: v, ..Num::made(0.0, unit_dims(LENGTH), HAS_PERCENT | PAIR) }),
+                let basis = match scene.percents {
+                    Percents::No => return None,
+                    Percents::Own => Some(100.0),
+                    Percents::Of(basis) => basis,
                 };
+                let full = basis.map_or(f64::NAN, |b| v * b / 100.0);
+                return Some(Num { pct: v, full, ..Num::made(0.0, unit_dims(LENGTH), HAS_PERCENT | PAIR) });
             }
             _ => {}
         }

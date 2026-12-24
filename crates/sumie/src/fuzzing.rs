@@ -821,11 +821,17 @@ pub fn calc_value(text: &[u8], percents: u8) -> Option<(u8, f64, f64)> {
     if !v.at_end().ok()? {
         return None;
     }
-    if n.flags & SPLIT != 0 {
+    if n.flags & SPLIT != 0 && percents == Percents::Of(None) {
         return Some((4, 0.0, 0.0));
     }
-    let (a, x, y) = (n.as_length().map(|(a, b)| (0, a, b)), n.as_number(), n.as_angle());
-    a.or(x.map(|x| (1, x, 0.0))).or(y.map(|x| (2, x, 0.0))).or(n.as_percent().map(|x| (3, x, 0.0)))
+    // 基準があれば数にした値
+    let length = match percents {
+        Percents::Of(None) => n.as_length().map(|(a, b)| (0, a, b)),
+        Percents::Own => n.as_percent().map(|x| (3, x, 0.0)),
+        _ => n.as_px().map(|x| (0, x, 0.0)),
+    };
+    let (x, y) = (n.as_number().map(|x| (1, x, 0.0)), n.as_angle().map(|x| (2, x, 0.0)));
+    x.or(y).or(length)
 }
 
 /// 値の字句を読む口（[`values_parse`] が使う）。

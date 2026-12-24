@@ -340,6 +340,19 @@ fn percents_follow_the_place() {
     assert_eq!(calc_value(b"calc(5%/1%)", 1), Some((1, 5.0, 0.0)));
     assert_eq!(calc_value(b"calc(50% + 0.1)", 1), None);
     assert_eq!(calc_value(b"calc(1/50%)", 1), None, "1/割合の型は、どの値でもない");
+    for (s, want) in [
+        ("calc(1px/50%)", 0.02),
+        ("calc((50% + 1px)/1px)", 51.0),
+        ("calc((1em + 2px)/50%)", 0.24),
+        ("sin(0%/1px)", 0.0),
+    ] {
+        assert_eq!(calc_value(s.as_bytes(), 1), Some((1, want, 0.0)), "{s}");
+    }
+    assert_eq!(calc_value(b"progress(1px + 2%,1px + 1%,3px + 3%)", 1), Some((1, 0.25, 0.0)));
+    assert_eq!(calc_value(b"calc(atan2(1px + 1%,1px + 1%)/90deg)", 1), Some((1, 0.5, 0.0)));
+    for s in ["calc(1px/1%*1%)", "calc(1%*1%)", "calc(1px*1px/1%)", "calc(1px/1deg)", "progress(1%,0px,3px)"] {
+        assert!(!calc_value(s.as_bytes(), 1).is_some_and(|v| v.0 == 1 || v.0 == 3), "{s}");
+    }
 }
 
 /// 払う手間は、見積もりで数える「1 バイト 72 単位」（`cost` の式）を超えない。
