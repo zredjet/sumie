@@ -12,9 +12,9 @@ use super::*;
 /// 理由つきの違いでも、画面でこれ以上（px）なら、測り直す。
 pub(super) const WIDE: f64 = 1.0;
 
-/// 可変の書体の軸を動かす宣言。
-const MOVES: [&str; 6] =
-    ["font", "font-variation-settings", "font-weight", "font-stretch", "font-style", "font-optical-sizing"];
+/// 可変の書体の軸を動かす宣言（`font` は、大きさと書体の並びだけを残す：[`still`]）。
+const MOVES: [&str; 5] =
+    ["font-variation-settings", "font-weight", "font-stretch", "font-style", "font-optical-sizing"];
 
 /// 測り直す文の、書体の減らし方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -211,20 +211,25 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             let found = || (0..w.chars.len() as u32).filter(|&i| marks[i as usize]);
             vec![(made(&|e| change_chars(e, &w, found(), Some('n'))), t.faces)]
         }
-        // 倍率を残して、2 つ目からの書体と、軸の値と、合成するかどうかの変わる太さを抜いた文と、書体を残して、倍率を抜いた文
+        // 倍率を残して、2 つ目からの書体と、軸の値と、合成するかどうかの変わる太さを抜いた文と、書体を残して、倍率を抜いた文。初めの文が元と
+        // 同じなら（初めの書体が、色の表か、自動で動く `opsz` を持つ）、倍率の残る文がなくなるので、書体を固定する
         Reason::Adjusted => {
-            let light = made(&|e| each(e, &|e| e.css.retain(|c| c.0 == "font" || !MOVES.contains(&c.0.as_str()))));
-            vec![(first(&light)?, least), (unadjusted(s), t.faces)]
+            let light = made(&|e| each(e, &still));
+            let mut kept = (first(&light)?, least);
+            if kept.0.svg() == s.svg() {
+                kept = (fewer(fonts, &light, Faces::Fixed)?, Faces::Fixed);
+            }
+            vec![kept, (unadjusted(s), t.faces)]
         }
         // 軸を既定の値に戻す（`system-ui` の `opsz` の既定は 28 で、書かなければ文字の大きさになる）
         Reason::Varied => {
             let fixed = [("font-optical-sizing", "none"), ("font-variation-settings", "'opsz' 28")];
             let (name, value) = fixed[usize::from(system)];
-            let still = |e: &mut Elem| {
-                each(e, &|e| e.css.retain(|c| !MOVES.contains(&c.0.as_str())));
+            let default = |e: &mut Elem| {
+                each(e, &still);
                 e.declare(name, value);
             };
-            vec![(made(&still), t.faces)]
+            vec![(made(&default), t.faces)]
         }
         Reason::Halved => {
             let mut out = to_n(&only(&|c| c.offset[0] != 0.0));
@@ -246,6 +251,29 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             vec![(to_n(&found), t.faces)]
         }
     })
+}
+
+/// 軸を動かす宣言を抜く。
+fn still(e: &mut Elem) {
+    e.css.retain(|c| !MOVES.contains(&c.0.as_str()));
+    for (_, font) in e.css.iter_mut().filter(|c| c.0 == "font") {
+        if let Some([_, size, list]) = font_parts(font) {
+            *font = format!("{size} {list}");
+        }
+    }
+}
+
+/// 書体の並び（`font-family` の属性と宣言・まとめて書く `font`）を替える。
+fn relist(e: &mut Elem, change: &dyn Fn(&str) -> String) {
+    let css = e.css.iter_mut().filter(|c| c.0 == "font-family").map(|c| &mut c.1);
+    for list in e.families.iter_mut().chain(css) {
+        *list = change(list);
+    }
+    for (_, font) in e.css.iter_mut().filter(|c| c.0 == "font") {
+        if let Some([before, size, list]) = font_parts(font) {
+            *font = format!("{before} {size} {}", change(list)).trim_start().into();
+        }
+    }
 }
 
 /// `font-size-adjust` を抜いた文。
@@ -345,25 +373,20 @@ fn fewer(fonts: &Fonts, s: &Sample, faces: Faces) -> Result<Sample, String> {
     let mut out = s.clone();
     if faces == Faces::Fixed {
         let system = fonts.kinds.is_empty();
+        let fixed = if system { "Helvetica" } else { "'Noto Sans'" };
         each(&mut out.root, &|e| {
             (e.families, e.face) = (None, None);
-            e.css.retain(|c| !MOVES.contains(&c.0.as_str()) && c.0 != "font-family");
+            e.css.retain(|c| c.0 != "font-family");
+            still(e);
+            relist(e, &|_| fixed.into());
         });
-        out.root.families = Some(if system { "Helvetica" } else { "'Noto Sans'" }.into());
+        out.root.families = Some(fixed.into());
         // Helvetica は、奇数の組の値を持つ
         if system {
             no_pairs(&mut out.root);
         }
     } else {
-        each(&mut out.root, &|e| {
-            let css = e.css.iter_mut().filter(|c| c.0 == "font-family").map(|c| &mut c.1);
-            for list in e.families.iter_mut().chain(css) {
-                *list = main_family(fonts, list).into();
-            }
-            for (_, font) in e.css.iter_mut().filter(|c| c.0 == "font") {
-                font.truncate(font.split(',').next().map_or(0, |first| first.trim_end().len()));
-            }
-        });
+        each(&mut out.root, &|e| relist(e, &|list| main_family(fonts, list).into()));
     }
     let w = out.walk()?;
     let others = others(fonts, &w, &lay(fonts, &w, out.matrix)?, &with_n(&out, &w, None)?, out.matrix)?;
@@ -380,7 +403,7 @@ fn main_family<'a>(fonts: &Fonts, list: &'a str) -> &'a str {
         let s = Sample { name: String::new(), root, matrix, transform: None, precise: false, aim: None };
         let cells = s.walk().and_then(|w| lay(fonts, &w, s.matrix));
         let name = family.trim_matches(['\'', '"']);
-        cells.is_ok_and(|c| fonts.kinds.get(c[0].face as usize).is_none_or(|k| k.0 == name))
+        cells.is_ok_and(|c| fonts.kinds.get(c[0].face as usize).is_none_or(|k| k.family == name))
     };
     families().find(own).or(families().next()).unwrap_or(list)
 }
@@ -412,7 +435,7 @@ pub(super) fn replaced(
     Ok(cells.iter().filter(odd).copied().collect())
 }
 
-/// 要素の `font-family` に書いたどの書体でも描かないまとまり（書いた書体は、`n` を 1 つずつの書体で描いて見分ける）。
+/// 要素の書体の並びに書いたどの書体でも描かないまとまり（書いた書体は、`n` を 1 つずつの書体で描いて見分ける）。
 pub(super) fn unlisted(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]) -> Result<Vec<TextCell>, String> {
     let mut left = cells.to_vec();
     let mut before = String::new();
@@ -428,17 +451,15 @@ pub(super) fn unlisted(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]
 }
 
 /// 全部の字を `n` にした文。`only` があれば、書体の並びの、その番号の 1 つ（足りなければ終わりの 1 つ）だけにする。
-fn with_n(s: &Sample, w: &Walked, only: Option<usize>) -> Result<Sample, String> {
+pub(super) fn with_n(s: &Sample, w: &Walked, only: Option<usize>) -> Result<Sample, String> {
     let mut out = s.clone();
     change_chars(&mut out.root, w, 0..w.chars.len() as u32, Some('n'));
     if let Some(at) = only {
-        each(&mut out.root, &|e| {
-            let css = e.css.iter_mut().filter(|c| c.0 == "font-family").map(|c| &mut c.1);
-            for list in e.families.iter_mut().chain(css) {
-                let names: Vec<&str> = list.split(',').map(str::trim).collect();
-                *list = names[at.min(names.len() - 1)].into();
-            }
-        });
+        let one = |list: &str| {
+            let names: Vec<&str> = list.split(',').map(str::trim).collect();
+            names[at.min(names.len() - 1)].into()
+        };
+        each(&mut out.root, &|e| relist(e, &one));
     }
     Ok(out)
 }

@@ -366,7 +366,13 @@ fn an_adjusted_gap_is_found_beside_axes_and_other_faces() {
     // システムの書体と同じく、並びのどれの書体かが分からない
     let mut system = Fonts::embedded().unwrap();
     system.kinds.clear();
+    // 初めの書体が、自動の `opsz` か色の表を持つと、書体を減らしても、同じ文のまま
+    let alone = |family: &str, text: &str| {
+        format!("{head} font-family=\"'{family}'\" style=\"font-size-adjust:0.7\">{text}</text>")
+    };
     let cases = [
+        (&web, alone("Roboto Flex", "AVTo"), Some(Reason::Adjusted)),
+        (&web, alone("Noto Znamenny Musical Notation", "\u{1cf50}\u{1cf51}\u{1cf60}"), Some(Reason::Adjusted)),
         (&web, flex, Some(Reason::Adjusted)),
         (&web, two.clone(), Some(Reason::Adjusted)),
         (&system, two, Some(Reason::Adjusted)),
@@ -547,7 +553,7 @@ fn a_color_font_reaches_the_edge_earlier() {
     let (far, count) = found(&fonts);
     assert!(far > 0.006 && far < 0.03, "{far}");
     assert_eq!(count, 1);
-    fonts.kinds.iter_mut().for_each(|k| k.1 = false);
+    fonts.kinds.iter_mut().for_each(|k| k.colored = false);
     assert_eq!(found(&fonts).1, 0);
 }
 
@@ -802,6 +808,107 @@ fn only_the_free_widths_are_fitted() {
     assert_eq!(fitted(&fonts, &s, &d, &found).unwrap(), Fit::Unsure);
 }
 
+/// 書体を固定しても同じ理由が残る文は、合わない文に数える。
+#[test]
+fn a_reason_left_after_everything_is_an_error() {
+    let fonts = Fonts::embedded().unwrap();
+    let s = read(ONE, "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Sans'\">A\u{d55c}V</text>");
+    // 代わりの書体の字が広い
+    let grown = |cells: &mut [TextCell], w: &Walked| {
+        if w.chars[1] == 'n' {
+            return;
+        }
+        cells[1].to += 5.0;
+        (cells[2].from, cells[2].to) = (cells[2].from + 5.0, cells[2].to + 5.0);
+    };
+    assert_eq!(settle(&fonts, &s, &grown), (Some(Reason::Fallback), false));
+    let last = Retry { s, done: vec![Reason::Fallback], faces: Faces::Fixed };
+    let mut measure = |all: &[&Sample]| Ok(all.iter().map(|s| drawn(&fonts, s, &grown)).collect());
+    let left = dig(&fonts, vec![last], &mut measure).unwrap().left;
+    assert_eq!(left.len(), 1);
+}
+
+/// 太さと傾きは、まとめて書く `font` に書いてあっても、その書体を埋め込む。
+#[test]
+fn styled_faces_are_embedded_for_a_shorthand() {
+    let fonts = Fonts::embedded().unwrap();
+    let of = |css: &str| fonts.head(&format!("<text style=\"{css}\">a</text>")).len();
+    assert!(of("font:bold 20px 'Noto Sans'") > of("font-size:20px;font-family:'Noto Sans'"));
+}
+
+/// まとめて書く `font` は、大きさの前・大きさと行の高さ・書体の並びに分けて読む。
+#[test]
+fn a_font_shorthand_is_split() {
+    let cases = [
+        ("20px Helvetica,'Hiragino Sans'", Some(["", "20px", "Helvetica,'Hiragino Sans'"])),
+        ("italic 550 1.5em/1.2 'Noto Sans', serif", Some(["italic 550", "1.5em/1.2", "'Noto Sans', serif"])),
+        ("oblique 10deg 20px / 1.2 A", Some(["oblique 10deg", "20px / 1.2", "A"])),
+        ("20px/ 1.2 A", Some(["", "20px/ 1.2", "A"])),
+        ("20px /1.2 A", Some(["", "20px /1.2", "A"])),
+        ("bold x-large A B", Some(["bold", "x-large", "A B"])),
+        ("caption", None),
+        ("bold 20px", None),
+        ("550 A", None),
+    ];
+    for (value, parts) in cases {
+        assert_eq!(font_parts(value), parts, "{value}");
+    }
+    let of = |style: &str| {
+        read_file(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><text style=\"{style}\">a</text></svg>"))
+    };
+    assert!(of("font:20px 'Noto Sans'").is_ok() && of("font:caption").is_err());
+}
+
+/// `font` に書いた並びの書体も、並びに書いた書体。
+#[test]
+fn a_shorthand_lists_its_faces() {
+    let mut system = Fonts::embedded().unwrap();
+    system.kinds.clear();
+    let kana = |c: &TextCell, w: &Walked| if w.chars[c.chars[0] as usize] == '\u{3042}' { 5.0 } else { 0.0 };
+    for list in ["font-family:'Noto Mono','Mplus 1p';font-size:20px", "font:20px 'Noto Mono','Mplus 1p'"] {
+        let s = read(ONE, &format!("<text x=\"20\" y=\"40\" style=\"{list};font-size-adjust:0.6\">A\u{3042}V</text>"));
+        let d = drawn_wide(&system, &s, &kana, &as_is);
+        assert!(matches!(judge(&system, &s, &d).unwrap(), Verdict::Bad(..)), "{list}");
+    }
+}
+
+/// `font-size-adjust` で大きさの違ってよい書体：埋め込んだ書体では自動の `opsz` を持つもの、システムの書体では、合成した太字の `system-ui`。
+#[test]
+fn an_adjusted_size_may_differ() {
+    let web = Fonts::embedded().unwrap();
+    let mut system = Fonts::embedded().unwrap();
+    system.kinds.clear();
+    system.names.fill(".sfns-regular".into());
+    let free = |fonts: &Fonts, family: &str, css: &str| {
+        let text = format!("<text font-size=\"14\" font-family=\"'{family}'\" style=\"{css}\">ab</text>");
+        let w = read(ONE, &text).walk().unwrap();
+        lay(fonts, &w, ONE).unwrap().iter().all(|c| unlike(fonts, &w, c))
+    };
+    let adjust = "font-size-adjust:0.6";
+    assert!(free(&web, "Roboto Flex", adjust));
+    assert!(!free(&web, "Roboto Flex", &format!("{adjust};font-optical-sizing:none")));
+    assert!(!free(&web, "Roboto Flex", "") && !free(&web, "Noto Sans", adjust));
+    assert!(free(&system, "Noto Sans", &format!("{adjust};font-weight:550")));
+    assert!(
+        !free(&system, "Noto Sans", &format!("{adjust};font-weight:600"))
+            && !free(&system, "Noto Sans", "font-weight:550")
+    );
+}
+
+/// Chrome の読まない属性は、`style` に書き替えずに断る。
+#[test]
+fn attributes_chrome_does_not_read_are_refused() {
+    let of = |k: &str, v: &str| {
+        read_file(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><text {k}=\"{v}\">a</text></svg>")).is_ok()
+    };
+    for (k, v) in [("font-weight", "700"), ("font-variant", "small-caps"), ("fill", "red"), ("letter-spacing", "2")] {
+        assert!(of(k, v), "{k}");
+    }
+    for (k, v) in [("font-kerning", "none"), ("font-size-adjust", "0.6"), ("white-space", "pre"), ("font", "20px A")] {
+        assert!(!of(k, v), "{k}");
+    }
+}
+
 /// 測り直す文は、理由ごとに、元を 1 つずつ抜いたもの：どの抜き方も欠けず、ほかの字と宣言は残る。
 #[test]
 fn every_way_takes_out_one_cause() {
@@ -814,7 +921,7 @@ fn every_way_takes_out_one_cause() {
     // 理由・行列・文・抜いた文の全部
     let glyphs = "lengthAdjust=\"spacingAndGlyphs\"";
     let off = "font-kerning:none;font-variant-ligatures:none;text-spacing-trim:space-all;";
-    let cases: [(Reason, [f64; 4], String, Vec<String>); 17] = [
+    let cases: [(Reason, [f64; 4], String, Vec<String>); 20] = [
         (
             Reason::Matrix,
             [0.3, 0.0, 0.0, 1.7],
@@ -927,6 +1034,32 @@ fn every_way_takes_out_one_cause() {
                 "<text style=\"font-size-adjust:0.6;\" font-family=\"'Roboto Flex'\">An</text>".into(),
                 format!("<text style=\"{axes};\" {flex}>A&#x3042;</text>"),
             ],
+        ),
+        // 書体を減らしても同じ文なら、倍率を残したまま、書体を固定する
+        (
+            Reason::Adjusted,
+            ONE,
+            "<text style=\"font-size-adjust:0.6;\" font-family=\"'Roboto Flex'\">AV</text>".into(),
+            vec![
+                "<text style=\"font-size-adjust:0.6;\" font-family=\"'Noto Sans'\">AV</text>".into(),
+                "<text font-family=\"'Roboto Flex'\">AV</text>".into(),
+            ],
+        ),
+        // まとめて書く `font` は、大きさと並びを残す
+        (
+            Reason::Adjusted,
+            ONE,
+            "<text style=\"font:550 20px/2 'Roboto Flex','Mplus 1p';font-size-adjust:0.6;\">A&#x3042;</text>".into(),
+            vec![
+                "<text style=\"font:20px/2 'Roboto Flex';font-size-adjust:0.6;\">An</text>".into(),
+                "<text style=\"font:550 20px/2 'Roboto Flex','Mplus 1p';\">A&#x3042;</text>".into(),
+            ],
+        ),
+        (
+            Reason::Varied,
+            ONE,
+            "<text style=\"font:550 20px 'Roboto Flex','Mplus 1p';\">A&#x3042;</text>".into(),
+            vec!["<text style=\"font:20px 'Roboto Flex','Mplus 1p';font-optical-sizing:none;\">A&#x3042;</text>".into()],
         ),
         // 要素ごとの軸の値も
         (

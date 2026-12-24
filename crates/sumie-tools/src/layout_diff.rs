@@ -62,10 +62,18 @@ struct Fonts {
     names: Vec<String>,
     /// 書体ごとの、`kern` か `kerx` の表を持つか
     paired: Vec<bool>,
-    /// 埋め込む書体ごとの、家の名前・色の表（`COLR`）を持つか（システムの書体では空）
-    kinds: Vec<(String, bool)>,
+    /// 埋め込む書体ごとの性質（システムの書体では空）
+    kinds: Vec<Kind>,
     /// 埋め込む書体：家の名前・ふつうの太さの立体か・`@font-face`
     web: Vec<(String, bool, String)>,
+}
+
+/// 埋め込む書体の性質：家の名前と、色の表（`COLR`）・`opsz` の軸を持つか。
+#[derive(Debug, Clone, Default)]
+struct Kind {
+    family: String,
+    colored: bool,
+    optical: bool,
 }
 
 impl Fonts {
@@ -82,11 +90,16 @@ impl Fonts {
             let plain = !["Black", "Bold", "Italic", "Light", "Thin"].iter().any(|n| face.post_script.ends_with(n));
             let css = format!("<style>{}</style>", face.css());
             if let Some(at) = fonts.names.iter().position(|n| *n == face.post_script.to_ascii_lowercase()) {
-                fonts.kinds[at] = (face.family.clone(), has_table(&bytes, 0, b"COLR"));
+                let axes = table(&bytes, 0, b"fvar").unwrap_or_default();
+                fonts.kinds[at] = Kind {
+                    family: face.family.clone(),
+                    colored: table(&bytes, 0, b"COLR").is_some(),
+                    optical: axes.windows(4).any(|tag| tag == b"opsz"),
+                };
             }
             fonts.web.push((face.family, plain, css));
         }
-        if let Some(at) = fonts.kinds.iter().position(|k| k.0.is_empty()) {
+        if let Some(at) = fonts.kinds.iter().position(|k| k.family.is_empty()) {
             return Err(format!("書体 {} の家の名前が分からない", fonts.names[at]));
         }
         Ok(fonts)
@@ -123,33 +136,32 @@ impl Fonts {
         let paired = |face| {
             let at = font_face_info(&set, face)?;
             let bytes = (*sources.get(at.source as usize)?.data).as_ref();
-            Some(has_table(bytes, at.index, b"kern") || has_table(bytes, at.index, b"kerx"))
+            Some([b"kern", b"kerx"].iter().any(|tag| table(bytes, at.index, tag).is_some()))
         };
         let paired = (0..names.len()).map(|face| paired(face).unwrap_or(false)).collect();
         Ok(Fonts { set, style, names, paired, kinds: Vec::new(), web: Vec::new() })
     }
 
     fn colored(&self, c: &TextCell) -> bool {
-        self.kinds.get(c.face as usize).is_some_and(|k| k.1)
+        self.kinds.get(c.face as usize).is_some_and(|k| k.colored)
     }
 
     /// 文書の中身 `body` が使う書体の、読ませ方。
     fn head(&self, body: &str) -> String {
-        let styled = ["font-weight", "font-style"].iter().any(|k| body.contains(k));
+        let styled = ["font-weight", "font-style", "font:"].iter().any(|k| body.contains(k));
         let used = |family: &str, plain: bool| body.contains(family) && (plain || styled);
         self.web.iter().filter(|w| used(&w.0, w.1)).map(|w| w.2.as_str()).collect()
     }
 }
 
-/// 書体のファイルの `index` 番目の書体が、表 `tag` を持つか。
-fn has_table(bytes: &[u8], index: u32, tag: &[u8; 4]) -> bool {
+/// 書体のファイルの `index` 番目の書体の、表 `tag`。
+fn table<'a>(bytes: &'a [u8], index: u32, tag: &[u8; 4]) -> Option<&'a [u8]> {
     let word = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize);
-    let start = if bytes.starts_with(b"ttcf") { word(12 + 4 * index as usize) } else { Some(0) };
-    let found = start.and_then(|at| {
-        let count = word(at + 2)? & 0xffff;
-        Some(bytes.get(at + 12..)?.as_chunks::<16>().0.iter().take(count).any(|r| r.starts_with(tag)))
-    });
-    found.unwrap_or(false)
+    let start = if bytes.starts_with(b"ttcf") { word(12 + 4 * index as usize)? } else { 0 };
+    let count = word(start + 2)? & 0xffff;
+    let at = (0..count).map(|i| start + 12 + 16 * i).find(|&at| bytes.get(at..at + 4) == Some(tag))?;
+    let from = word(at + 8)?;
+    bytes.get(from..from + word(at + 12)?)
 }
 
 /// 要素 1 つに書いたもの。
@@ -1041,9 +1053,47 @@ fn has_rules(n: Node<'_, '_>) -> bool {
 /// `style` に書いても、[`Elem`] の欄に読む宣言（位置の属性の名前などは、`style` では効かないので、そのまま写す）。
 const CSS: [&str; 6] = ["font-size", "letter-spacing", "word-spacing", "text-anchor", "font-family", "white-space"];
 
+/// 属性で書いても `style` と同じに効く宣言（[`Elem`] の欄に読むもののほか）。Chrome は、`font-kerning`・`font-size-adjust`・`white-space` などの
+/// 属性を読まない。
+const ATTRS: [&str; 10] = [
+    "font-style",
+    "font-weight",
+    "font-stretch",
+    "font-variant",
+    "text-rendering",
+    "direction",
+    "display",
+    "visibility",
+    "fill",
+    "stroke",
+];
+
+/// まとめて書く `font` の値の、大きさの前（太さ・傾きなど）・大きさと行の高さ・書体の並び。その形でなければ `None`。
+fn font_parts(value: &str) -> Option<[&str; 3]> {
+    const SIZES: [&str; 5] = ["small", "medium", "large", "smaller", "larger"];
+    let words = || value.split_ascii_whitespace().map(|v| (v.as_ptr() as usize - value.as_ptr() as usize, v));
+    let sized = |v: &str| {
+        let v = v.split('/').next().unwrap_or(v);
+        let unit = v.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+'));
+        let angle = ["deg", "grad", "rad", "turn"].contains(&unit);
+        SIZES.contains(&v.rsplit('-').next().unwrap_or(v)) || unit.len() < v.len() && !unit.is_empty() && !angle
+    };
+    let (from, size) = words().find(|&(_, v)| sized(v))?;
+    let after = |at: usize| words().find(|w| w.0 >= at);
+    let mut to = from + size.len();
+    let slash = after(to).filter(|w| w.1.starts_with('/'));
+    to = slash.map_or(to, |w| w.0 + w.1.len());
+    // 斜線の後ろの空白の次も、行の高さ
+    if value[..to].ends_with('/') {
+        to = after(to).map(|w| w.0 + w.1.len())?;
+    }
+    let list = value[to..].trim();
+    (!list.is_empty()).then(|| [value[..from].trim(), &value[from..to], list])
+}
+
 /// 書いてある SVG の `text` を読む。位置・大きさ・間・寄せ・書体・空白の書き方は [`Elem`] の欄に、ほかの宣言はそのまま持つ。先祖からは、変形
 /// （`viewBox` の倍率も）と `text-rendering` だけを読む（`--list` の印字をそのまま読める）。数でない値は、書いてあるまま写す。読み落とすと別の文に
-/// なるもの（規則のある `<style>`・`use`・知らない要素と先祖の宣言・割合の位置など）があれば、断る。
+/// なるもの（規則のある `<style>`・`use`・知らない要素と先祖の宣言・Chrome の読まない属性・割合の位置など）があれば、断る。
 fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
     fn elem(n: Node<'_, '_>) -> Result<Elem, String> {
         let mut e = Elem::default();
@@ -1065,6 +1115,9 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
             }
             // あとの宣言が、前の宣言と属性に勝つ
             e.css.retain(|c| one(v).is_err() || c.0 != k);
+            if !css && k == "white-space" {
+                return Err(format!("{k} の属性は読めない"));
+            }
             match (k, one(v)) {
                 ("textLength" | "x" | "y" | "dx" | "dy", _) if v.contains('%') => return odd(),
                 ("textLength", Ok(v)) => e.length = Some(v),
@@ -1095,6 +1148,9 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
                             Err(()) => e.attrs.push((k.into(), v.replace('"', "'"))),
                         }
                     }
+                    None if !css && !ATTRS.contains(&k) && !CSS.contains(&k) => {
+                        return Err(format!("{k} の属性は読めない"));
+                    }
                     None => e.css.push((k.into(), v.replace('"', "'"))),
                 },
             }
@@ -1107,7 +1163,7 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
             put(k, v, true)?;
         }
         if as_is {
-            if style.contains('!') {
+            if style.contains('!') || parts.iter().any(|d| d.0 == "font" && font_parts(d.1).is_none()) {
                 return Err(format!("style の値 {style} は読めない"));
             }
             e.css.extend(parts.iter().map(|(k, v)| ((*k).into(), v.replace('"', "'"))));
@@ -1227,8 +1283,9 @@ enum Reason {
     Colored,
     /// `font-size-adjust` の倍率：`font-family` に書いた 2 つ目からの書体は、システムの書体なら主な書体の寸法、ウェブの書体なら自分の寸法で決まる。
     /// sumie はシステムの書体の決まりなので、埋め込んだ書体では、2 つ目からの書体の字と、大きさを切り捨てる [`Reason::Colored`] の書体の字がずれる。
-    /// 太さ 501〜599 も、ウェブの書体では太字に合成し（x の高さが変わる）、システムの書体では合成しない。システムの書体（`--fonts system`）では、書体の
-    /// 寸法の終わりの桁で、掛けたあとの大きさの切り捨てが 0.01 px 変わる分だけを許す
+    /// 太さ 501〜599 も、ウェブの書体では太字に合成し（x の高さが変わる）、システムの書体では `system-ui` でだけ合成する（sumie はしない。ADR-224
+    /// (5)）。自動の `opsz` は、ウェブの書体では倍率を掛けたあとの大きさで決まる。システムの書体（`--fonts system`）では、ほかに、書体の寸法の終わりの
+    /// 桁で、掛けたあとの大きさの切り捨てが 0.01 px 変わる分と、可変の書体の送りで決まる倍率（`ch-width`・`ic-width`）の丸めの分だけを許す
     Adjusted,
     /// 1 文だけの文書で測れば合う：Chrome は、同じ文書のほかの文が作った、ごく近い大きさの書体を使い回す
     Neighbor,
@@ -1828,12 +1885,17 @@ fn limits(fonts: &Fonts, s: &Sample, w: &Walked, d: &DomText, matrix: [f64; 4]) 
     Ok(out)
 }
 
-/// `font-size-adjust` の倍率を、Chrome が掛けないことのあるまとまりか（埋め込んだ書体）。
+/// `font-size-adjust` を書いた所の、Chrome の幅が違ってよいまとまりか：埋め込んだ書体では、色の表か `opsz` の軸を持つもの・2 つ目からのもの・
+/// 太さ 501〜599 のもの。システムの書体では、`system-ui` の 501〜599（Chrome は、太字に合成した字で x の高さを測ることがある）。
 fn unlike(fonts: &Fonts, w: &Walked, c: &TextCell) -> bool {
     let set = &w.spans[w.owners[c.chars[0] as usize] as usize].set;
-    let first = |k: &(String, bool)| set.families.first().is_some_and(|f| f.0 == k.0);
     let bold = set.weight > 500.0 && set.weight < 600.0;
-    set.values.adjust.0 != 0 && fonts.kinds.get(c.face as usize).is_some_and(|k| k.1 || !first(k) || bold || c.varied)
+    let own = |k: &Kind| {
+        let first = set.families.first().is_some_and(|f| f.0 == k.family);
+        k.colored || !first || bold || c.varied || k.optical && !set.values.fixed_optical
+    };
+    let ui = || bold && fonts.names[c.face as usize].starts_with(".sfns-");
+    set.values.adjust.0 != 0 && if fonts.kinds.is_empty() { ui() } else { own(&fonts.kinds[c.face as usize]) }
 }
 
 /// `font-size-adjust` を書いた所の、並びに書いていない書体で補った字（システムの書体。埋め込んだ書体では、[`unlike`] で見る）。
