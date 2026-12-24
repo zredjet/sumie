@@ -303,16 +303,38 @@ fn root_sizes() {
         ("width='var(--w)' viewBox='0 0 10 20' style='--w:70px'", Some((70.0, 140.0))),
         // 書き方の壊れた値は、書いていないのと同じ
         ("width='var(w)' height='50' viewBox='0 0 10 20'", Some((25.0, 50.0))),
-        // 使うときに壊れた値・親の大きさに依る値・負の値は 0
-        ("width='var(--n)' height='30'", None),
-        ("width='var(--n)' height='30' viewBox='0 0 10 20'", None),
-        ("width='var(--n,50%)' height='30' viewBox='0 0 10 20'", None),
-        ("width='var(--n,10vw)' height='30'", None),
+        // 親の大きさに依る値は、直に書いたのと同じに viewBox から
+        ("width='var(--n,100%)' height='var(--n,100%)' viewBox='0 0 10 20'", Some((10.0, 20.0))),
+        ("width='var(--n,50%)' height='30' viewBox='0 0 10 20'", Some((5.0, 30.0))),
+        ("width='var(--n,10vw)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='var(--n,0%)' height='30' viewBox='0 0 10 20'", None),
+        // 使うときに壊れた値・読めない値・負の値は、書いていないのと同じ
+        ("width='var(--n)' height='var(--n)' viewBox='0 0 10 20'", Some((10.0, 20.0))),
+        ("width='var(--n)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='30' height='var(--n)' viewBox='0 0 10 20'", Some((30.0, 60.0))),
+        ("width='var(--n,auto)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='var(--n,red)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='var(--n,-50%)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='var(--n,-40px)' height='30' viewBox='0 0 10 20'", Some((15.0, 30.0))),
+        ("width='var(--n,0)' height='30' viewBox='0 0 10 20'", None),
         ("width='var(--n,-40px)' height='30'", None),
         ("width='var(--n,red)' height='30'", None),
         ("width='30' height='var(--n)'", None),
     ] {
         assert_eq!(root_size(at, ""), want, "{at}");
+    }
+    // 展開した値は、直に書いたのと同じ大きさ（viewBox がなければ中身で決める）
+    for v in ["100%", "50%", "10vw", "3dvh", "2em", "1cm", "7", "auto", "red", "1px 2px"] {
+        for rest in ["height='30'", "height='30' viewBox='0 0 10 20'", "viewBox='0 0 10 20'", "height='50%'", ""] {
+            let body = "<rect width='40%' height='9'/>";
+            let sizes = [format!("width='{v}'"), format!("width='var(--n,{v})'")].map(|w| {
+                let src = format!("<svg xmlns='http://www.w3.org/2000/svg' {w} {rest}>{body}</svg>");
+                let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+                let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+                t.pixel_size(1.0).unwrap()
+            });
+            assert_eq!(sizes[0], sizes[1], "{v} {rest}");
+        }
     }
     // `@media` は、決まる前の大きさ（0 × 0）で照らす
     let media = |q: &str| {

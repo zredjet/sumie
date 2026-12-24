@@ -61,24 +61,22 @@ impl SizeRule {
 }
 
 /// 根の幅と高さの、`var()` を展開した値（`var()` でないか書き方の壊れた属性は None：属性の値を読む）。
-pub(crate) type VarSides = [Option<f64>; 2];
+pub(crate) type VarSides = [Option<Dim>; 2];
 
 /// 幅か高さの属性：絶対の大きさ、割合、なしか壊れた値。
-enum Dim {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Dim {
     Abs(f64),
     Pct(f64),
     No,
 }
 
-/// `var()` を展開した幅か高さ `v`（根の文字の大きさは `font_size`）。Chrome は、親の大きさに依る値（%・vw など）と負の値を 0 とする
-/// （Chrome 159 で測った）。
-pub(crate) fn var_side(v: &[u8], font_size: f64, budget: &Budget<'_>) -> Result<f64, Error> {
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
-    let px = vals.length(true)?.and_then(|l| match side(&l, font_size) {
-        Dim::Abs(x) if x > 0.0 => Some(x),
-        _ => None,
-    });
-    Ok(px.unwrap_or(0.0))
+/// `var()` を展開した幅か高さ `v`（使うときに壊れた値なら None。根の文字の大きさは `font_size`）。直に書いた値と同じに決め、壊れた値・
+/// 読めない値・負の値は書いていないのと同じ。Chrome 159 は、大きさを渡さない `<img>` では 0 にする形があるが、大きさを渡せばどれも描く。
+pub(crate) fn var_side(v: Option<&[u8]>, font_size: f64, budget: &Budget<'_>) -> Result<Dim, Error> {
+    let Some(v) = v else { return Ok(Dim::No) };
+    let l = Values::new(v, Span::new(0, v.len()), budget_ref(budget)).length(true)?;
+    Ok(l.filter(|l| l.value >= 0.0).map_or(Dim::No, |l| side(&l, font_size)))
 }
 
 /// 幅か高さの長さ（px）。em・ex などは `font_size` で解く。
@@ -108,9 +106,9 @@ pub(crate) fn size_rule(
     if root.ns != NS_SVG || root.local.of(input) != b"svg" {
         return Ok(SizeRule::Content(CONTENT_SIZED_VIEWPORT, false));
     }
-    let len = |name: &[u8], var: Option<f64>| -> Result<Dim, Error> {
-        if let Some(x) = var {
-            return Ok(Dim::Abs(x));
+    let len = |name: &[u8], var: Option<Dim>| -> Result<Dim, Error> {
+        if let Some(d) = var {
+            return Ok(d);
         }
         let Some(a) = doc.find_attr(input, root, NS_NONE, name, budget)? else { return Ok(Dim::No) };
         let (buf, span) = attr_buf(doc, input, a);

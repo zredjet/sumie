@@ -351,7 +351,9 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   中身（`style::subst::copies`）は、参照先に `var()` があり、受け継ぐ組が書いた場所と違うときだけ、指定の並びの写しを影の木と
   同じ形で作る（写した節は `Limits::instances` で抑える。いまの道の上にある参照先は写さない）。
   展開した `clip-path`・`mask`・`filter` の並びは、種類と参照先が同じなら 1 つにまとめる（`doc::refs`。使う回数の 2 乗の辺を張らない）。根の `width`・`height` が `var()` の文書は、
-  表示の領域を 0 × 0 とみた根のカスケードを先に流して大きさを決める（`doc::size`）
+  表示の領域を 0 × 0 とみて文書の全体を 1 度照らし、根だけを展開して大きさを決めてから（`doc::size`）、ふつうのカスケードを流す
+  （照らす手間を 2 度払う）。`var()` があるかの印は、属性の値を読むバイトのついでに付ける（`xml::lex` の `CallMarks`。`(` の直前の
+  名前を escape を解いて照らす。手間は足さない）
 - use の中身の影の木（ADR-114 (8)。`style::shadow`）：文脈で当たり方の変わる規則（結合子か、兄弟の位置・`:root`・`:empty`・
   `:lang()` の擬似クラス）があるときだけ、読む段が use の参照先ごとに部分木を影の木として照らし直して `Styles` に持つ（照合の
   索引は 1 度だけ作り、範囲ごとに流す。影の根は親も兄弟もない影の根の子。影の木に残らない要素は部分木ごと飛ばす：
@@ -1856,7 +1858,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
 `mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・
-`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の
+`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`、`var()` の展開は
+`mutate_subst.rs`（素朴な実装と比べる。値は testkit の `var_gen` が作る）。種と回数を固定。`sumie-testkit` の
 ChaCha8）を持つ。
 
 ---

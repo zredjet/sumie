@@ -413,7 +413,8 @@ fn root_size(
     for (name, x) in SIDES.into_iter().zip(&mut vars) {
         let Some(s) = styles.length_row(xml::NONE, 0, name, budget)? else { continue };
         unsure |= s.pad[1] & DECL_UNSURE;
-        *x = Some(if s.wide == WIDE_NONE { var_side(s.value.of(bufs.of(s.src)), font, budget)? } else { 0.0 });
+        let value = (s.wide == WIDE_NONE).then(|| s.value.of(bufs.of(s.src)));
+        *x = Some(var_side(value, font, budget)?);
     }
     Ok(Some(RootSize { size: size_rule(doc, svg, font, vars, budget)?, unsure }))
 }
