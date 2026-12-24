@@ -29,8 +29,8 @@
 //! - 相手は 3 つ。`--against harfrust`：正と同じもの（上の確かめ用）。`--against hb`：手元の `hb-shape`（この道具の組み立て方＝書体の番号・文字の種類・言語・feature・まとまりの数え方が
 //!   合っているかの確かめ）。`--against sumie`：sumie の `fuzzing::shape_run`。
 //! - `--method ot`・`aat`（`--against sumie` だけ）：組版の方式を決めて照らす。使わない方の表を隠した書体（[`hide_tables`]）を両方に
-//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` には、
-//!   正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べず、`aat` で
+//!   渡し、入力は正規化も並べ替えもかからない字（[`PLAIN`]。結合の記号・見えない字・右から左の字を除く）だけにする。`ot` と
+//!   `auto` には、正規化で形の変わらない「字＋結合の記号」の並び（[`marked_texts`]）も足す。GPOS のない書体では、記号（送りが 0 の字形）のずれだけは比べず、`aat` で
 //!   `kerx` のない書体では、GDEF の記号の字形の送りとずれを比べない（どちらも、記号を形の大きさから置くのは組む本体。`auto` が比べる）。
 //! - 入力：書体の cmap にある字の乱数の並び（種つき。文字の種類ごと）と、言語ごとの短い文（書体が全部の字を持つものだけ）。
 //!   それぞれ、既定の feature と、カーニングなし・合字なしで組む。
@@ -538,7 +538,7 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
     out
 }
 
-/// 書体 1 つの入力：文と乱数の並び（`ot` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
+/// 書体 1 つの入力：文と乱数の並び（`ot` と `auto` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
 fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod, direction: Direction) -> Vec<Input> {
     let map = font.charmap();
     let (plain, marked) = (method != ShapeMethod::Auto, method != ShapeMethod::Aat);
@@ -994,6 +994,17 @@ mod tests {
         assert!(with(&["aat", "--direction", "rtl", "--against-direction", "ltr"]).unwrap_err().contains("違い"));
         for (method, direction) in [("ot", "rtl"), ("auto", "rtl"), ("aat", "ttb")] {
             assert!(with(&[method, "--direction", direction]).unwrap_err().contains("受け取らない"));
+        }
+    }
+
+    /// 方式を書体から選んでも（`auto`）、AAT の表を持つ自作の書体の全部と、OpenType の書体 1 つで、harfrust と同じ。
+    #[test]
+    fn chosen_methods_match_harfrust_on_the_test_fonts() {
+        const AAT_FONTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/aat");
+        for (fonts, filter) in [(AAT_FONTS, "SumieTestAAT"), (TEST_FONTS, "NotoSans-Regular")] {
+            let base = ["--fonts", fonts, "--filter", filter, "--base", "harfrust", "--against", "sumie"];
+            run(&args(&[&base[..], &["--method", "auto", "--random", "3", "--size", "13", "--jobs", "4"]].concat()))
+                .unwrap();
         }
     }
 

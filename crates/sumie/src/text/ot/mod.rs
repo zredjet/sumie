@@ -5,9 +5,8 @@
 //! 2. 区切りごとに、歩数の持ち分から [`Plan::steps`] を引く（計画を作ったときも、覚えに当たったときも）
 //! 3. 字形の並びを作り、[`Layout::classify`] で分類の旗を付ける
 //! 4. [`gsub::substitute`] → 送りを入れた位置を作る → [`gpos::Placing`]：`place` → この区切りで当てた GPOS に
-//!    `kern` がなければ `kern`（GPOS を当てない区切りでは、`place` を呼ばず、書体の GPOS に `kern` があっても呼ぶ） → `drop_mark_advances` → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。送りを変える段（`trak` など）は、`kern` の
-//!    後、`drop_mark_advances` の前：後に置くと、送りのない記号にも足してしまう。`finish` の後では、記号の位置がずれる。文字の種類によっては、
-//!    `drop_mark_advances` を `place` の前に呼ぶ（[`gpos::MarkWidths`]）
+//!    `kern` がなければ `kern`（GPOS を当てない区切りでは、`place` を呼ばず、書体の GPOS に `kern` があっても呼ぶ） → [`gpos::drop_marks`] → `drop_hidden`（見えない字の送りと横のずれを 0 に）→ `finish`。文字の種類によっては、
+//!    `drop_marks` を `place` の前に呼ぶ（[`gpos::MarkWidths`]）。`trak` は、ここでは送りに足さない（`text::shaped` の `RunGlyph::tracks`）
 //!
 //! 方式の選び方・既定の feature の組・字の正規化・見えない字の扱いは H が決め、ここは渡されたとおりに当てる。どの段も、歩数か字形の
 //! 数の頭打ちに当たれば、そこまでの字形と位置で終わる。左から右の横書きだけを作る（右から左と縦書きは M6）。
@@ -111,7 +110,7 @@ impl<'a> Layout<'a> {
     /// H が当てないと決める区切りがある）。`kern` は、この区切りの文字の種類と GSUB で選ばれた名前が `kern` 表を許すか
     /// （architecture.md §7.1。タイなどでは許さない。feature の値は見ない）。Apple の形の `kern` の交わる向きの副表は、HarfBuzz は数えるが、
     /// ここでは見ない（`text::shape` の `FaceParts::places_marks` が合わせる）。なければ、もとの字が結合の記号なら、GDEF の分類によらず
-    /// 送りを 0 にし、その分だけ左へずらす（[`gpos::Placing::drop_mark_advances`]）。
+    /// 送りを 0 にし、その分だけ左へずらす（[`gpos::drop_marks`]）。
     pub(crate) fn places_marks(&self, gpos: bool, kern: bool) -> bool {
         gpos && self.has(Side::Gpos) || kern && self.crosses
     }

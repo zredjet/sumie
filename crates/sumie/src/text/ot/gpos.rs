@@ -1,7 +1,7 @@
 //! GPOS：字形の位置（OpenType の「GPOS」の章）。型 1〜6 をここで当て、7・8 は [`super::context`]、9 は表の読みが開く。左から右の横書き
 //! だけ（右から左と縦書きは M6）。
 //!
-//! 順は [`Placing::place`]（計画の lookup を全部）→ [`Placing::kern`]（GPOS に `kern` がないとき）→ [`Placing::drop_mark_advances`]（結合の
+//! 順は [`Placing::place`]（計画の lookup を全部）→ [`Placing::kern`]（GPOS に `kern` がないとき）→ [`drop_marks`]（結合の
 //! 記号の送りを 0 に。するかは H が決める）→ [`Placing::drop_hidden`]（見えない字）→ [`Placing::finish`]（つなぎと記号の位置を、相手の
 //! 位置に足し込む）。記号の横の位置は「相手の原点からのずれ」で覚え、間の送りは最後に
 //! 引く：あとの lookup か 2 段目で送りが変わっても、記号は相手からずれない。縦の位置は、付けた時点の相手の位置で決める：あとの lookup で
@@ -54,7 +54,7 @@ pub(crate) struct MarkWidths {
     pub(crate) by_char: bool,
 }
 
-/// [`Placing::drop_mark_advances`] の中身（AAT の位置の決め方でも使う）。0 にした字形の番号を `dropped` に渡す。
+/// 結合の記号の送りを 0 にする（[`Placing::drop_mark_advances`] に書いた決まり。AAT の位置の決め方でも使う）。0 にした字形の番号を `dropped` に渡す。
 pub(crate) fn drop_marks(
     budget: &Budget<'_>,
     glyphs: &[Glyph],
@@ -186,7 +186,7 @@ impl<'g, 'b> Placing<'g, 'b> {
     /// 結合の記号の送りを 0 にする。どれを記号とみるかは、文字の種類で違う（[`MarkWidths`]）。`pull`（位置を決める表のない書体。
     /// `!`[`Layout::places_marks`]）なら、0 にした分だけ左へずらす：送りの中に描いてある記号を、前の字に重ねる。GDEF の記号は、並びの
     /// 始めのものも 0 にする（HarfBuzz を動かした結果と同じ）。ふつうは [`Placing::kern`] のあとに、文字の種類によっては
-    /// [`Placing::place`] の前に呼ぶ（[`MarkWidths`]）。
+    /// [`Placing::place`] の前に呼ぶ（[`MarkWidths`]）。組む本体は、0 にした字形の `trak` も落とすので、[`drop_marks`] を直に呼ぶ。
     pub(crate) fn drop_mark_advances(
         &mut self,
         budget: &Budget<'_>,
