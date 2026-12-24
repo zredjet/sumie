@@ -849,6 +849,13 @@ fn track_counts_treat_flags_and_joined_pictures_as_one() {
     assert_eq!(seen("\u{ff71}\u{ff9e}\u{ff71}\u{ff9f}\u{ff71}"), [true, false, true, false, true]);
     // 見えない字（空白の字形を幅 0 で描く）には足さない
     assert_eq!(seen("\u{2603}\u{200b}\u{2603}"), [true, false, true]);
+    // 1 字ずつ組む書体（絵の表がある）でも、前までの回数は区切りの頭から数える
+    let font = main("ab").table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat());
+    let set = font_set(&[font.table(b"sbix", sbix(3, &[vec![1, 2]]))]);
+    let counts = with(&one("abab", |s| s.size = 12.0), &set, |out| {
+        out.glyphs.as_slice().iter().map(|g| g.tracks).collect::<Vec<_>>()
+    });
+    assert_eq!(counts, [0, 1, 2, 3]);
 }
 
 /// `trak` の量は、書いた文字の大きさで決まる（`font-size-adjust` の倍率を掛ける前。Chrome 159 で、`system-ui` の 9・12・30 px の長さを測った）。
