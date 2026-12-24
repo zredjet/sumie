@@ -218,8 +218,8 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
   超えたらそれ以上当てはめずに続ける（ADR-34）
 - [ ] 試験用の AAT のフォントを作る（`gen-fonts`：写しを許すフォントに fontTools で `morx`・`kerx`・Apple の `kern`・`trak` を足す。
   作り方と出どころを `tests/fonts/` の一覧に書く。AAT の方式をすべてのターゲットのゴールデンで照らすため）
-- [ ] `FontSet`（`Arc` で共有するバイト列・索引・`FontLimits` と中止・選び方・総称の書体・代わりの並び・輪郭の表のない書体を
-  数えない）・`FontKey`・報告
+- [x] `FontSet`（`Arc` で共有するバイト列・索引・`FontLimits` と中止・選び方・総称の書体・代わりの並び・輪郭の表のない書体を
+  数えない）・`FontKey`・報告（ADR-263）
 - [ ] 組版（addressable character への位置の割り当て・塊・`text-anchor`・spacing・`textLength`・組版の方式の選び方（OpenType・
   AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（木を作る前に、実際に組んで
   数える。ADR-219 (13)(a)）
