@@ -827,7 +827,7 @@ fn region_rows_match_full_crops() {
         }
         n += 1;
     }
-    // m2-probe・m3・m4 の範囲の行（どれも 2 つずつ）
+    // m2-probe・m3・m4・m5 の範囲の行（どれも 2 つずつ）
     assert!(n >= 300, "範囲の行が少ない（{n}）");
 }
 

@@ -9,8 +9,7 @@ use crate::image::ImageDecoder;
 #[derive(Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct Resources<'a> {
-    /// フォントの集まり（文字のある文書で、ないか空なら `Unsupported`（[`crate::Feature::TextWithoutFonts`]）。あれば木を作れるが、
-    /// `Tree::estimate`・`plan`・`render` は、字形を描けるようになるまで（M5 の単位 P）`NotYet`）
+    /// フォントの集まり（文字のある文書で、ないか空なら `Unsupported`（[`crate::Feature::TextWithoutFonts`]））
     pub fonts: Option<&'a FontSet>,
     /// 画像のデコーダ（なければ `<image>` は `Unsupported`。href が `#` で始まるものは壊れた画像の警告。ADR-16・FR-IMG-01・ADR-180）
     pub images: Option<&'a dyn ImageDecoder>,

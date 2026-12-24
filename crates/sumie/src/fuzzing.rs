@@ -8247,7 +8247,7 @@ pub fn glyph_shape(
     let bounds = if drawn.bounds.is_empty() { Rect::EMPTY } else { drawn.bounds.transformed(&lean) };
     let frame = fill_frame(&l, &bounds, synth);
     let [x, y] = input.origin;
-    let Some(place) = Grid::of(&l).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else { return Ok(r) };
+    let Some(place) = Grid::of(&l, synth).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else { return Ok(r) };
     r.place = Some(place);
 
     struct Out<'a> {
@@ -8310,7 +8310,7 @@ pub fn text_boxes(d: &crate::Document<'_>, set: &crate::FontSet, f: &mut dyn FnM
 }
 
 /// 文字のある文書を、木を作る段まで通す（ファズの `text` の対象。M5 の単位 T）。[`build_ops`] の確かめに、`text` の箱の値が有限で向きが正しい
-/// ことを足す。描く段は、文字を描く単位が足す。
+/// ことを足す。描く段は [`text_render_ops`]。
 pub fn text_ops(data: &[u8], res: &crate::Resources<'_>, style: &crate::style::StyleDefaults<'_>) -> StageOutcome {
     text_ops_limited(data, res, &crate::style::ParseOptions { limits: FUZZ_LIMITS, style: *style })
 }

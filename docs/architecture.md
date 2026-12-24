@@ -156,7 +156,7 @@ impl<'s> Document<'s> {
                                                        // and_images・and_fonts で継ぎ足す
 pub struct Resources<'a> {                             // 層 4 の tree::resources に置く（font の型を持つため）
     pub fonts: Option<&'a FontSet>,                    // ないか、書体が 1 つもなければ、文字のある文書は Unsupported（TextWithoutFonts）。
-                                                       // あれば木を作れる。描く段（Tree::estimate・plan）は、字形を描けるようになるまで（M5）は NotYet（Text）
+                                                       // あれば描ける
     pub images: Option<&'a dyn ImageDecoder>,          // なければ <image> は Unsupported（ADR-16・FR-IMG-01。href が # で始まるものは壊れた画像の警告：ADR-180）
 }
 
@@ -2028,7 +2028,7 @@ resvg は、`font-cff-calls`・`font-ttc-count`・`font-ttc-truncated` の小さ
 |---|---|---|
 | `text-chunk-6000`・`text-labels-400`・`text-use-400`・`text-tspans-1000`、`text-use-wide-400` | Kura の試験 `text_layout_work_is_refused_before_usvg` の 4 つの形と、`text-use-400` の字の全部が図の中に入る形 | 描く |
 | `text-redraw-pattern-3000`・`-clip-`・`-mask-` | 1,000 字の text を 3,000 回参照（Kura の試験 `redrawn_points_are_charged_per_reference` の形。300 万字。pattern の塗るタイルは 1 枚を共有する） | 描くか断る |
-| `text-usual-labels-200`・`-rows-300`・`-english`・`-japanese`、`text-title-on-a-figure` | ふつうの量の文と、100 万要素の図に題字 1 つ（図の高さは 700。1,000 では、文字がなくても描く段の見積もりの手間の上限で断る） | **必ず描く** |
+| `text-usual-labels-200`・`-rows-300`・`-english`・`-japanese`・`-looks`・`-map`、`text-title-on-a-figure` | ふつうの量の文（`-looks` は見た目が 1 行ごとに替わる 300 行、`-map` は 1 枚ずつ角度の違う札 2,000 枚）と、100 万要素の図に題字 1 つ（図の高さは 700。1,000 では、文字がなくても描く段の見積もりの手間の上限で断る） | **必ず描く** |
 | `text-use-doubling-size`・`-style`、`text-use-contexts-10000`・`-scales-10000`、`text-optical-sizes-10000`、`text-rotate-list-100000`、`text-marker-10000` | 覚えの鍵（書体・大きさ・計算した値・線形の変形）の数を増やすもの | 描くか断る |
 | `text-families-100000`・`-inherited`、`text-settings-inherited`、`text-axes-inherited`、`text-missing-100000`、`text-length-glyphs-10000`、`text-spaces-1000000`、`text-extreme-strokes`・`-doubles`、`text-hair-strokes`、`text-fine-dashes` | 家の名前・機能と軸の札・見つからない字・横だけの倍率・空白・極端な線の太さと、f64 でもあふれる数・字ごとの線と破線 | 描くか断る |
 | `text-marks-100000`・`-sorted-100000`・`-missing-100000`、`text-nested-rotate-1000`・`-rotate-outer-`・`-length-`・`-shift-`、`text-x-list-1000000`、`text-tref-10000`、`text-missing-45000`・`-3000`、`text-repeated-missing-10000`、`text-families-texts-300`・`text-settings-texts-1000`・`text-axes-texts-2000`、`text-spaces-100000`、`text-extreme-numbers`、`text-empty-tspans-100000`、`text-fe-image`、`text-filtered-tile` | 2 乗になりやすい並びと、極端な数、見積もりの漏れやすい入れ物 | 描く |
