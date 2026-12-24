@@ -920,6 +920,43 @@ fn track_counts_leave_out_deleted_glyphs() {
     assert_eq!(seen("aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
 }
 
+/// 一緒に組んだ後ろの字の字形に付いた字形（後ろから読む `kerx` の形 4）は、付いた先が代わりの書体で描かれて並びに出なくても、付いた先までの間の
+/// 送りと `trak` の回数をそのまま持つ：回数は、並びの足す字形の数を超える。
+#[test]
+fn track_counts_reach_glyphs_drawn_by_another_font() {
+    const BACKWARD: u32 = 0x1000_0000;
+    let hook = Machine {
+        classes: 6,
+        glyphs: vec![(1, 5), (4, 4)],
+        form: 2,
+        states: vec![vec![0, 0, 0, 0, 1, 2]; 2],
+        entries: vec![(0, 0, vec![0xffff]), (0, 0x8000, vec![0xffff]), (0, 0, vec![0])],
+    };
+    let hooked = aat::kerx4(&hook, &aat::Attach::Places(vec![[30, 40, 0, 0]]), 7);
+    let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
+    // グジャラートの ka 1・ga 2・つなぎ 3・la 4。U+0A81 はない
+    let font = main("\u{a95}\u{a97}\u{acd}\u{ab2}")
+        .table(b"kerx", aat::kerx(2, &[(4 | BACKWARD, hooked)]))
+        .table(b"trak", aat::trak(Some(&track), None))
+        .table(b"STAT", stat());
+    let set = font_set(&[font, char_font("Fall", "Regular", 400, "\u{a97}\u{acd}\u{ab2}\u{a81}")]);
+    let seen = |text: &str| {
+        with(&one(text, |s| s.size = 12.0), &set, |out| {
+            let own = |g: &RunGlyph| (g.id.0, g.pos.x_offset, g.flags & glyph_flags::TRACKED != 0, g.tracks);
+            let row =
+                |r: &ShapedRun| (r.face.0, r.glyphs.of(out.glyphs.as_slice()).iter().map(own).collect::<Vec<_>>());
+            out.runs.as_slice().iter().map(row).collect::<Vec<_>>()
+        })
+    };
+    // 全部を同じ書体で描く：ka は、ga（314）とつなぎ（321）を越えて la に付く。ka と ga の 2 回を足したあとの位置
+    let ahead = (1, 307 + 314 + 321 + 30, true, 2);
+    let rest = [(2, 0, true, 1), (3, 0, false, 2), (4, 0, true, 2)];
+    assert_eq!(seen("\u{a95}\u{a97}\u{acd}\u{ab2}"), [(0, [&[ahead], &rest[..]].concat())]);
+    // 後ろのまとまりが丸ごと代わりの書体に移っても、ka は同じ所
+    let runs = seen("\u{a95}\u{a97}\u{acd}\u{ab2}\u{a81}");
+    assert_eq!((runs.len(), &runs[0]), (2, &(0, vec![ahead])));
+}
+
 /// 送りを 0 にして左へ戻した字形（位置を決める表のない書体で、`GDEF` の分類が記号の、ふつうの字）は、`trak` の 1 回分も戻し、幅の端数も残さない
 /// （`hb-shape` 15.2.0）。
 #[test]

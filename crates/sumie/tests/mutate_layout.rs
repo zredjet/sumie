@@ -266,7 +266,7 @@ fn lay(data: &[u8], cancel: &dyn Cancel) -> (TextLayoutOutcome, Heap) {
 }
 
 /// 組み立てた書体の、本物の組み結果（合字・記号の山・書体の替わり・字形のない字・`trak`）を並べても、いつでも成り立つことが崩れず、素朴な求め方と
-/// 同じ。
+/// 同じ。数のビットも、どのターゲットでも同じ（組みの答えが変われば、ここも書き直す）。
 #[test]
 fn shaped_texts_are_laid_out_like_the_naive_way() {
     let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x5eed_0703);
@@ -275,9 +275,8 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         (format!("{k} 件目"), (0..n).map(|_| rng.next_u32() as u8).collect())
     });
     let [mut count, mut compared, mut fitted, mut many] = [0usize; 4];
-    // 並びの終わりの字形が、後ろの並びに出る字形に付き、`trak` の回数が並びの足す字形の数より多い文（ファズで見つけた）
-    let beyond = [("後ろの並びに付く字形".to_string(), include_bytes!("data/shape_found_5.bin").to_vec())];
-    for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(beyond).chain(made) {
+    let mut all = 0u64;
+    for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(made) {
         let (out, heap) = lay(&data, &Never);
         assert_ok(&out, &heap, &name);
         assert!(!out.limited && !out.cancelled, "{name}");
@@ -285,7 +284,9 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         compared += usize::from(out.compared);
         fitted += usize::from(out.compared && out.fitted);
         many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
+        all = (all ^ out.digest).wrapping_mul(0x100_0000_01b3);
     }
+    assert_eq!(format!("{all:016x}"), "054c76c99f552f64");
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
 }
 
