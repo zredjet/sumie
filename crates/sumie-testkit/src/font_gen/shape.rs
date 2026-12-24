@@ -320,7 +320,8 @@ pub fn shape_seeds() -> Vec<(String, Vec<u8>)> {
     let mut rng = ChaCha::from_u64(0x5eed_0a40);
     let any = (0..32).map(|k| (format!("case-{k:02}"), bytes(&mut rng, 100 + 14 * k)));
     let found = FOUND.iter().map(|&seed| (format!("found-{seed}"), bytes(&mut ChaCha::from_u64(seed), 300)));
-    // ファズで見つけた、並びの終わりの字形が、代わりの書体で描く後ろの字の字形に付く形
-    let beyond = include_bytes!("shape/beyond.bin").to_vec();
-    any.chain(found).chain([("beyond-1".to_string(), beyond)]).collect()
+    // ファズで見つけた、並びの終わりの字形が、代わりの書体で描く後ろの字の字形に付く形と、消した後ろの字形に付く形
+    let beyond = ("beyond-1".to_string(), include_bytes!("shape/beyond.bin").to_vec());
+    let deleted = ("deleted-1".to_string(), include_bytes!("shape/deleted.bin").to_vec());
+    any.chain(found).chain([beyond, deleted]).collect()
 }

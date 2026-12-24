@@ -886,9 +886,11 @@ fn old_thai_shapes_need_a_font_without_thai() {
     assert_eq!([mark(font(*b"DFLT")), mark(font(*b"thai"))], [3, 2]);
 }
 
-/// 消した字形は、`trak` の回数に入らない。消した字形をまたいで付いた字形（`kerx` の形 4）の回数も、付いた先より前の旗の数。
+/// 消した字形は、`trak` の回数に入らない。消した字形をまたいで付いた字形（`kerx` の形 4）の回数も、付いた先より前の旗の数。後ろから読む表では、文の
+/// 終わりの字形が、消した後ろの字形に付き、その前の字形の全部（自分も）を数える。
 #[test]
 fn track_counts_leave_out_deleted_glyphs() {
+    const BACKWARD: u32 = 0x1000_0000;
     let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(2, 0xffff)], 2, 7));
     let hook = Machine {
         classes: 6,
@@ -897,16 +899,17 @@ fn track_counts_leave_out_deleted_glyphs() {
         states: vec![vec![0, 0, 0, 0, 1, 2]; 2],
         entries: vec![(0, 0, vec![0xffff]), (0, 0x8000, vec![0xffff]), (0, 0, vec![0])],
     };
-    let hooked = aat::kerx4(&hook, &aat::Attach::Places(vec![[30, 40, 0, 0]]), 7);
+    // `a` を、消した `b`（字形の分類 2）に付ける
+    let back = Machine { glyphs: vec![(1, 5)], states: vec![vec![0, 0, 1, 0, 1, 2]; 2], ..hook.clone() };
     let track = Track { sizes: vec![12 << 16, 24 << 16], tracks: vec![(0, vec![-30, -60])] };
-    let font = main("abc")
-        .table(b"morx", aat::morx(&[Chain { default: 1, subtables: vec![gone], ..Chain::default() }]))
-        .table(b"kerx", aat::kerx(2, &[(4, hooked)]))
-        .table(b"trak", aat::trak(Some(&track), None))
-        .table(b"STAT", stat());
-    let set = font_set(&[font]);
-    let seen = |text: &str| {
-        with(&one(text, |s| s.size = 12.0), &set, |out| {
+    let font = |form: u32, hook: &Machine| {
+        let hooked = aat::kerx4(hook, &aat::Attach::Places(vec![[30, 40, 0, 0]]), 7);
+        let chain = Chain { default: 1, subtables: vec![gone.clone()], ..Chain::default() };
+        let font = main("abc").table(b"morx", aat::morx(&[chain])).table(b"kerx", aat::kerx(2, &[(form, hooked)]));
+        font_set(&[font.table(b"trak", aat::trak(Some(&track), None)).table(b"STAT", stat())])
+    };
+    let seen = |set: &FontSet, text: &str| {
+        with(&one(text, |s| s.size = 12.0), set, |out| {
             let one = |g: &RunGlyph| {
                 let own = if g.flags & glyph_flags::TRACKED != 0 { "'" } else { "." };
                 format!("{}{own}{}@{}", g.id.0, g.tracks, g.pos.x_offset)
@@ -914,10 +917,13 @@ fn track_counts_leave_out_deleted_glyphs() {
             out.glyphs.as_slice().iter().map(one).collect::<Vec<_>>().join(" ")
         })
     };
-    assert_eq!(seen("aba"), "1'0@0 1'1@0");
+    let set = font(4, &hook);
+    assert_eq!(seen(&set, "aba"), "1'0@0 1'1@0");
     // `c` は `a` の頭（回数 1）へ戻る
-    assert_eq!(seen("aaca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
-    assert_eq!(seen("aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
+    assert_eq!(seen(&set, "aaca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
+    assert_eq!(seen(&set, "aabca"), "1'0@0 1'1@0 3'1@-277 1'3@0");
+    let set = font(4 | BACKWARD, &back);
+    assert_eq!([seen(&set, "ab"), seen(&set, "abc")], ["1'1@337", "1'1@337 3'1@0"]);
 }
 
 /// 一緒に組んだ後ろの字の字形に付いた字形（後ろから読む `kerx` の形 4）は、付いた先が代わりの書体で描かれて並びに出なくても、付いた先までの間の

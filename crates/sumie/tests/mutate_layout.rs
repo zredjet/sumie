@@ -286,7 +286,7 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
         all = (all ^ out.digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "054c76c99f552f64");
+    assert_eq!(format!("{all:016x}"), "099254d28d4e338d");
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
 }
 

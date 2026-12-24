@@ -175,7 +175,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (1_256, 2_833_268_656_782_833_343));
+    assert_eq!((glyphs, digest), (1_393, 16_543_822_604_688_153_114));
 }
 
 #[test]

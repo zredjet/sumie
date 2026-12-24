@@ -569,13 +569,13 @@ fn broken(
         let own = r.glyphs.of(shaped.glyphs.as_slice());
         let tracked = |g: &&RunGlyph| g.flags & glyph_flags::TRACKED != 0;
         // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える。右から左では、見える順で
-        // 後ろに来るのは前の字。区切りの終わりと、組みを切る字の境では、一緒に組む字がないので、終わりの字形は後ろに付けない
+        // 後ろに来るのは前の字。区切りの終わりと、組みを切る字の境では、一緒に組む字がない（終わりの字形が、消した後ろの字形に
+        // 付くことはある）
         let behind = seen.joins(input, if seen.rtl { r.chars.from } else { r.chars.to });
         let sum = own.iter().filter(tracked).count();
         let most = sum.saturating_add(if behind { glyph_limit(beside) } else { 0 });
-        let before_last = sum.saturating_sub(usize::from(own.last().as_ref().is_some_and(tracked)));
         let over = |g: &RunGlyph, most: usize| usize::try_from(g.tracks).is_ok_and(|n| n > most);
-        if own.iter().any(|g| over(g, most)) || !behind && own.last().is_some_and(|g| over(g, before_last)) {
+        if own.iter().any(|g| over(g, most)) {
             return Some("`trak` の量を足す回数が、並びと隣の足す字形の数より多い");
         }
         // ずれのない字形の回数は、前の字形の数（送りを消して左へ戻した字形では、1 つ少ない）
