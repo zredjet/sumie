@@ -1127,7 +1127,9 @@ impl Tree {
             if let (Some((rec, _)), Some([a, bb, c, d])) = (self.outline(g.outline), self.linear(g.linear))
                 && !rec.bounds.is_empty()
             {
-                let own = rec.bounds.transformed(&Transform { a, b: bb, c, d, e: g.x, f: g.y });
+                let (own, by) = (rec.bounds, math::max(em_ratio(rec.synth.bold), 0.0) / 2.0);
+                let own = Rect { x0: own.x0 - by, y0: own.y0 - by, x1: own.x1 + by, y1: own.y1 + by };
+                let own = own.transformed(&Transform { a, b: bb, c, d, e: g.x, f: g.y });
                 r.add(Point::new(own.x0, own.y0));
                 r.add(Point::new(own.x1, own.y1));
             }
