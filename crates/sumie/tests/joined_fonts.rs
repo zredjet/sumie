@@ -714,8 +714,11 @@ fn tracks(out: &mut Vec<Case>) {
         ("箱の記号", Spec { gsub: gsub(), ..Spec::default() }),
         ("箱の記号と分類", Spec { gdef: gdef(), kern, ..Spec::default() }),
     ];
-    for (name, spec) in fonts {
-        let font = spaced(spec.tables(letters(chars, 4)));
+    let apple = aat::kern(&[(0, aat::kern0(&[(1, 2, -50), (2, 1, 30)]))]);
+    let apple = Spec { gdef: gdef(), ..Spec::default() }.tables(letters(chars, 4)).table(b"kern", apple);
+    let fonts = fonts.into_iter().map(|(name, spec)| (name, spec.tables(letters(chars, 4))));
+    for (name, font) in fonts.chain([("Apple の kern", apple)]) {
+        let font = spaced(font);
         for text in [
             "بلب",
             "ب\u{64b}بل\u{650}\u{64b}ب",
