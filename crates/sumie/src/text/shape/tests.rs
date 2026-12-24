@@ -967,6 +967,9 @@ fn a_crossed_border_looks_at_its_own_cluster_only() {
     assert_eq!(crossed(&[glyph(0, true), glyph(1, false), glyph(4, false)]), Some((1, false)));
     assert_eq!(crossed(&[glyph(0, false), glyph(1, false), glyph(1, true), glyph(4, false)]), Some((1, true)));
     assert_eq!(crossed(&[glyph(1, true), glyph(3, true)]), None);
+    // 大きい順（右から左）でも同じ：またがない後ろのまとまりと、もっと前のまとまりの足りない字は見ない
+    assert_eq!(crossed(&[glyph(4, true), glyph(1, false), glyph(0, true)]), Some((1, false)));
+    assert_eq!(crossed(&[glyph(4, false), glyph(1, true), glyph(1, false), glyph(0, false)]), Some((1, true)));
     // 前の境：次のまとまりは、字形の並ぶ順（右から左では大きい順）によらず、番号のいちばん小さいもの
     let item = item_of(0, TextRange { from: 2, to: 9 });
     let crossed = |glyphs: &[RunGlyph]| border::crossed(&budget(), glyphs, &item, false).unwrap();

@@ -533,8 +533,13 @@ fn broken(
         }
         let own = r.glyphs.of(shaped.glyphs.as_slice());
         let tracked = own.iter().filter(|g| g.flags & glyph_flags::TRACKED != 0).count();
-        // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える
-        let behind = usize::try_from(r.chars.to).is_ok_and(|to| to < input.chars.len());
+        // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える。右から左では、見える順で
+        // 後ろに来るのは前の字
+        let behind = if seen.rtl {
+            r.chars.from > 0
+        } else {
+            usize::try_from(r.chars.to).is_ok_and(|to| to < input.chars.len())
+        };
         let most = tracked.saturating_add(if behind { glyph_limit(beside) } else { 0 });
         if own.iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > most)) {
             return Some("`trak` の量を足す回数が、並びと隣の足す字形の数より多い");

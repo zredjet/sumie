@@ -960,12 +960,13 @@ pub(super) fn synth_marks(face: Option<FaceStyle>, style: &TextStyle) -> u32 {
 const BOLD_ABOVE: f64 = 500.0;
 
 /// 字の並べ替えか、字の並びに応じた形の替えが要る文字の種類（v1 では並べ替えずに描いて警告する。ADR-14 (5)）。`hb-shape` 15.2.0 が、左から
-/// 右の文で字を並べ替えたもの 36 と、子音の結びの形だけが要るテルグ文字・カンナダ文字。
+/// 右の文で字を並べ替えたもの 36 と、子音の結びの形だけが要るテルグ文字・カンナダ文字・カローシュティー文字。
 #[rustfmt::skip]
-pub(crate) static COMPLEX: [Script; 38] = Script::all_named(&[
+pub(crate) static COMPLEX: [Script; 39] = Script::all_named(&[
     *b"Deva", *b"Beng", *b"Guru", *b"Gujr", *b"Orya", *b"Taml", *b"Telu", *b"Knda", *b"Mlym", *b"Sinh", *b"Tibt", *b"Mymr", *b"Khmr",
     *b"Bugi", *b"Bali", *b"Sund", *b"Lepc", *b"Cham", *b"Lana", *b"Java", *b"Mtei", *b"Kthi", *b"Cakm", *b"Shrd", *b"Takr", *b"Gran",
     *b"Sidd", *b"Sind", *b"Tirh", *b"Ahom", *b"Marc", *b"Newa", *b"Dogr", *b"Maka", *b"Nand", *b"Diak", *b"Kawi", *b"Tutg",
+    *b"Khar",
 ]);
 
 /// 字がつながる文字の種類（[`marks::CURSIVE`]。Chrome 159 で、173 種類に字の間を入れて読んだ）。

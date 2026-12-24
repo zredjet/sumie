@@ -36,9 +36,13 @@ static ALWAYS_ON: [Tag; 15] = [
     Tag(*b"rvrn"),
 ];
 
-/// つなぎの feature の名前。名前の順。
+/// アラビア文字とシリア文字の、つなぎの feature。名前の順。
 static JOINS: [Tag; 7] =
     [Tag(*b"fin2"), Tag(*b"fin3"), Tag(*b"fina"), Tag(*b"init"), Tag(*b"isol"), Tag(*b"med2"), Tag(*b"medi")];
+
+/// ほかのつながる文字の、つなぎの feature。アラフの 3 つ（`fin2`・`fin3`・`med2`）は、`font-feature-settings` に書けば区切りの全体に当てる
+/// ふつうの feature。
+static CLUSTERED_JOINS: [Tag; 4] = [Tag(*b"fina"), Tag(*b"init"), Tag(*b"isol"), Tag(*b"medi")];
 
 /// アラビア文字とシリア文字のほかの、つながる文字の種類でも当てる組。
 #[rustfmt::skip]
@@ -78,7 +82,16 @@ impl FeatureWays {
 
     /// 字ごとに値の違う feature か（区切りにその字があるかで計画が分かれないように、いつも範囲つきで求める）。
     fn splits(self, tag: Tag) -> bool {
-        (self.rtl && tag == Tag(*b"rtlm")) || (self.joins != Joins::None && JOINS.contains(&tag))
+        (self.rtl && tag == Tag(*b"rtlm")) || self.joining_tags().contains(&tag)
+    }
+
+    /// つなぎの形として、字ごとに当てる feature。
+    fn joining_tags(self) -> &'static [Tag] {
+        match self.joins {
+            Joins::None => &[],
+            Joins::Arabic { .. } => &JOINS,
+            Joins::Clustered => &CLUSTERED_JOINS,
+        }
     }
 
     /// `GSUB` の段。つながる文字のほかは、`rvrn` と残りの 2 つ。
@@ -116,7 +129,7 @@ impl FeatureWays {
                 b"rphf" => 3,
                 b"pref" => 4,
                 b"rkrf" | b"abvf" | b"blwf" | b"half" | b"pstf" | b"vatu" | b"cjct" => 5,
-                _ if JOINS.contains(&tag) => 6,
+                _ if self.joining_tags().contains(&tag) => 6,
                 _ => 7,
             },
         }
@@ -470,13 +483,13 @@ pub(super) fn plan_features(
         let (stage, within) = (ways.stage(tag), ways.stays_within(tag));
         FontFeature { tag, value, stage, ranged, keep_zwj: ways.keeps_zwj(tag), keep_zwnj, within }
     };
-    let (forms, more): (&[Tag], &[Tag]) = match ways.joins {
-        Joins::None => (&[], &[]),
-        Joins::Arabic { .. } => (&JOINS, &[Tag(*b"mset"), Tag(*b"stch")]),
-        Joins::Clustered => (&JOINS, &CLUSTERED_ON),
+    let more: &[Tag] = match ways.joins {
+        Joins::None => &[],
+        Joins::Arabic { .. } => &[Tag(*b"mset"), Tag(*b"stch")],
+        Joins::Clustered => &CLUSTERED_ON,
     };
     // 手間：`push` が 1 つずつ。字ごとに値の違うものは、範囲の外では当てない
-    for &tag in ALWAYS_ON.iter().chain(&ways.direction()).chain(more).chain(forms) {
+    for &tag in ALWAYS_ON.iter().chain(&ways.direction()).chain(more).chain(ways.joining_tags()) {
         out.push(feature(tag, u32::from(!ways.splits(tag)), false))?;
     }
     // 手間：同じ

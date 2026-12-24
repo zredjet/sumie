@@ -945,6 +945,7 @@ fn warnings_and_missing() {
         ("ம", complex),
         ("ක", complex),
         ("ខ", complex),
+        ("\u{10a11}", bidi | complex),
         ("😀", emoji),
         ("⌚", emoji),
         ("☺", 0),
@@ -1462,7 +1463,7 @@ fn work_of_small_items() {
 #[test]
 fn tables_are_frozen() {
     let tags = |list: &[Script]| digest(list.iter().map(|s| u32::from_be_bytes(s.tag())));
-    assert_eq!((tags(&COMPLEX), tags(&CURSIVE)), (4_296_603_893_187_192_420, 1_698_539_093_172_139_212));
+    assert_eq!((tags(&COMPLEX), tags(&CURSIVE)), (16_550_045_603_835_103_842, 1_698_539_093_172_139_212));
     let color = every_char().map(|c| {
         let of = |next| u32::from(in_color(c, props(c).pictographic(), next));
         of(None) | of(Some('\u{fe0e}')) << 1 | of(Some('\u{fe0f}')) << 2

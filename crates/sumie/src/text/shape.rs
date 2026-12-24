@@ -954,6 +954,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             extra: extra.as_slice(),
             owns: owns.as_slice(),
             hides_line: way.hides_line,
+            backward,
         };
         done.write(budget, room.norm.as_slice(), way.fine, part.keep, tracks, out)?;
         Ok(if capped { marks::CAPPED } else { 0 })
@@ -1361,10 +1362,13 @@ struct Placed<'x, 'a> {
     owns: &'x [i32],
     /// [`RunWay::hides_line`]
     hides_line: bool,
+    /// 見える順（右から左）に並ぶ
+    backward: bool,
 }
 
 impl Placed<'_, '_> {
-    /// 残す字形を `out` に書く。送りとずれは `fine` 倍し、結ばれた字形は、間の端数と `trak` の分だけ元へ戻す。
+    /// 残す字形を `out` に書く。送りとずれは `fine` 倍し、結ばれた字形は、間の端数と `trak` の分だけ元へ戻す。右から左では、続けて消した字形の
+    /// まとまりを、左に残る字形へ移す（左から右では、番号の順で前の字形のまとまりに入る。並びの頭の字のものは、呼び手が移す）。
     fn write(
         &self,
         budget: &Budget<'_>,
@@ -1386,11 +1390,21 @@ impl Placed<'_, '_> {
             }
         }
         let rows = self.glyphs.iter().zip(self.pos).zip(self.extra.iter().zip(self.owns));
+        // 続けて消した字形のうち、次の字形と違うまとまりの、いちばん小さいもの（右から左）
+        let (start, mut lost) = (out.len(), None::<u32>);
         for (k, ((g, p), (&extra, &own))) in rows.enumerate() {
             budget.spend(cost::SHAPE_CHAR)?;
-            if self.parts.removes(g) || g.cluster < keep.from || g.cluster >= keep.to {
+            if g.cluster < keep.from || g.cluster >= keep.to {
                 continue;
             }
+            if self.parts.removes(g) {
+                let next = self.glyphs.get(k.saturating_add(1));
+                if self.backward && next.is_none_or(|n| n.cluster != g.cluster) {
+                    lost = Some(lost.map_or(g.cluster, |c| c.min(g.cluster)));
+                }
+                continue;
+            }
+            take_lost(budget, out.as_mut_slice().get_mut(start..), lost.take())?;
             let root = self.roots.get(k).and_then(|&r| usize::try_from(r).ok()).filter(|&r| r != k);
             let back = match root.map(|r| (before.get(r), before.get(k))) {
                 Some((Some(a), Some(b))) => {
@@ -1427,8 +1441,19 @@ impl Placed<'_, '_> {
             })?;
             *tracks = tracks.saturating_add((own > 0).into());
         }
-        Ok(())
+        take_lost(budget, out.as_mut_slice().get_mut(start..), lost)
     }
+}
+
+/// 消した字形のまとまり `lost` を、並び `rest` の終わりの字形（同じまとまりの全部）へ移す。手間は、まとまりが移るたびに小さくなるので、字形の数に比例する。
+fn take_lost(budget: &Budget<'_>, rest: Option<&mut [RunGlyph]>, lost: Option<u32>) -> Result<(), Error> {
+    let (Some(rest), Some(lost)) = (rest, lost) else { return Ok(()) };
+    let Some(own) = rest.last().map(|g| g.cluster).filter(|&c| lost < c) else { return Ok(()) };
+    for g in rest.iter_mut().rev().take_while(|g| g.cluster == own) {
+        budget.spend(1)?;
+        g.cluster = lost;
+    }
+    Ok(())
 }
 
 /// 字形の前までの和。
