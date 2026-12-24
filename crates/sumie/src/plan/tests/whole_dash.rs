@@ -700,4 +700,8 @@ fn a_phase_on_a_boundary_leaves_no_dot() {
             assert_eq!(px[(y * 120 + x) * 4 + 3], want, "{body}");
         }
     }
+    // `pathLength` のない破線は寄せない：.5 − .2 × 2 は .1 にわずかに届かず、始めの点に端の点が出る（Chrome 159 と同じ）
+    let at = "stroke-dasharray=\".1 .1\" stroke-dashoffset=\".5\" stroke-linecap=\"square\" stroke-width=\".1\"";
+    let px = draw(&path("M0 0H1", at, "transform=\"translate(20 50) scale(80)\""));
+    assert_eq!(px[(50 * 120 + 18) * 4 + 3], 255);
 }
