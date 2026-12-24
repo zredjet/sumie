@@ -694,7 +694,8 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
                 None => self.selector.pick(&font, self.buffer.as_slice())?,
             };
             let way = way_of(&mut self.caps_way, pick.face, script, style)?;
-            let how = Treat::of(way, style.caps, Some(turns));
+            // 写さずに描く U+0345 は、全部を縮める値でも縮めない
+            let how = if turns { Treat::of(way, style.caps, Some(true)) } else { Treat { upper: false, small: false } };
             let joining = if how.upper { part.cased_joining } else { part.joining };
             self.add_chosen(Chosen {
                 chars: part.chars,
@@ -845,7 +846,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         let (mut sides, mut opens) = (0, true);
         if let Some((item, before)) = near {
             // 大文字にすると変わる字と変わらない字の境：先に決まった書体までに試した書体のどれかが、値の feature を持たなければ切れる。
-            // 続けて組む 2 つのまとまりは、値の組も文字の種類も同じなので、変わるかも書体も同じなら、描き方も同じ
+            // 続けて組む 2 つのまとまりは、値の組も文字の種類も同じなので、変わるかも書体も同じなら、縮めるかのほかは描き方も同じ
             let cut = if last.changes.zip(turns).is_some_and(|(before, now)| before != now) {
                 let known = place.min(last.place);
                 let cut = self.selector.listed(&font, [NO_PLACE, caps_kind(script, style)], |face| {
@@ -854,7 +855,8 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
                 cut.is_some_and(|cut| cut <= known)
                     || known == NO_PLACE && (way != CapsWay::Own || item.caps != CapsWay::Own)
             } else {
-                false
+                // 縮めない U+0345（[`Itemizer::add_rest`]）と、同じ書体で縮める字の境
+                same.is_some() && (item.marks & marks::SMALL != 0) != how.small
             };
             if !cut {
                 if same.is_some()

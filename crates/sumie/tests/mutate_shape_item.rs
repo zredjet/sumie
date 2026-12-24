@@ -170,7 +170,7 @@ fn iotas_match_the_plain_reading() {
         }
     }
     // 字・まとまり・区切り・縮めた大文字の区切り
-    assert_eq!(all, [17_805, 14_583, 8_740, 2_475]);
+    assert_eq!(all, [17_805, 14_583, 8_746, 2_461]);
 }
 
 fn plain_reading(seed: u64) -> ([usize; 9], u64) {

@@ -378,11 +378,16 @@ fn cased_iotas_choose_their_own_font() {
         char_font("Beta", "Regular", 400, "βΒ \u{345}"),
     ]);
     let ways = [Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Synthetic, Own, Synthetic];
-    let rows: [(&[&str], CapsVariant, &str, &str); 30] = [
+    let rows: [(&[&str], CapsVariant, &str, &str); 34] = [
         (&["All"], SmallCaps, "α\u{345}β", "4~^:α\u{345}β"),
         (&["NoIota", "All"], SmallCaps, "α\u{345}β", "0~^:α|4:\u{345}|0~^:β"),
         (&["NoIota", "All"], SmallCaps, "α\u{345}\u{345}β", "0~^:α|4:\u{345}\u{345}|0~^:β"),
-        (&["NoIota", "All"], AllSmallCaps, "α\u{345}1", "0~^:α|4~:\u{345}|0~:1"),
+        // 全部を縮める値でも、写さない U+0345 は縮めない。同じ書体で描く後ろの字とも切れる
+        (&["NoIota", "All"], AllSmallCaps, "α\u{345}1", "0~^:α|4:\u{345}|0~:1"),
+        (&["NoIota", "All"], AllSmallCaps, "α\u{345}\u{342}Ι", "0~^:α|4:\u{345}\u{342}|4~:Ι"),
+        (&["NoIota", "All"], SmallCaps, "α\u{345}\u{342}Ι", "0~^:α|4:\u{345}\u{342}Ι"),
+        (&["NoIota", "All"], AllSmallCaps, "\u{345}β", "4:\u{345}|0~^:β"),
+        (&["All"], AllSmallCaps, "α\u{345}1", "4~^:α\u{345}|4~:1"),
         (&["NoIota", "All"], Normal, "α\u{345}β", "4:α\u{345}|0:β"),
         (&["NoIota", "All"], Unicase, "α\u{345}β", "4:α\u{345}|0:β"),
         // 後ろの字も足りなければ、`Ι` のまま一緒に組む。大文字にして変わらない字なら、写さない

@@ -1021,6 +1021,8 @@ struct GroupPart {
     substitute: bool,
     /// 大文字にすると変わる字で始まるか（描き方が分かれない値なら 2）
     turns: u8,
+    /// 写さずに描く、下付きのイオタか（全部を縮める値でも縮めない）
+    kept: bool,
 }
 
 impl Plain for GroupPart {}
@@ -1103,9 +1105,11 @@ impl<'b> Choice<'_, '_, 'b> {
         out: &mut MVec<'b, GroupPart>,
     ) -> Result<Option<&'static str>, Error> {
         let budget = self.budget;
-        let mut add_piece = |end: u32, (face, substitute, missing): (u32, bool, u32), turns: Option<bool>| {
-            out.push(GroupPart { end, face, missing, substitute, turns: turns.map_or(2, u8::from) })
-        };
+        let mut add_part =
+            |end: u32, (face, substitute, missing): (u32, bool, u32), turns: Option<bool>, kept: bool| {
+                out.push(GroupPart { end, face, missing, substitute, turns: turns.map_or(2, u8::from), kept })
+            };
+        let mut add_piece = |end: u32, pick: (u32, bool, u32), turns: Option<bool>| add_part(end, pick, turns, false);
         if !group.of(self.input.chars).iter().any(|c| naive_seen(c.c)) {
             // 見えない字だけなら、空白の字形を持つ初めの書体、なければ前の字の書体
             let space = NaiveCluster::new(budget, &[' '])?;
@@ -1198,7 +1202,7 @@ impl<'b> Choice<'_, '_, 'b> {
                 Some(f) => (f, false, 0),
                 None => self.pick_naively(here, here, Some(turned))?,
             };
-            add_piece(here.to, pick, Some(turned))?;
+            add_part(here.to, pick, Some(turned), !turned)?;
             from = here.to;
         }
         Ok(None)
@@ -1349,7 +1353,7 @@ fn check_items<'b>(
             choice.chars_of_case(range, turns, &mut cased_chars)?;
             let way = way_in(face);
             // （大文字に写す、縮める）
-            let own = turns.filter(|_| way == CapsWay::Synthetic);
+            let own = turns.filter(|_| way == CapsWay::Synthetic && !piece.kept);
             let (big, small) = match (style.caps, own) {
                 (CapsVariant::SmallCaps | CapsVariant::PetiteCaps, Some(changes)) => (changes, changes),
                 (CapsVariant::AllSmallCaps | CapsVariant::AllPetiteCaps, Some(changes)) => (changes, true),
