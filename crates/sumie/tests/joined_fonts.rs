@@ -211,6 +211,8 @@ fn cases() -> Vec<Case> {
     tracks(&mut out);
     deletions(&mut out);
     asked(&mut out);
+    languages(&mut out);
+    contexts(&mut out);
     out
 }
 
@@ -737,7 +739,7 @@ fn tracks(out: &mut Vec<Case>) {
     }
 }
 
-/// 書いた値・言語の系・まとまりの中の文脈。
+/// 書いた値。
 fn asked(out: &mut Vec<Case>) {
     // 選び替え：つなぎの形と `rtlm` は、書いた値に 1 の桁を足す
     let turns = |g: u16| Lookup::new(3, vec![Sub::Lists(vec![(g, (11..16).collect())])]);
@@ -753,7 +755,10 @@ fn asked(out: &mut Vec<Case>) {
     }
     let both = [(*b"init", 2), (*b"fina", 3)];
     out.push(Case::new("書いた値を 2 つ", &font, b"Arab", true, "ببب(ب").asks(&both));
-    // 言語の系：feature の組が違う（`rclt` があるかも、`GPOS` を当てるかも、選ばれた系で決まる）
+}
+
+/// 言語の系：feature の組が違う（`rclt` があるかも、`GPOS` を当てるかも、選ばれた系で決まる）。
+fn languages(out: &mut Vec<Case>) {
     let speaking = |mut spec: LayoutSpec, usual: &[u16], own: &[u16]| {
         for s in &mut spec.scripts {
             s.default = Some(LangSys { required: None, features: usual.to_vec() });
@@ -786,7 +791,10 @@ fn asked(out: &mut Vec<Case>) {
     for lang in ["", "he", "yi"] {
         out.push(Case::new("言語の系の mark", &font, b"Hebr", true, "\u{5e9}\u{5c1}\u{5e9}").speaks(lang));
     }
-    // まとまりの中だけの feature は、文脈もまとまりの外を見ない
+}
+
+/// まとまりの中だけの feature は、文脈もまとまりの外を見ない。
+fn contexts(out: &mut Vec<Case>) {
     let [a, b, m] = ['\u{7ca}', '\u{7cb}', '\u{7eb}'];
     for tag in [b"ccmp", b"nukt", b"akhn", b"abvf", b"abvs", b"calt"] {
         let one = |g: u16| vec![Cover::of(&[g])];
@@ -827,15 +835,17 @@ fn every_case_keeps_the_answer_of_harfbuzz() {
 #[test]
 fn every_pair_of_stages_does_something() {
     let file = std::fs::read_to_string(answers()).unwrap();
-    let mut seen = std::collections::BTreeMap::<&str, [usize; 2]>::new();
-    for line in file.lines().filter_map(|l| l.strip_prefix(STAGES)) {
-        let (name, answer) = line.split_once('\t').unwrap();
-        let k = ["[11=0+377]", "[12=0+384]"].iter().position(|a| *a == answer);
-        seen.entry(&name[..4]).or_default()[k.unwrap_or_else(|| panic!("{line}"))] += 1;
+    for script in ["Arab ", "Hebr ", "Nkoo ", "Syrc "] {
+        // 11 のまま・12 になる
+        let mut seen = [0; 2];
+        for line in file.lines().filter_map(|l| l.strip_prefix(STAGES)?.strip_prefix(script)) {
+            let answer = line.split_once('\t').unwrap().1;
+            let k = ["[11=0+377]", "[12=0+384]"].iter().position(|a| *a == answer);
+            seen[k.unwrap_or_else(|| panic!("{script}{line}"))] += 1;
+        }
+        println!("{script}{seen:?}");
+        assert!(seen[0] > 60 && seen[1] >= 8, "{script}{seen:?}");
     }
-    println!("{seen:?}");
-    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["Arab", "Hebr", "Nkoo", "Syrc"]);
-    assert!(seen.values().all(|n| n[0] > 60 && n[1] >= 8), "{seen:?}");
 }
 
 /// 例の全部を手元の `hb-shape` で組んで、答えのファイルを書く。
