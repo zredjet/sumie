@@ -2,7 +2,7 @@
 //! ことを確かめる。元が 2 つ重なって起きる理由（代わりの書体と `font-size-adjust` など）では、片方だけを抜いた文をそれぞれ測り、全部が合ってはじめて
 //! 認める（[`ways`]）。1 つの文で両方を抜くと、残した方にかかる決まりの間違いまで消えるため。ほかの字と宣言は残す。
 //!
-//! 抜き方がないか、全部抜いても残る文は、書体を減らす：並びの初めの 1 つだけ（[`Faces::First`]）、それでも残れば、動かない固定の 1 つ
+//! 抜き方がないか、抜いた文に同じ理由がまた出たら、書体を減らす：並びの初めの 1 つだけ（[`Faces::First`]）、それでも残れば、動かない固定の 1 つ
 //! （[`Faces::Fixed`]）。書体の境の決まりはここで消えるので、その数を印字する。そこまでしても残れば、合わない文に数える。
 //!
 //! 元そのものに効く決まりは、その文では確かめられない（文字の種類の違う記号の後ろの字の間・縮めた大文字の後ろの見えない字の位置など。Chrome の
@@ -28,11 +28,11 @@ pub(super) enum Faces {
     Fixed,
 }
 
-/// 測り直す文と、もう試した抜き方（理由と、[`ways`] の並びの番号）。
+/// 測り直す文と、もう元を抜いた理由。
 #[derive(Debug, Clone)]
 pub(super) struct Retry {
     pub s: Sample,
-    pub done: Vec<(Reason, usize)>,
+    pub done: Vec<Reason>,
     pub faces: Faces,
 }
 
@@ -75,11 +75,13 @@ pub(super) fn step(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason, v: f64
     }
     let now = t.s.svg();
     let mut next: Vec<Retry> = Vec::new();
-    for (no, (s, faces)) in ways(fonts, t, d, reason)?.into_iter().enumerate() {
+    // 元を抜いた文に同じ理由がまた出ても、ほかの抜き方には進まない：進むと、この文で残して確かめるはずのものまで消える
+    let ways = if t.done.contains(&reason) { Vec::new() } else { ways(fonts, t, d, reason)? };
+    for (no, (s, faces)) in ways.into_iter().enumerate() {
         let new = |svg: String| svg != now && next.iter().all(|n| n.s.svg() != svg);
-        if !t.done.contains(&(reason, no)) && new(s.svg()) && !s.walk()?.chars.is_empty() {
+        if new(s.svg()) && !s.walk()?.chars.is_empty() {
             let s = Sample { name: format!("{}（{reason:?} の元を抜いた形 {}）", t.s.name, no + 1), ..s };
-            next.push(Retry { s, done: [&t.done[..], &[(reason, no)]].concat(), faces });
+            next.push(Retry { s, done: [&t.done[..], &[reason]].concat(), faces });
         }
     }
     if !next.is_empty() {
@@ -189,9 +191,9 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             let found = || (0..w.chars.len() as u32).filter(|&i| marks[i as usize]);
             vec![(made(&|e| change_chars(e, &w, found(), Some('n'))), t.faces)]
         }
-        // 倍率を残して、2 つ目からの書体と、合成するかどうかの変わる太さを抜いた文と、書体を残して、倍率を抜いた文
+        // 倍率を残して、2 つ目からの書体と、軸の値と、合成するかどうかの変わる太さを抜いた文と、書体を残して、倍率を抜いた文
         Reason::Adjusted => {
-            let light = made(&|e| each(e, &|e| e.css.retain(|c| c.0 != "font-weight")));
+            let light = made(&|e| each(e, &|e| e.css.retain(|c| c.0 == "font" || !MOVES.contains(&c.0.as_str()))));
             vec![(first(&light)?, least), (made(&adjusts), t.faces)]
         }
         // 軸を既定の値に戻す（`system-ui` の `opsz` の既定は 28 で、書かなければ文字の大きさになる）
@@ -325,13 +327,17 @@ fn fewer(fonts: &Fonts, s: &Sample, faces: Faces) -> Result<Sample, String> {
             }
         });
     }
-    // 要素ごとの書体は、`n` を描く書体で分かる
     let w = out.walk()?;
-    let mut plain = out.clone();
-    change_chars(&mut plain.root, &w, 0..w.chars.len() as u32, Some('n'));
-    let (cells, mains) = (lay(fonts, &w, out.matrix)?, lay(fonts, &plain.walk()?, out.matrix)?);
-    let main = |i: u32| mains.iter().find(|c| (c.chars[0]..c.chars[1]).contains(&i)).map(|c| c.face);
-    let foreign = cells.iter().filter(|c| c.missing || main(c.chars[0]) != Some(c.face));
-    change_chars(&mut out.root, &w, foreign.flat_map(|c| c.chars[0]..c.chars[1]), Some('n'));
+    let others = strangers(fonts, &out, &w, &lay(fonts, &w, out.matrix)?)?;
+    change_chars(&mut out.root, &w, others.iter().flat_map(|c| c.chars[0]..c.chars[1]), Some('n'));
     Ok(out)
+}
+
+/// 要素の主な書体（`n` を描く書体で分かる）で描かないまとまり。
+pub(super) fn strangers(fonts: &Fonts, s: &Sample, w: &Walked, cells: &[TextCell]) -> Result<Vec<TextCell>, String> {
+    let mut plain = s.clone();
+    change_chars(&mut plain.root, w, 0..w.chars.len() as u32, Some('n'));
+    let mains = lay(fonts, &plain.walk()?, s.matrix)?;
+    let main = |i: u32| mains.iter().find(|c| (c.chars[0]..c.chars[1]).contains(&i)).map(|c| c.face);
+    Ok(cells.iter().filter(|c| c.missing || main(c.chars[0]) != Some(c.face)).copied().collect())
 }

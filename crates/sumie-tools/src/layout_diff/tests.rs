@@ -190,7 +190,7 @@ fn every_reason_is_followed_up() {
             assert!(fine(reason, 0.99) && !fine(reason, 1.01), "{reason:?}");
         }
         // 測り直した文では、量を見ていない理由は、小さくても確かめる
-        let again = Retry { done: vec![(Reason::Adjusted, 0)], ..Retry::new(&s) };
+        let again = Retry { done: vec![Reason::Adjusted], ..Retry::new(&s) };
         for (reason, fine) in [(Reason::Fallback, false), (Reason::Adjusted, false), (Reason::Halved, true)] {
             let next = step(&fonts, &again, &d, reason, 0.5 / px).unwrap();
             assert_eq!(matches!(next, Next::Fine), fine, "{reason:?}");
@@ -276,6 +276,40 @@ fn the_rules_survive_the_retest() {
     for (reason, text, bend) in cases {
         let s = read(ONE, &text);
         assert_eq!(settle(&fonts, &s, &bend), (Some(reason), true), "{text}");
+    }
+}
+
+/// 字の間に `font-size-adjust` の倍率まで掛ける間違いは、軸の値や、要素ごとの書体が重なっても見つかる。
+#[test]
+fn an_adjusted_gap_is_found_beside_axes_and_other_faces() {
+    let grown = |cells: &mut [TextCell], _: &Walked| {
+        let mut by = 0.0;
+        for c in cells {
+            c.origin[0] += by;
+            by += (c.grow - 1.0) * 12.0;
+        }
+    };
+    let head = "<text x=\"9\" y=\"40\" font-size=\"20\" letter-spacing=\"12\"";
+    let axes = "font-size-adjust:0.7;font-variation-settings:'wght' 555";
+    let flex = format!("{head} font-family=\"'Roboto Flex','Mplus 1p'\" style=\"{axes}\">AV\u{3042}To</text>");
+    let mono = format!("{head} font-family=\"'Noto Mono'\" style=\"font-size-adjust:0.7\">AV");
+    let two = format!("{mono}<tspan font-family=\"'Noto Sans'\">To\u{3042}</tspan></text>");
+    let one = format!("{mono}<tspan font-family=\"'Noto Sans'\">To</tspan></text>");
+    let web = Fonts::embedded().unwrap();
+    // システムの書体と同じく、並びのどれの書体かが分からない
+    let mut system = Fonts::embedded().unwrap();
+    system.kinds.clear();
+    let cases = [
+        (&web, flex, Some(Reason::Adjusted)),
+        (&web, two.clone(), Some(Reason::Adjusted)),
+        (&system, two, Some(Reason::Adjusted)),
+        // どの要素も主な書体だけなら、書体のせいにしない
+        (&system, one, None),
+    ];
+    for (fonts, text, reason) in cases {
+        let s = read(ONE, &text);
+        assert_eq!(settle(fonts, &s, &as_is), (None, false), "{text}");
+        assert_eq!(settle(fonts, &s, &grown), (reason, true), "{text}");
     }
 }
 

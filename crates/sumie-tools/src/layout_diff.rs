@@ -43,7 +43,7 @@ mod retest;
 #[cfg(test)]
 mod tests;
 
-use retest::{Dug, Next, Retry, WIDE, dig, step};
+use retest::{Dug, Next, Retry, WIDE, dig, step, strangers};
 
 /// 合ったとみなす差（ユーザー単位か画面の px の大きい方で、DOM の丸めを除いたもの）。
 const NEAR: f64 = 0.004;
@@ -1799,10 +1799,11 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
         set.values.adjust.0 != 0
             && fonts.kinds.get(c.face as usize).is_some_and(|k| k.1 || !first(k) || bold || c.varied)
     };
-    // システムの書体では、書体の名前が並びのどれかは分からないので、書体が 2 つ以上あれば
-    let mixed = fonts.kinds.is_empty() && cells.iter().any(|c| c.face != cells[0].face);
-    let sized = |s: &Span| s.from < s.to && s.set.values.adjust.0 != 0;
-    if (cells.iter().any(adjusted) || mixed && w.spans.iter().any(sized)) && level(&cells) {
+    // システムの書体では、書体の名前が並びのどれかは分からないので、要素の主な書体で描かない字があれば
+    let sized = |c: &TextCell| w.spans[w.owners[c.chars[0] as usize] as usize].set.values.adjust.0 != 0;
+    let mixed = fonts.kinds.is_empty() && cells.iter().any(sized);
+    let mixed = mixed && strangers(fonts, s, w, &cells)?.iter().any(sized);
+    if (cells.iter().any(adjusted) || mixed) && level(&cells) {
         return Ok(Verdict::Known(Reason::Adjusted, v));
     }
     let (ours, theirs) = font_names_of(fonts, &cells, d);
