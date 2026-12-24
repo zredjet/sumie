@@ -265,8 +265,8 @@ ADR-240 (2)）。描き方は Chrome に合わせる。
 **完了条件**：文字の集まりの残りで基準を満たす（GeezaPro のアラビア文字の接続を含む。アラビア文字・ヘブライ文字・`textPath`・装飾・
 縦書きの自作の例を、システムの書体で描く例に足す）／Kura の textPath の攻撃の例（拡大 10¹⁸・区間 2 万に 5,000 字・相対の命令の
 積み重ね）を見積もりの内で描く（時間 ≤ 手間 × 2 ns）／Kura の互換の例 S6（区切りのない数の transform を持つ path へのふつうの
-textPath）をかならず描く／文字の `Later` 6 つ（`TextPath`・`TextDecoration`・`Baseline`・`Direction`・`VerticalText`・
-`AatReorder`）と、文字の種類の表の M6 の断りの印（`LATER_BIDI`・`LATER_REORDER`）を返す所がなくなる／文字のない文書の
+textPath）をかならず描く／文字の `Later` 5 つ（`TextPath`・`TextDecoration`・`Baseline`・`Direction`・`VerticalText`）と、
+文字の種類の表の M6 の断りの印（`LATER_BIDI`）を返す所がなくなる／文字のない文書の
 `render-v0.jsonl`・`estimate.jsonl` が 1 行も動かない／新しいファズの対象（双方向・弧長・縦の書体）を足し、長いファズを各 1 時間
 
 **依頼文**
