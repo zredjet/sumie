@@ -1709,3 +1709,46 @@ fn from_font_is_settled_where_it_is_written() {
     let usual = of(&text(""));
     assert_eq!(both.0, [usual.0[0], number.0[0], usual.0[0]]);
 }
+
+/// つながる文字は、文書から組んでも、つなぎの形になる：要素や大きさが替わってもつながり、`x` で置き直した字の前で切れる。
+#[test]
+fn joined_letters_take_their_forms() {
+    use sumie_testkit::font_gen::glyph::simple;
+    use sumie_testkit::font_gen::item::char_font;
+    use sumie_testkit::font_gen::ot::{LayoutSpec, Lookup, Script, Spec, Sub};
+    // 字形 g の箱は、幅が 10 g。字は 1 と 2、形 k の字形は 10 k ＋ 字の番号
+    let boxed = |g: i16| simple(&[&[(0, 0, true), (0, 400, true), (10 * g, 400, true), (10 * g, 0, true)]]);
+    let more: String = (0..42u32).filter_map(|k| char::from_u32(0xf0000 + k)).collect();
+    let all: Vec<Vec<u8>> = (0..48).map(boxed).collect();
+    let forms: Vec<([u8; 4], Vec<u16>)> =
+        (0..).zip([*b"fina", *b"init", *b"isol", *b"medi"]).map(|(k, tag)| (tag, vec![k])).collect();
+    let to = |k: u16| Lookup::new(1, vec![Sub::Single(vec![(1, 10 * k + 1), (2, 10 * k + 2)])]);
+    let mut gsub = LayoutSpec::simple(&forms, (1..5).map(to).collect());
+    let default = gsub.scripts[0].default.clone();
+    gsub.scripts = [*b"mong", *b"phag"].map(|tag| Script { tag, default: default.clone(), langs: vec![] }).to_vec();
+    let font = char_font("Joined", "Regular", 400, &format!("ᠠꡀ{more}")).with_glyf(&all, false);
+    let set = fonts_and(&[], &[Spec { gsub: Some(gsub), ..Spec::default() }.tables(font).build()]);
+    let look = |body: &str| -> Vec<u32> {
+        let src = svg(&format!("<text y='50' font-family='Joined' font-size='10'>{body}</text>"));
+        let t = build_with(&set, &src).unwrap();
+        let wide = |g: &GlyphItem| {
+            let (_, path) = t.outline(g.outline).unwrap();
+            (path.coords.iter().step_by(2).fold(0.0, |a, &x| if x > a { x } else { a }) * 100.0).round() as u32
+        };
+        texts(&t).iter().flat_map(|n| glyphs(&t, n).iter().map(wide).collect::<Vec<_>>()).collect()
+    };
+    let [fina, init, isol, medi] = [11, 21, 31, 41];
+    for (body, want) in [
+        ("ᠠ", vec![isol]),
+        ("ᠠᠠᠠ", vec![init, medi, fina]),
+        ("ꡀꡀ", vec![init + 1, fina + 1]),
+        ("ᠠ<tspan fill='red'>ᠠ</tspan>ᠠ", vec![init, medi, fina]),
+        ("ᠠ<tspan font-size='20'>ᠠ</tspan>ᠠ", vec![init, medi, fina]),
+        ("ᠠ<tspan x='50'>ᠠ</tspan>ᠠ", vec![isol, init, fina]),
+        // 0 は、空白の字形（輪郭がない）
+        ("ᠠ ᠠ", vec![isol, 0, isol]),
+        ("ᠠ&#x200d;", vec![init]),
+    ] {
+        assert_eq!(look(body), want, "{body}");
+    }
+}

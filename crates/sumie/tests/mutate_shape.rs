@@ -279,6 +279,30 @@ fn mark_spans(first: char, mark: char, n: usize) -> (FontSet, ShapeCase) {
     (font_set(&[font]), case)
 }
 
+/// 計画の覚えは、feature を当てる字が範囲で決まるかも見る：ハングルの字母の字には `calt` を当てない（音節の字には当てる）。書いた `calt` のある音節の
+/// 区切りと、書かない字母の区切りは、feature の組が同じで、そこだけが違う。
+#[test]
+fn plans_tell_jamo_from_syllables() {
+    static CALT: &[([u8; 4], u32)] = &[(*b"calt", 1)];
+    let base = char_font("Alpha", "Regular", 400, "\u{ac00}a\u{1100}");
+    let to = Lookup::new(1, vec![Sub::Single(vec![(1, 2), (3, 2)])]);
+    let mut gsub = LayoutSpec::simple(&[(*b"calt", vec![0])], vec![to]);
+    let default = gsub.scripts[0].default.clone();
+    gsub.scripts = [b"DFLT", b"hang"].map(|t| Script { tag: *t, default: default.clone(), langs: vec![] }).into();
+    let set = font_set(&[Spec { gsub: Some(gsub), ..Spec::default() }.tables(base).build()]);
+    let (_, mut case) = long_case("f", 0);
+    let span = case.item.spans.remove(0);
+    let spans = [
+        ItemCaseSpan { text: vec!['\u{ac00}'], features: CALT, ..span.clone() },
+        ItemCaseSpan { text: vec!['\u{1100}'], ..span },
+    ];
+    case.values = vec![ShapeValues::default(); 2];
+    for order in [[0, 1], [1, 0]] {
+        case.item.spans = order.map(|k| spans[k].clone()).to_vec();
+        assert_eq!(check_case("音節と字母", &set, &case).runs, 2, "{order:?}");
+    }
+}
+
 /// 記号 1 字だけの `tspan` がいくつ並んでも、手間は個数に比例する（つなぎの形は、区切りごとに外の 10 字までしか見ない）。
 #[test]
 fn work_is_proportional_to_spans_of_marks() {

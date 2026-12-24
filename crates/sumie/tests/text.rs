@@ -54,12 +54,19 @@ fn run_case(name: &str, case: TextCase) -> bool {
 fn generated_documents_and_fonts_are_built() {
     let mut rng = ChaCha::from_u64(0x5eed_07e2);
     let n = 1_500;
-    let mut reached = 0;
+    let (mut reached, mut joined) = (0, 0);
     for k in 0..n {
         let data: Vec<u8> = (0..40 + rng.below(360)).map(|_| rng.next_u32() as u8).collect();
-        reached += usize::from(run_case(&format!("{k} 件目"), text_case(&data)));
+        let case = text_case(&data);
+        // つなぎの形の feature を持つ書体と、つながる字のある文書
+        let has = |data: &[u8], what: &[u8]| data.windows(what.len()).any(|w| w == what);
+        let joins = has(&case.svg, "ᠠ".as_bytes()) && case.files.iter().any(|f| has(f, b"mong") && has(f, b"init"));
+        let built = run_case(&format!("{k} 件目"), case);
+        reached += usize::from(built);
+        joined += usize::from(built && joins);
     }
-    eprintln!("木ができた {reached}/{n}");
+    eprintln!("木ができた {reached}/{n}（つなぎの段を通る {joined}）");
+    assert!(joined * 40 >= n, "つなぎの段を通る文書が少ない：{joined}/{n}");
     assert!(reached * 10 >= n * 8, "木ができた {reached}/{n}");
 }
 

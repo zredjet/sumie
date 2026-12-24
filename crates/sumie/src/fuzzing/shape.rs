@@ -370,27 +370,24 @@ fn run_shape_joined<'b>(
         if later != naive_turns(whole, whole.chars.of(input.chars)) {
             return Ok(Check::Violation("断った区切りが、裏返す区切りと違う"));
         }
-        // 逆の向き・ほかの文字の種類・後ろ半分を、間に組む
+        // 逆の向き・ほかの文字の種類・後ろ半分と、言語だけ・feature だけの違う区切りを、間に組む。新しい組み手とも比べる
         let half = TextRange { from: from.midpoint(to), to };
-        for other in [
-            WholeItem { rtl: !whole.rtl, ..whole },
-            WholeItem { script: Script::COMMON, ..whole },
-            WholeItem { chars: half, ..whole },
-        ] {
-            shaper.shape_whole(docs, &input, other)?;
-        }
-        // 言語だけ・feature だけの違う区切りも、間に組む。新しい組み手とも比べる
         let own = style.lang.to;
         let lang = |from: u32, to: u32| TextRange { from: own.saturating_add(from), to: own.saturating_add(to) };
-        for (lang, features) in
-            [(lang(0, 2), style.features), (lang(2, 4), style.features), (style.lang, TextRange::default())]
-        {
+        for (whole, lang, features) in [
+            (WholeItem { rtl: !whole.rtl, ..whole }, style.lang, style.features),
+            (WholeItem { script: Script::COMMON, ..whole }, style.lang, style.features),
+            (WholeItem { chars: half, ..whole }, style.lang, style.features),
+            (whole, lang(0, 2), style.features),
+            (whole, lang(2, 4), style.features),
+            (whole, style.lang, TextRange::default()),
+        ] {
             let styles = [TextStyle { lang, features, ..style }];
             let other = TextInput { styles: &styles, ..input };
             let ours = shaper.shape_whole(docs, &other, whole)?;
             let fresh = Shaper::new(budget, set).shape_whole(docs, &other, whole)?;
             if ours.glyphs.as_slice() != fresh.glyphs.as_slice() || ours.runs.as_slice() != fresh.runs.as_slice() {
-                return Ok(Check::Violation("言語か feature だけが違う区切りの覚えで、組みが変わった"));
+                return Ok(Check::Violation("前に組んだ区切りの覚えで、組みが変わった"));
             }
         }
         let again = shaper.shape_whole(docs, &input, whole)?;

@@ -84,7 +84,7 @@ const FEATURES: [&[([u8; 4], u32)]; 9] = [
 const LANGS: [[u8; 4]; 4] = [*b"ARA ", *b"FAR ", *b"IWR ", *b"URD "];
 
 /// 狙って作った表：形ごとの 1 → 1、続く 2 字の合字、線の印の 1 → 多、続け書きの点、記号の点。`glyphs` は字形の数。
-fn joined(rng: &mut ChaCha, glyphs: u16, marks: &[u16], tag: [u8; 4]) -> Spec {
+pub(crate) fn joined(rng: &mut ChaCha, glyphs: u16, marks: &[u16], tag: [u8; 4]) -> Spec {
     let all = || 1..glyphs;
     let next = |g: u16, by: u16| 1 + (g - 1 + by) % (glyphs - 1);
     let single = |by: u16| Lookup::new(1, vec![Sub::Single(all().map(|g| (g, next(g, by))).collect())]);

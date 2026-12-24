@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 
 use crate::chacha::ChaCha;
 use crate::font_gen::item::char_font;
+use crate::font_gen::join::joined;
 use crate::font_gen::ot::random;
 use crate::font_gen::outline_seeds::{PROGRAMS, glyf_shapes};
 use crate::font_gen::var::{Tuple, glyph_variations, gvar};
@@ -54,6 +55,27 @@ const FAMILIES: [&str; 4] = ["Alpha", "Beta", "Gamma", "Nowhere"];
 /// 書体が持つ字。組版の表の乱数は、頭の 24 の字形だけを使う。
 const HELD: &str = "ABCDEFGabcdefg i.é\u{301}漢字かな「」、\u{200d}\u{ad}\u{1f600}クス";
 
+/// つなぎの段を通る字（左から右のつながる文字と、強い字のない、右から左の文字の種類の数字と記号）。持つ書体では [`HELD`] の前に置く。
+const JOINING: &str = "ᠠᠡᠨ\u{180b}\u{180e}ꡀꡁꡂ\u{6f1}\u{6f2}\u{2044}\u{64b}\u{7eb}";
+
+/// [`JOINING`] の字の文。
+const JOINED: [&str; 14] = [
+    "ᠠ",
+    "ᠠᠡᠨ",
+    "ᠨ\u{180b}ᠠ",
+    "ᠠ\u{180e}",
+    "\u{180b}",
+    "ᠠ\u{200d}",
+    "\u{200c}ᠡ",
+    "ꡀꡁꡂ",
+    "ꡂ",
+    "\u{6f1}\u{6f2}",
+    "\u{6f1}\u{2044}\u{6f2}",
+    "\u{64b}\u{64b}",
+    "\u{7eb}",
+    "ᠠꡀ",
+];
+
 /// 文に出す字と、書体のない字。
 const WORDS: [&str; 22] = [
     "ij",
@@ -87,6 +109,7 @@ fn face(d: &mut Dice<'_>) -> Vec<u8> {
     let held: String = match shape & 3 {
         0 => HELD.chars().take(24).collect(),
         1 => HELD.chars().rev().collect(),
+        2 => JOINING.chars().chain(HELD.chars()).collect(),
         _ => HELD.to_string(),
     };
     let glyphs = held.chars().count() + 4;
@@ -107,6 +130,15 @@ fn face(d: &mut Dice<'_>) -> Vec<u8> {
     };
     let mut rng = d.rng();
     font = match d.below(6) {
+        3 | 4 if shape & 3 == 2 => {
+            let marks: Vec<u16> = (1..)
+                .zip(held.chars())
+                .filter(|h| "\u{180b}\u{64b}\u{7eb}\u{301}".contains(h.1))
+                .map(|h| h.0)
+                .collect();
+            let tag = d.pick(&[*b"mong", *b"mong", *b"phag", *b"arab"]);
+            joined(&mut rng, u16::try_from(glyphs).expect("少ない"), &marks, tag).tables(font)
+        }
         0 => font.table(b"morx", aat::random_morx(&mut rng)),
         1 => font.table(b"kerx", aat::random_kerx(&mut rng)).table(b"trak", aat::random_trak(&mut rng)),
         2 => {
@@ -301,6 +333,7 @@ fn text(d: &mut Dice<'_>, out: &mut String) {
             1 if !open.is_empty() => {
                 let _ = write!(out, "</{}>", open.pop().unwrap_or(""));
             }
+            _ if d.one_in(6) => out.push_str(d.pick(&JOINED)),
             _ => out.push_str(d.pick(&WORDS)),
         }
     }
