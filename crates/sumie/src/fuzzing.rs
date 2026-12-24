@@ -800,6 +800,34 @@ pub fn values_parse(data: &[u8]) -> Check {
     Check::Ok
 }
 
+/// 数学の関数 1 つ（`text` の全体）を計算する（1em ＝ 10px、ほかの相対の単位は 1px）。答えは長さなら 0・px・割合、数なら 1・値・0、角度
+/// なら 2・度・0、割合なら 3・値・0。4 は組で書けない式。読めなければ None（`percents` は 0 書けない・1 割合という型・2 長さ・3 長さで
+/// 基準は 200px）。
+pub fn calc_value(text: &[u8], percents: u8) -> Option<(u8, f64, f64)> {
+    use crate::values::calc::{Percents, Read, SPLIT, Scene};
+    use crate::values::{Length, Unit};
+    let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let mut v = values_at(text, crate::xml::lex::Span { start: 0, end: text.len() as u32 }, &b);
+    let px = |value: f64, unit: Unit| {
+        Some(Length::new(value, unit).absolute_px().unwrap_or(if unit == Unit::Em { value * 10.0 } else { value }))
+    };
+    let percents = match percents {
+        0 => Percents::No,
+        1 => Percents::Own,
+        2 => Percents::Of(None),
+        _ => Percents::Of(Some(200.0)),
+    };
+    let Read::Value(n) = v.math(&Scene { percents, px: &px }).ok()? else { return None };
+    if !v.at_end().ok()? {
+        return None;
+    }
+    if n.flags & SPLIT != 0 {
+        return Some((4, 0.0, 0.0));
+    }
+    let (a, x, y) = (n.as_length().map(|(a, b)| (0, a, b)), n.as_number(), n.as_angle());
+    a.or(x.map(|x| (1, x, 0.0))).or(y.map(|x| (2, x, 0.0))).or(n.as_percent().map(|x| (3, x, 0.0)))
+}
+
 /// 値の字句を読む口（[`values_parse`] が使う）。
 fn values_at<'a>(text: &'a [u8], range: crate::xml::lex::Span, b: &'a Budget<'_>) -> crate::values::Values<'a, 'a> {
     let b: &'a Budget<'a> = b;
