@@ -440,6 +440,10 @@ fn the_phase_snaps_to_a_boundary() {
     for off in [5.0 - e, 5.0, 5.0 + e] {
         assert_eq!(of(&[5.0, 0.0, 0.0, 5.0], off, PHASE_SNAP), (1, 0.0), "{off}");
     }
+    // 寄せるのは合計の 2⁻⁴⁰ 倍までだけ
+    let far = 50.0 * PHASE_SNAP * 4.0;
+    assert_eq!(of(&[25.0, 25.0], 25.0 - far, PHASE_SNAP).0, 0);
+    assert!(of(&[25.0, 25.0], 25.0 + far, PHASE_SNAP).1 > 0.0);
     assert_eq!(of(&[25.0, 25.0], 25.0 - e, 0.0).0, 0);
     assert!(of(&[25.0, 25.0], 25.0 + e, 0.0).1 > 0.0);
     for snap in [0.0, PHASE_SNAP] {

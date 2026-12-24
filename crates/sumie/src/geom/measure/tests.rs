@@ -53,6 +53,14 @@ fn the_measure_changes_where_chrome_changes() {
     }
 }
 
+/// 分けて増える長さが道の長さの 2⁻²⁰ 倍より短い平たい曲線では、測りは変わらない（長さの和は f32 なので、Chrome では増えない）。
+#[test]
+fn a_gain_too_short_to_see_is_ignored() {
+    // 弦からの離れは .06（倍率 10 の許し .05 を超える）と 4。増えは長さの 1e-8 倍と 4e-5 倍
+    assert_eq!(ratio("M0 0Q500 .12 1000 0", 10.0).0, 1.0);
+    assert!(ratio("M0 0Q500 8 1000 0", 10.0).0 < 1.0);
+}
+
 /// 大きく拡大すれば、比は「倍率 1 の弦の長さの和 ÷ 曲線の長さ」になる。縮小はその逆の向き。
 #[test]
 fn the_ratio_tends_to_chords_over_arcs() {
