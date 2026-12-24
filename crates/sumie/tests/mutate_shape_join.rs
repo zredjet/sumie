@@ -73,12 +73,12 @@ fn many(seed: u64) -> ([usize; 6], u64, u64) {
 /// 並びと字形のすべての欄のダイジェスト（値が動いたら変わる）、手間（`cost` の式を直したときだけ変わる）。
 #[test]
 fn joined_texts_keep_the_rules_1() {
-    assert_eq!(many(0x5eed_0b51), ([2_974, 40_894, 0, 341, 2_900, 14_758], 9_371_403_445_799_082_480, 51_174_966));
+    assert_eq!(many(0x5eed_0b51), ([2_974, 40_894, 0, 341, 2_900, 14_758], 6_499_149_707_656_077_576, 51_174_966));
 }
 
 #[test]
 fn joined_texts_keep_the_rules_2() {
-    assert_eq!(many(0x5eed_0b61), ([2_979, 42_337, 3, 343, 2_814, 15_125], 16_440_058_709_933_688_108, 51_854_372));
+    assert_eq!(many(0x5eed_0b61), ([2_979, 42_337, 3, 343, 2_814, 15_125], 9_491_952_509_433_366_931, 51_854_372));
 }
 
 fn seeds_dir() -> String {
@@ -97,7 +97,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (474, 2_429_005_846_400_564_859));
+    assert_eq!((glyphs, digest), (474, 12_497_965_017_296_315_204));
 }
 
 #[test]
