@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300" fill="none" stroke="#000" stroke-width="12" stroke-dasharray="1000">
+  <!-- 閉じた形の全体が 1 本の破線に入るとき：始めの角をつなぐのは、道の全体が軸に沿う長方形 1 つのときだけ（Chrome と同じ） -->
+  <!-- つなぐ：rect・path の長方形（回る向き・辺の途中の点）・変形した長方形 -->
+  <rect x="20" y="20" width="50" height="40"/>
+  <path d="M90 20V60H140V20z"/>
+  <path d="M160 20H180H210V60H160z"/>
+  <rect x="240" y="20" width="50" height="40" transform="rotate(15 265 40)"/>
+  <rect x="320" y="20" width="50" height="40" transform="skewX(10)" stroke-linecap="round"/>
+  <!-- つながない：三角・星・ひし形・台形・丸い角と尖った角 -->
+  <g stroke="#a04020">
+    <path d="M20 90H70L45 135z"/>
+    <polygon points="115,85 122,105 143,105 126,118 132,138 115,126 98,138 104,118 87,105 108,105"/>
+    <path d="M185 85L210 112L185 139L160 112z" stroke-linejoin="round"/>
+    <path d="M250 90H280L295 135H235z" stroke-linejoin="bevel"/>
+    <path d="M345 85C380 115 370 140 345 140S310 115 345 85z"/>
+  </g>
+  <!-- つながない：閉じない長方形・ほかの部分パスがある長方形・四角い端・non-scaling-stroke で回した長方形 -->
+  <g stroke="#2060a0">
+    <path d="M20 170H70V210H20V170"/>
+    <path d="M90 170H140V210H90zM110 185h10v10h-10z" stroke-width="6"/>
+    <rect x="165" y="170" width="45" height="40" stroke-linecap="square" stroke-linejoin="bevel"/>
+    <rect x="240" y="170" width="50" height="40" transform="rotate(15 265 190)" vector-effect="non-scaling-stroke"/>
+    <path d="M320 170H370V210H320zM5 5"/>
+  </g>
+  <!-- 破線が 2 本以上で、頭も終わりも線の中なら、どの形もつなぐ -->
+  <g stroke="#208040">
+    <path d="M20 240H70L45 285z" stroke-dasharray="60 7"/>
+    <path d="M100 240H140V280H100z" stroke-dasharray="50 9"/>
+    <path d="M185 235L210 262L185 289L160 262z" stroke-dasharray="100 5"/>
+    <path d="M240 240H290L265 285z" stroke-dasharray="10 9999"/>
+  </g>
+</svg>
