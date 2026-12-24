@@ -1110,3 +1110,38 @@ fn a_phase_on_a_boundary_leaves_no_dot() {
     let px = draw(&path("M0 0H1", at, "transform=\"translate(20 50) scale(80)\""));
     assert_eq!(px[(50 * 120 + 18) * 4 + 3], 255);
 }
+
+/// 線が描かれていくアニメーションと円グラフの書き方では、倍率と大きさがどれでも、余分な端の点が出ない（Chrome 159 と同じ）。
+#[test]
+fn the_usual_line_drawing_and_pie_dashes() {
+    for k in 0..60 {
+        let (r, s) = (15.0 + f64::from(k) * 0.137, [1.0, 1.7, 0.31][k as usize % 3]);
+        let to = format!("transform=\"translate(60 50) scale({s})\"");
+        let (r, w) = (r / s, 6.0 / s);
+        let open = format!("M{r} 0A{r} {r} 0 0 1 0 {r}L0 {}", -r * 1.3);
+        let round = format!("M{r} 0A{r} {r} 0 1 1 {} 0A{r} {r} 0 1 1 {r} 0z", -r);
+        for cap in ["butt", "round", "square"] {
+            let at = |dash: &str| format!("stroke-width=\"{w}\" stroke-linecap=\"{cap}\" {dash}");
+            // 始まりの 1 コマ：線はまだ何も見えない
+            for d in [&open, &round] {
+                for dash in [
+                    "pathLength=\"1\" stroke-dasharray=\"1\" stroke-dashoffset=\"1\"",
+                    "pathLength=\"1\" stroke-dasharray=\"1\" stroke-dashoffset=\"-1\"",
+                    "stroke-dasharray=\"1000\" stroke-dashoffset=\"1000\"",
+                ] {
+                    let px = draw(&path(d, &at(dash), &to));
+                    assert!(px.iter().all(|&v| v == 0), "{dash} {cap} {r} {s} {d}");
+                }
+            }
+            // 円グラフ：12 時から 3 時までの 1/4 だけ（端の形の分の 3 画素と、縁の 1 画素を除いて、外には何も描かない）
+            let pie = "pathLength=\"100\" stroke-dasharray=\"25 75\" stroke-dashoffset=\"25\"";
+            let px = draw(&path(&round, &at(pie), &to));
+            for (i, p) in px.as_chunks::<4>().0.iter().enumerate() {
+                assert!(p[3] == 0 || (i % 120 >= 56 && i / 120 <= 53), "{cap} {r} {s} {} {}", i % 120, i / 120);
+            }
+            let mid = r * s * std::f64::consts::FRAC_1_SQRT_2;
+            let (x, y) = ((60.0 + mid) as usize, (50.0 - mid) as usize);
+            assert_eq!(px[(y * 120 + x) * 4 + 3], 255, "{cap} {r} {s}");
+        }
+    }
+}
