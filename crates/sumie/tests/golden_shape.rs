@@ -144,7 +144,12 @@ struct Span {
     trim: u8,
     features: Vec<([u8; 4], u32)>,
     axes: Vec<([u8; 4], f64)>,
+    proportional: bool,
     spacing: f64,
+    /// 太字・斜体・小型の大文字の合成を止める（書いたものだけ偽）
+    synthesis: [bool; 3],
+    placed: Vec<u32>,
+    apart: Vec<u32>,
     values: ItemValues,
     text: Vec<char>,
 }
@@ -160,9 +165,10 @@ where
 }
 
 fn span(text: &str) -> Span {
-    let mut s = Span { weight: 400.0, stretch: 100.0, ..Span::default() };
+    let mut s = Span { weight: 400.0, stretch: 100.0, synthesis: [true; 3], ..Span::default() };
     for (k, v) in text.split(';').map(|p| p.split_once('=').unwrap()) {
         let n = || v.parse::<f64>().unwrap();
+        let places = || v.split(' ').map(|k| k.parse().unwrap()).collect::<Vec<u32>>();
         match k {
             "font" => s.families = v.split(',').map(|n| (n.to_owned(), false)).collect(),
             "weight" => s.weight = n(),
@@ -173,7 +179,15 @@ fn span(text: &str) -> Span {
             "trim" => s.trim = v.parse().unwrap(),
             "features" => s.features = named(v),
             "axes" => s.axes = named(v),
+            "proportional" => s.proportional = v == "1",
             "letter-spacing" => s.spacing = n(),
+            "no-synthesis" => {
+                for k in places() {
+                    s.synthesis[k as usize] = false;
+                }
+            }
+            "placed" => s.placed = places(),
+            "apart" => s.apart = places(),
             "size" => s.values.size = n(),
             "variants" => s.values.variants = v.parse().unwrap(),
             "kerning" => s.values.kerning = v.parse().unwrap(),
@@ -225,12 +239,12 @@ fn shaped(
             caps: s.caps,
             trim: s.trim,
             features: &s.features,
-            proportional: false,
+            proportional: s.proportional,
             spacing: s.spacing,
             axes: &s.axes,
-            synthesis: [true; 3],
-            placed: &[],
-            apart: &[],
+            synthesis: s.synthesis,
+            placed: &s.placed,
+            apart: &s.apart,
             values: s.values,
         })
         .collect();
@@ -514,6 +528,7 @@ fn cases() -> Vec<Case> {
             &[(&v, "a\u{301} b\u{323} x\u{302}\u{327}")],
         );
     }
+    cases_of_borders(&mut add);
     cases_of_japanese(&mut add);
     cases_of_many_fonts(&mut add);
     out
@@ -521,6 +536,25 @@ fn cases() -> Vec<Case> {
 
 /// 例を足す口：名前・書体のファイル・代わりの並び・値の組と文。
 type Add<'a> = &'a mut dyn FnMut(&str, &[&'static str], &'static str, &[(&str, &str)]);
+
+/// 合成を止める値と、位置の付いた字・倍率の付いた頭の字の手前で切る組み。
+fn cases_of_borders(add: Add<'_>) {
+    // カーニング・合字・約物の詰め
+    for (name, v) in [
+        ("no-bold", "weight=700;italic=1;no-synthesis=0"),
+        ("no-slant", "weight=700;italic=1;no-synthesis=1"),
+        ("no-small-caps", "caps=1;no-synthesis=2"),
+        ("placed", "placed=1 9"),
+        ("apart", "apart=1 9"),
+    ] {
+        let v = format!("font=Noto Sans;{v}");
+        add(&format!("noto-sans/{name}"), &[SANS], "", &[(&v, "AVA offices")]);
+    }
+    for (name, v) in [("placed", "placed=1"), ("apart", "apart=1"), ("proportional", "proportional=1")] {
+        let v = format!("font=Sumie Test Halt;lang=ja;{v}");
+        add(&format!("halt/{name}"), &["made/SumieTestHalt-Regular.ttf"], "", &[(&v, "」「漢）（字」。「")]);
+    }
+}
 
 fn cases_of_japanese(add: Add<'_>) {
     // 約物の詰め（1 つ目の書体は詰める幅を持たないので、どの値でも同じ）
