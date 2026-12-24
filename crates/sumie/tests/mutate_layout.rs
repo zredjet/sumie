@@ -275,7 +275,9 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         (format!("{k} 件目"), (0..n).map(|_| rng.next_u32() as u8).collect())
     });
     let [mut count, mut compared, mut fitted, mut many] = [0usize; 4];
-    for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(made) {
+    // 並びの終わりの字形が、後ろの並びに出る字形に付き、`trak` の回数が並びの足す字形の数より多い文（ファズで見つけた）
+    let beyond = [("後ろの並びに付く字形".to_string(), include_bytes!("data/shape_found_5.bin").to_vec())];
+    for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(beyond).chain(made) {
         let (out, heap) = lay(&data, &Never);
         assert_ok(&out, &heap, &name);
         assert!(!out.limited && !out.cancelled, "{name}");
