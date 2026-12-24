@@ -173,6 +173,14 @@ fn zero_lengths() {
             "{d}"
         );
     }
+    // 初めの弦の長さが丸めで 0 になる曲線の始め（制御点が 2 つとも始めの点に重なり、座標が大きい）
+    let d = data("M1e12 1e12c0 0 0 0 60 80");
+    let a = Arclen::new(d.path(), &ID, 1.0, &b).unwrap().unwrap();
+    let mut c = a.cursor().unwrap();
+    let got = c.spot_at(0.0).unwrap();
+    assert!(c.sums.get(0) == Some(&0.0) && a.path_length() > 99.0);
+    assert_eq!(got, spot(1e12, 1e12, 0.6, 0.8));
+    drop(c);
     // 終わりの点は、長さのある最後の区間の終わり（あとの移動と長さ 0 の区間は見ない）
     for d in ["M0 0H7", "M0 0H7h0", "M0 0H7M50 50", "M0 0H7M50 50z"] {
         let v = data(d);

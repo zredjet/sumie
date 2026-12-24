@@ -249,7 +249,8 @@ impl LenCursor<'_, '_, '_> {
         let lo = open.base + i.checked_sub(1).map_or(0.0, sum);
         let hi = open.base + sum(i);
         let u = if s <= lo || hi - s > near {
-            math::min((i as f64 + (s - lo) / (hi - lo)) / f64::from(open.n), 1.0)
+            // 割合は 1 以下で、足して割った丸めも 1 を越えない
+            (i as f64 + (s - lo) / (hi - lo)) / f64::from(open.n)
         } else {
             // 弦の終わりは、割合を足さずに、ちょうどの t にする（尖った点の導関数が 0 になる）
             (i as f64 + 1.0) / f64::from(open.n)
