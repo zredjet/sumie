@@ -1311,7 +1311,10 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     `ital`・`slnt`）、`font-variation-settings` で上書きし、どれも軸の範囲に収める。`italic` は、1 に届く `ital` があれば `ital` を 1 にして
     `slnt` は動かさず、なければ `slnt` を −14。`oblique a` は、角度に依らず `ital` が 0 で `slnt` が −a（Chrome と同じ）。`opsz` は変形を
     見ずに `font-size` をそのまま使い、`font-optical-sizing: none` なら書体の既定の値にする（`system-ui` でも。Chrome は `system-ui` と代わりの
-    書体でだけ、`none` のとき、変形を掛けたあとの大きさに合わせる。既知の差）
+    書体でだけ、`none` のとき、変形を掛けたあとの大きさに合わせる。既知の差）。`system-ui` では、Chrome の `opsz` は要素だけから決まらない（既知の差）：
+    倍率が違い、画面の px が同じ文字（24 px と、2 倍で描く 12 px）が 1 つの文書にあると、先に出た方の `opsz` と `trak` で描く（太さ・傾き・書いた
+    `opsz` も同じとき。`viewBox` で全体が拡大されるだけなら起きない）。文字が 1 つでも、書いた `opsz` と画面の px が（軸の範囲 17〜96 に収めて）
+    同じになると、倍率が 1 でなければ（`viewBox` の倍率も）、書いた値を捨てて `font-size` に合わせる
   - 目盛りが CSS と違う書体（`wght` か `wdth` が 1〜1000 の外へ出る。macOS では Skia だけ）は、その軸を連続に動かさず、名前つきの実体を
     1 つ選んで、その値にする（CSS が決めない軸も、選んだ実体の値。登録していない軸と、`font-optical-sizing: none` の `opsz`、`ital` で
     傾けるときの `slnt`）。段の名前を 300・400・700・900 と 75%・125% とみて、CSS Fonts の照合の順（幅 → 太さ）で選ぶ。Chrome で測った
