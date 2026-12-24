@@ -4689,7 +4689,7 @@ fn joins_whole_dash(path: PathRef<'_>, space: &Transform, pen: &Pen, budget: &Bu
 }
 
 /// 道の全体が、軸に沿う長方形を 1 周して閉じた部分パス 1 つだけか（頭に続く移動と、閉じのあとの、始めの点での長さ 0 の
-/// 閉じた部分パス（`zz`・`zm0 0z`）はよい）。線を作る座標系（`space` で写した点）の f32 の座標で見る。始めの点は
+/// 閉じた部分パス（`zz`・`zm0 0z`・`zh0z`）はよい）。線を作る座標系（`space` で写した点）の f32 の座標で見る。始めの点は
 /// 辺の途中でもよく、辺の途中に点があってもよいが、戻る辺・曲線・ほかの部分パス・末尾の移動があれば違う（どれも Chrome
 /// 159 の出力から）。見る箱に依らず道だけで決める。違うと分かった所で止まり、節ごとに [`LONE_RECT_STEP`] を払う。
 fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
@@ -4717,6 +4717,11 @@ fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Re
             }
             PathSeg::Close(..) if closed && moved != Some(false) => {
                 moved = None;
+                continue;
+            }
+            // 閉じたあとの、始めの点での長さ 0 の線（閉じれば何も足さない。閉じずに終われば `moved` が残って違う）
+            PathSeg::Line(a, b) if closed && moved != Some(false) && at(a) == start && at(b) == start => {
+                moved = Some(true);
                 continue;
             }
             PathSeg::Line(a, b) if !closed => (a, b),

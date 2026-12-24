@@ -68,6 +68,13 @@ fn only_a_lone_axis_aligned_rectangle_joins_its_first_corner() {
         ("M30 20H90V75H30zz", true),
         ("M30 20H90V75H30zm0 0z", true),
         ("M30 20H90V75H30zM5 5M30 20z", true),
+        // 閉じのあとの、始めの点での長さ 0 の線だけの、閉じた部分パス
+        ("M30 20H90V75H30zh0z", true),
+        ("M30 20H90V75H30zL30 20h0z", true),
+        ("M30 20H90V75H30zm0 0h0zz", true),
+        ("M30 20H90V75H30zM5 5M30 20h0z", true),
+        ("M30 20H90V75H30zh.0000001z", true),
+        ("M30 20H90V75H30za0 0 0 0 1 0 0z", true),
         // 閉じない・軸からずれる・戻る辺・まっすぐな曲線・ほかの部分パス・末尾の移動
         ("M30 20H90V75H30V20", false),
         ("M30 20L90 20.00001V75H30z", false),
@@ -79,6 +86,11 @@ fn only_a_lone_axis_aligned_rectangle_joins_its_first_corner() {
         ("M30 20H90V75H30zM5 5z", false),
         ("M30 20H90V75H30zM5 5zm0 0z", false),
         ("M30 20H90V75H30zm0 0", false),
+        ("M30 20H90V75H30zh0", false),
+        ("M30 20H90V75H30zM30 20h0", false),
+        ("M30 20H90V75H30zM5 5h0z", false),
+        ("M30 20H90V75H30zh0zM5 5", false),
+        ("M30 20H90V75H30zc0 0 0 0 0 0z", false),
         ("M5 5zM30 20H90V75H30z", false),
     ] {
         // 角の大きさの等しい 2 つの絵（f32 の刻みだけのずれは画素に出ない）と比べる
@@ -244,6 +256,16 @@ fn looking_for_a_lone_rectangle_is_paid() {
             holds(&doc(&path(&d, at, "")), &format!("{} {at}", &d[..20]));
         }
     }
+    // 見積もりは、歩きの分を節ごとに足している（実線との差で見る）
+    let est = |n: usize, at: &str| {
+        let src = doc(&path(&format!("M30 20H90V75H30z{}", "z".repeat(n)), at, ""));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        t.estimate(&RenderOptions::DEFAULT, &Never).unwrap().plan.work
+    };
+    let more = |at: &str| est(1000, at) - est(0, at);
+    let (dash, solid) = (more("stroke-dasharray=\"1000\""), more(""));
+    assert!(dash >= solid + 1000 * super::super::LONE_RECT_STEP, "{dash} {solid}");
     let (rect, work) = walk(&format!("M30 20L40 30{dots}"));
     assert!(!rect && work <= 2 * super::super::LONE_RECT_STEP, "{work}");
     let (rect, work) = walk(&"M30 20H90V75H30z".repeat(1000));
