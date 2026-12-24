@@ -142,6 +142,30 @@ fn zero_length_subpaths() {
     assert!(stroke(&[(5.0, 5.0)], true, &pen(Cap::Round, Join::Miter)).inside(5.0, 5.0));
     // M だけは描かない
     assert!(stroke(&[(5.0, 5.0)], false, &pen(Cap::Round, Join::Miter)).0.is_empty());
+    // 縁は太さの半分の所（内外 1%）。円は [`Pen::round_pieces`] の数に分ける
+    for i in 0..24 {
+        let (sn, cs) = (f64::from(i) * 0.26 + 0.01).sin_cos();
+        assert!(r.inside(5.0 + cs * 0.99, 5.0 + sn * 0.99) && !r.inside(5.0 + cs * 1.01, 5.0 + sn * 1.01), "円 {i}");
+        let k = cs.abs().max(sn.abs());
+        let (cs, sn) = (cs / k, sn / k);
+        assert!(s.inside(5.0 + cs * 0.99, 5.0 + sn * 0.99) && !s.inside(5.0 + cs * 1.01, 5.0 + sn * 1.01), "四角 {i}");
+    }
+    let pieces = pen(Cap::Round, Join::Miter).round_pieces(2.0 * core::f64::consts::PI);
+    assert_eq!((r.0.len(), r.0[0].len() as u64), (1, pieces + 1));
+}
+
+/// 点が 2 つだけの閉じた線（`M p L q z`）は、1 つの輪で全体を 1 度だけ覆う（両端の先は round の継ぎ目の半円）。
+#[test]
+fn closed_two_points_wind_once() {
+    for join in [Join::Miter, Join::Round, Join::Bevel] {
+        let c = stroke(&[(0.0, 0.0), (10.0, 0.0)], true, &pen(Cap::Butt, join));
+        for (x, y) in [(0.3, 0.2), (5.0, 0.9), (5.0, -0.9), (9.7, -0.2)] {
+            assert_eq!(c.winding(Point::new(x, y)), -1, "{join:?} ({x}, {y})");
+        }
+        for x in [-0.9, 10.9] {
+            assert_eq!(c.winding(Point::new(x, 0.1)), if join == Join::Round { -1 } else { 0 }, "{join:?} {x}");
+        }
+    }
 }
 
 /// 折れ線 1 本の外形（`dashes` があれば破線に分けてから）を `out` に足す。
@@ -192,7 +216,8 @@ fn zero_length_loops_turn_like_lines() {
     }
 }
 
-/// 1 つのパスの外形を合わせた塗りは、部分ごとの塗りの和（線・閉じた線・長さ 0 の点・破線のどれも打ち消し合わない）。
+/// 1 つのパスの外形を合わせた塗りは、部分ごとの塗りの和（線・閉じた線・長さ 0 の点・破線のどれも打ち消し合わない）。角だけの
+/// 折れ線で見る：きつい曲線の折り返しは、内側の縁が裏返るので除く（[`zero_length`] の注）。
 #[test]
 fn outlines_never_cancel_each_other() {
     let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x6737);
@@ -370,6 +395,22 @@ fn every_point_is_paid() {
     )
     .unwrap();
     assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
+    // 出した点も 1 つずつ払う（点・端・継ぎ目の円弧）
+    for (pts, closed) in [
+        (vec![(1.0, 1.0); 2], false),
+        (vec![(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)], false),
+        (vec![(0.0, 0.0), (9.0, 0.0), (9.0, 9.0)], true),
+    ] {
+        for cap in [Cap::Round, Cap::Square] {
+            let budget = nb();
+            let v: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
+            let (mut scratch, mut out) = (PolyBuf::new(&budget), Loops::default());
+            let p = Pen { scale: 1e4, ..pen(cap, Join::Round) };
+            stroke_polyline(Poly::corners(&v), closed, &p, &mut scratch, &budget, &mut { u64::MAX }, &mut out).unwrap();
+            let n = out.0.iter().map(Vec::len).sum::<usize>() as u64;
+            assert!(budget.work() >= n * crate::cost::OUTLINE_POINT, "{cap:?} {n} 点 {}", budget.work());
+        }
+    }
 }
 
 /// 差があふれる 2 点でも向きが出る。破線の区間の長さが有限でなければ、その先を分けない（終わる）。
