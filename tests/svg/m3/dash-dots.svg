@@ -25,7 +25,8 @@
     <path d="M20 45H110M29 45h0M49 45h0M80 60h0"/>
     <path d="M20 85h0M35 85h0M50 85H110"/>
     <path d="M20 110h0h40v15"/>
-    <path d="M80 110H110V130H80ZM95 120h0"/>
+    <path d="M80 110H110V130H84ZM95 120h0"/>
+    <path d="M20 33h0M35 33h0"/>
   </g>
   <!-- 細い線・縮めて細くなる線・non-scaling-stroke・f32 では同じ点になる線 -->
   <g stroke-dasharray="20 18" stroke-linecap="square" stroke-width="1" transform="translate(200 0)">
@@ -40,7 +41,7 @@
   <!-- 合計 0 の破線（実線の扱い）・塗りつき・pathLength・半透明 -->
   <g transform="translate(0 40)">
     <path d="M20 120h0M35 120h0M50 120h0z" stroke-dasharray="0 0"/>
-    <path d="M80 110H110V130H80ZM95 120h0" stroke-dasharray="20 18" fill="#f0c040"/>
+    <path d="M80 110H110V130H84ZM95 120h0" stroke-dasharray="20 18" fill="#f0c040"/>
     <path d="M140 120h0" stroke-dasharray="20 18" pathLength="100"/>
     <path d="M160 120h0M180 120h0" stroke-dasharray="20 18" pathLength="100"/>
     <path d="M210 120h0" stroke-dasharray="20 18" stroke="#206020" stroke-opacity=".5"/>
