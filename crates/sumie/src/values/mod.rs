@@ -226,6 +226,26 @@ impl Aspect {
     pub(crate) const DEFAULT: Aspect = Aspect { align: Align::XMidYMid, slice: false };
 }
 
+/// 計算の答えを長さにする（数は [`MathAt::numbers`] のときだけ）。
+fn length_of(x: calc::Num, math_at: MathAt<'_>) -> Option<Length> {
+    // 組で書けない式は、基準がなければ決まらない
+    if x.flags & calc::SPLIT != 0 && math_at.basis.is_none() {
+        return None;
+    }
+    if let Some(n) = x.as_number() {
+        return math_at.numbers.then(|| Length::new(n, Unit::None));
+    }
+    let (px, pct) = x.as_length()?;
+    if x.flags & calc::HAS_PERCENT == 0 {
+        Some(Length::new(px, Unit::Px))
+    } else if x.pure_percent() {
+        Some(Length::new(pct, Unit::Percent))
+    } else {
+        // 基準が要る
+        math_at.basis.and(x.as_px()).map(|v| Length::new(v, Unit::Px))
+    }
+}
+
 /// 値の字句を、空白を飛ばしながら読む口（複製すると、読めるかを試してから戻せる。読み直す分も払う）。
 #[derive(Clone, Copy)]
 pub(crate) struct Values<'s, 'b> {
@@ -235,11 +255,107 @@ pub(crate) struct Values<'s, 'b> {
     budget: &'b Budget<'b>,
     /// 最後に読んだ色が、昔の書き方（`,` で区切る）の rgb()・rgba() か（[`Values::color`]）
     pub(crate) comma_rgb: bool,
+    /// 最後に読んだ数・長さ・角度が、数学の関数の答えか（範囲の外なら、捨てずに端に切る）
+    computed: bool,
+    /// 数学の関数を計算する文脈（なければ数学の関数を読まない）
+    math_at: Option<MathAt<'b>>,
+}
+
+/// 数学の関数（`calc()` など）を計算する文脈。
+#[derive(Clone, Copy)]
+pub(crate) struct MathAt<'f> {
+    /// 文脈の要る長さの単位（em・vw など）を px にする口（[`calc::Scene`]）
+    pub(crate) px: &'f (dyn Fn(f64, Unit) -> Option<f64> + 'f),
+    /// 100% の長さ（決まらなければ None：割合と長さの混ざった式は読めない）
+    pub(crate) basis: Option<f64>,
+    /// 答えが単位のない数でも長さとして受けるか（SVG のプロパティとプレゼンテーション属性）
+    pub(crate) numbers: bool,
+}
+
+impl MathAt<'static> {
+    /// 値の形だけを確かめる文脈（答えの数に意味はない）。`viewport` は表示の領域で決まる単位を受けるか。
+    pub(crate) fn shape(viewport: bool, numbers: bool) -> MathAt<'static> {
+        fn any(v: f64, _: Unit) -> Option<f64> {
+            Some(v)
+        }
+        fn fixed(v: f64, u: Unit) -> Option<f64> {
+            (!u.viewport()).then_some(v)
+        }
+        MathAt { px: if viewport { &any } else { &fixed }, basis: Some(100.0), numbers }
+    }
+}
+
+/// 数・長さ・角度のどれか（[`Values::quantity`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Quantity {
+    Number(f64),
+    Length(Length),
+    Angle(f64),
 }
 
 impl<'s, 'b> Values<'s, 'b> {
     pub(crate) fn new(s: &'s [u8], range: Span, budget: &'b Budget<'b>) -> Values<'s, 'b> {
-        Values { s, lex: Lexer::over(s, range, budget), peeked: None, budget, comma_rgb: false }
+        let lex = Lexer::over(s, range, budget);
+        Values { s, lex, peeked: None, budget, comma_rgb: false, computed: false, math_at: None }
+    }
+
+    /// 数学の関数を `math_at` で計算して読むようにする。
+    pub(crate) fn with_math(mut self, math_at: MathAt<'b>) -> Values<'s, 'b> {
+        self.math_at = Some(math_at);
+        self
+    }
+
+    /// 100% の長さを替える（向きの違う長さが並ぶ値）。
+    pub(crate) fn percents_of(&mut self, basis: Option<f64>) {
+        if let Some(p) = self.math_at.as_mut() {
+            p.basis = basis;
+        }
+    }
+
+    /// いま読んだ値 `v` を `lo` 以上にする：直に書いた値なら範囲の外は壊れた値、計算の答えなら端に切る。
+    pub(crate) fn at_least(&self, v: f64, lo: f64) -> Option<f64> {
+        if v >= lo { Some(v) } else { self.computed.then_some(lo) }
+    }
+
+    /// いま読んだ長さを 0 以上にする（[`Values::at_least`] と同じ決まり）。
+    pub(crate) fn not_negative(&self, l: Length) -> Option<Length> {
+        self.at_least(l.value, 0.0).map(|v| Length::new(v, l.unit))
+    }
+
+    /// 次が数学の関数なら、計算して `to_kind` の型で読む。文脈がない・書き方が違う・型が合わないなら、読む前の位置に戻して None。
+    fn figure<T>(
+        &mut self,
+        percents: calc::Percents,
+        to_kind: impl FnOnce(calc::Num) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let Some(math_at) = self.math_at else { return Ok(None) };
+        let back = *self;
+        if let calc::Read::Value(x) = self.math(&calc::Scene { percents, px: math_at.px })?
+            && let Some(x) = to_kind(x)
+        {
+            self.computed = true;
+            return Ok(Some(x));
+        }
+        *self = back;
+        Ok(None)
+    }
+
+    /// 次の数・長さか割合・角度を、型を決めずに読む（数学の関数を型ごとに計算し直さないため）。
+    pub(crate) fn quantity(&mut self) -> Result<Option<Quantity>, Error> {
+        if let Some(x) = self.number_token()? {
+            return Ok(Some(Quantity::Number(x)));
+        }
+        if self.peek()?.kind == Kind::Function {
+            let math_at = self.math_at;
+            return self.figure(calc::Percents::Of(math_at.and_then(|p| p.basis)), |x| {
+                let length = |x| math_at.and_then(|p| length_of(x, p)).map(Quantity::Length);
+                x.as_number().map(Quantity::Number).or_else(|| x.as_angle().map(Quantity::Angle)).or_else(|| length(x))
+            });
+        }
+        if let Some(l) = self.length(false)? {
+            return Ok(Some(Quantity::Length(l)));
+        }
+        Ok(self.angle(false)?.map(Quantity::Angle))
     }
 
     pub(crate) fn budget(&self) -> &'b Budget<'b> {
@@ -338,23 +454,37 @@ impl<'s, 'b> Values<'s, 'b> {
         })
     }
 
-    /// 数（有限のものだけ）。
-    pub(crate) fn number(&mut self) -> Result<Option<f64>, Error> {
+    /// 直に書いた数（有限のものだけ）。
+    fn number_token(&mut self) -> Result<Option<f64>, Error> {
         let t = self.peek()?;
         if t.kind == Kind::Number && t.finite {
             self.next()?;
+            self.computed = false;
             return Ok(Some(t.value));
         }
         Ok(None)
     }
 
-    /// 長さか割合（`unitless` なら単位のない数も受ける）。
+    /// 数（有限のものだけ）。
+    pub(crate) fn number(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::No, |x| x.as_number());
+        }
+        self.number_token()
+    }
+
+    /// 長さか割合（`unitless` なら直に書いた単位のない数も受ける。計算の答えの数は [`MathAt::numbers`]）。割合と長さの混ざった式は
+    /// [`MathAt::basis`] で px にし、割合だけの式は割合のまま返す。
     pub(crate) fn length(&mut self, unitless: bool) -> Result<Option<Length>, Error> {
         let t = self.peek()?;
         if !t.finite {
             return Ok(None);
         }
         let l = match t.kind {
+            Kind::Function => {
+                let Some(math_at) = self.math_at else { return Ok(None) };
+                return self.figure(calc::Percents::Of(math_at.basis), |x| length_of(x, math_at));
+            }
             Kind::Number if unitless || t.value == 0.0 => Length::new(t.value, Unit::None),
             Kind::Percentage => Length::new(t.value, Unit::Percent),
             Kind::Dimension => match self.unit(&t) {
@@ -364,12 +494,13 @@ impl<'s, 'b> Values<'s, 'b> {
             _ => return Ok(None),
         };
         self.next()?;
+        self.computed = false;
         Ok(Some(l))
     }
 
     /// 単位のある角度だけを度で（`rotate` プロパティ：単位のない 0 は角度でない。Chrome と同じ。単位 B の 2 回目のレビュー）。
     pub(crate) fn angle_dim(&mut self) -> Result<Option<f64>, Error> {
-        if self.peek()?.kind != Kind::Dimension {
+        if !matches!(self.peek()?.kind, Kind::Dimension | Kind::Function) {
             return Ok(None);
         }
         self.angle(false)
@@ -382,6 +513,7 @@ impl<'s, 'b> Values<'s, 'b> {
             return Ok(None);
         }
         let deg = match t.kind {
+            Kind::Function => return self.figure(calc::Percents::No, |x| x.as_angle()),
             Kind::Number if unitless || t.value == 0.0 => t.value,
             Kind::Dimension => {
                 let is = |w: &[u8]| ident_is(self.s, t.inner, t.escaped, w);
@@ -403,6 +535,7 @@ impl<'s, 'b> Values<'s, 'b> {
             return Ok(None);
         }
         self.next()?;
+        self.computed = false;
         Ok(Some(deg))
     }
 

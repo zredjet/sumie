@@ -128,7 +128,7 @@ impl Num {
     }
 
     /// 割合の項だけでできているか（基準に依らず、割合のまま計算できる）。
-    fn pure_percent(&self) -> bool {
+    pub(crate) fn pure_percent(&self) -> bool {
         self.paired() && self.flags & HAS_LENGTH == 0 && self.v == 0.0
     }
 
