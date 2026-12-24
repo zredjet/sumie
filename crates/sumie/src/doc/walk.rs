@@ -25,8 +25,8 @@ use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{
     Axis, Base, Bufs, CDecl, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE,
-    FX_MASK, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds,
-    compute, resolve, upright,
+    FX_MASK, G_X, G_Y, LINK_CUT, LINK_LIVE, Metric, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL,
+    PropIds, attr_px, compute, resolve,
 };
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
@@ -1544,7 +1544,7 @@ pub(crate) enum AttrLen {
     Missing,
     /// 書いてあるが長さとして読めない（`auto`・壊れた値・空）
     Bad,
-    /// 読めた：解いた値（基準がなく解けなければ None）と、単位が % か
+    /// 読めた：解いた値（基準がなく解けなければ None）と、割合か（割合の入った計算も）
     Len(Option<f64>, bool),
 }
 
@@ -1561,13 +1561,11 @@ pub(crate) fn attr_len_read(
 ) -> Result<AttrLen, Error> {
     let budget = budget_ref(budget);
     let Some(v) = d.length_attr(at.root, at.node, name, budget)? else { return Ok(AttrLen::Missing) };
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-    let Some(l) = vals.length(true)? else { return Ok(AttrLen::Bad) };
-    if !vals.at_end()? {
-        return Ok(AttrLen::Bad);
-    }
-    let l = upright(l, c.vertical);
-    Ok(AttrLen::Len(resolve(l, c.font_size, c.line_height, base, axis), l.unit == Unit::Percent))
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: c.vertical, base };
+    Ok(match attr_px(v, Span::new(0, v.len()), &metric, axis, budget)? {
+        Some(x) => AttrLen::Len(x.px, x.relative),
+        None => AttrLen::Bad,
+    })
 }
 
 /// 大きさを中身で決める文書で、根の viewBox の幅か高さが 0 か（大きさは viewBox がないものとして中身の外接矩形で決め、

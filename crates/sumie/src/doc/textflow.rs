@@ -21,7 +21,7 @@ use crate::doc::walk::{TextStart, WalkItem, filter_links};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
 use crate::style::cascade::WIDE_NONE;
-use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
+use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, Metric, PropIds, VISIBLE, attr_px, compute};
 use crate::style::subst::ListItems;
 use crate::style::text::{
     TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_MATH, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP,
@@ -30,7 +30,6 @@ use crate::style::text_values::{Role, TextCx, TextIds, TextValues, attr_at, text
 use crate::unicode::case::{CaseLang, is_case_ignorable, is_cased, lower, title, upper};
 use crate::unicode::greek::{Greek, is_greek};
 use crate::unicode::{Category, props};
-use crate::values::Values;
 use crate::values::svgnum::number_list_f32;
 use crate::xml::lex::Span;
 use crate::xml::{KIND_TEXT, NONE, NS_SVG, Node};
@@ -472,16 +471,12 @@ impl<'b> FlowWalk<'_, '_, 'b> {
 
     /// 長さ 1 つ（`range` は `s` の中。長さとして読めなければ None）。
     fn one_length(&mut self, s: &[u8], range: Span, axis: Axis, unit: LengthCx) -> Result<Option<f64>, Error> {
-        let mut v = Values::new(s, range, self.budget);
-        let Some(l) = v.length(true)? else { return Ok(None) };
-        if !v.at_end()? {
-            return Ok(None);
-        }
-        let out = resolve(upright(l, unit.vertical), unit.size, unit.line, &self.base, axis);
-        if out.is_none() && l.unit.viewport() {
+        let metric = Metric { font: unit.size, line: unit.line, vertical: unit.vertical, base: &self.base };
+        let Some(x) = attr_px(s, range, &metric, axis, self.budget)? else { return Ok(None) };
+        if x.px.is_none() && x.viewport {
             self.out.unsure = true;
         }
-        Ok(out)
+        Ok(x.px)
     }
 
     /// 要素 `node` の長さの並び（`x`・`y`・`dx`・`dy`。`attr` は属性の番号と名前。項の分け方は [`ListItems`]）。長さとして読めない項が

@@ -125,6 +125,8 @@ pub(crate) struct BuildWeights {
     /// filter の型紙を集める（filter の要素と filter の宣言の両方がある。なければ木を作る段は参照の辺もなめない。M4 の単位 C の
     /// 1 回目のレビュー）
     pub(crate) filter_gather: bool,
+    /// 数学の関数（`calc()` など）がありうる文書か
+    pub(crate) math: bool,
 }
 
 /// 文書の全体の量（展開に依らない分）。
@@ -144,6 +146,8 @@ pub(crate) struct Globals {
     stops: u64,
     grad_attrs: u64,
     grad_attr_bytes: u64,
+    /// グラデーションと pattern の要素の、いちばん長い属性（数学の関数のある文書だけ）
+    max_server_attr: u64,
     /// pattern の要素の数（C4。属性の数とバイト数はグラデーションと一緒に数える）
     patterns: u64,
     /// image の要素の数（C7。あれば図形の節ごとに画像の塗りを数える）
@@ -634,10 +638,16 @@ fn global_pass<'b>(
             for a in doc.attrs_of(node) {
                 budget.spend(cost::OP_STEP)?;
                 g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(a.value.len() as u64);
+                if times > 1 && (grad || pat) {
+                    g.max_server_attr = g.max_server_attr.max(a.value.len() as u64);
+                }
             }
             let (rows, bytes) = length_rows(styles, NONE, i as u32, budget)?;
             g.grad_attrs = g.grad_attrs.saturating_add(rows);
             g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(bytes);
+            if times > 1 && (grad || pat) {
+                g.max_server_attr = g.max_server_attr.max(bytes);
+            }
         }
         for s in contexts(styles, &sweep, i as u32, budget) {
             let s = s?;
@@ -1365,6 +1375,26 @@ const fn filter_nums(g: &Globals) -> u64 {
     g.fe.saturating_mul(24).saturating_add(g.fe_attr_bytes / 2).saturating_add(g.fe_attrs)
 }
 
+/// グラデーションと pattern の長さの数学の関数の手間：関数のある属性の場所をもう 1 度引き、塗りの鎖を先に解いて、鎖の頭ごとに 6 つ
+/// までの長さを計算する（`tree::paint` の `solve_lens`）。
+fn server_math(g: &Globals, servers: u64, pendings: u64) -> u64 {
+    if g.times <= 1 {
+        return 0;
+    }
+    let one = g.max_server_attr.saturating_mul(cost::DECL_BYTE.saturating_mul(g.times));
+    servers
+        .saturating_mul(one.saturating_add(cost::OP_STEP.saturating_mul(4)).saturating_mul(6))
+        .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(6)))
+        .saturating_add(
+            pendings.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(4)
+                    .saturating_add(cost::search(g.gradients))
+                    .saturating_add(cost::search(g.patterns)),
+            ),
+        )
+}
+
 /// CSS の基本の形の clip-path の要素 1 つの手間（値を 2 度読み、パスを書き、外接矩形を求め、節・効果・形の表に積む。`b` は値の
 /// バイト数の最大。積み上げの枠を小さくするため分ける。ADR-130）。
 #[inline(never)]
@@ -1687,6 +1717,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         )
         .saturating_add(cost::fill(g.gradients.saturating_mul(RESOLVED_BYTES)))
         .saturating_add(grow_work(g.gradients, 4))
+        .saturating_add(server_math(g, servers, pendings))
         // pattern（C4）：要素を表に積み（属性を名前で引いて読み、子をなめる）、鎖を覚えつきで解く
         .saturating_add(
             g.patterns.saturating_mul(
@@ -1881,6 +1912,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         lights: g.lights > 0,
         blends: g.any_blend,
         filter_gather: gathered,
+        math: g.times > 1,
     }
 }
 

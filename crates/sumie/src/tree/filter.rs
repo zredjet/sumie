@@ -22,6 +22,8 @@
 //! - 長さの em は自分の文字の大きさ（様式がなければ既定の文字の大きさ）。userSpaceOnUse の % は割合と印で持ち、参照する要素の
 //!   表示の領域で解く。objectBoundingBox の % は 100 で割り、ほかの長さはユーザー単位の数をそのまま割合にする
 
+use core::cell::Cell;
+
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
@@ -30,12 +32,12 @@ use crate::error::Error;
 use crate::geom::Transform;
 use crate::mem::{MVec, Plain, bytes_cmp, lower_bound_try, stable_sort_try};
 use crate::style::computed::{
-    Axis, Base, Computed, FE_FLOOD_CURRENT, FE_LIGHTING_CURRENT, FX_CONTENTS, FX_CV_HIDDEN, resolve,
+    Axis, Base, Computed, FE_FLOOD_CURRENT, FE_LIGHTING_CURRENT, FX_CONTENTS, FX_CV_HIDDEN, Metric, resolve,
 };
 use crate::tree::image::Images;
 use crate::tree::pattern::align_index;
 use crate::values::filter::{Amount, FilterFn};
-use crate::values::{Aspect, Color, ColorValue, Length, Unit, Values};
+use crate::values::{Aspect, Color, ColorValue, Length, MathAt, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, Node};
 
@@ -140,6 +142,8 @@ impl Plain for FilterDef {}
 /// [`FilterDef::reads`] の印。
 pub(crate) const READS_ALPHA: u8 = 1;
 pub(crate) const HAS_LIGHT: u8 = 2;
+/// 領域か部分領域に、割合の混ざった計算（`calc(10% + 5px)` など）があり、根の svg の表示の領域で決めた。
+pub(crate) const ROOT_REGION: u8 = 4;
 /// [`Prim::taint`]：値が汚れている（Filter Effects 1 の tainted filter primitives。色に currentColor を使う feFlood・feDropShadow・
 /// 照明、読めた data: の URL でない feImage（要素を指すもの・参照先のないもの）と、それを読むプリミティブ）。data: の壊れた画像は
 /// 汚れていない透明な絵。
@@ -235,6 +239,8 @@ pub(crate) struct FilterSet<'b> {
     pub(crate) elements: usize,
     /// feImage の参照先のうち描くもの（節の昇順。[`image_drawn`]。M4 の単位 C2）
     pub(crate) targets: MVec<'b, u32>,
+    /// 根の svg の表示の領域（[`ROOT_REGION`] の割合の基準。数学の関数のない文書では求めない）
+    root: (f64, f64),
 }
 
 impl<'b> FilterSet<'b> {
@@ -246,7 +252,13 @@ impl<'b> FilterSet<'b> {
             nums: MVec::new(budget),
             elements: 0,
             targets: MVec::new(budget),
+            root: (0.0, 0.0),
         }
+    }
+
+    /// 型紙 `i` が、根の svg の表示の領域で決めた領域を持ち（[`ROOT_REGION`]）、使う要素の表示の領域がそれと違うか。
+    pub(crate) fn other_viewport(&self, i: u32, viewport: Option<(f64, f64)>) -> bool {
+        self.defs.get(i as usize).is_some_and(|x| x.reads & ROOT_REGION != 0) && viewport != Some(self.root)
     }
 
     /// filter の要素 `node` の型紙の番号（なければ None）。
@@ -593,6 +605,9 @@ pub(crate) fn gather<'b>(
     let Some(wants) = wanted(d, budget)? else { return Ok(set) };
     let (looks, root, targets) = looks(d, wants.as_slice(), budget)?;
     set.targets = targets;
+    if d.refs.weights.math {
+        set.root = root_viewport(d, budget)?;
+    }
     let base = Base {
         default_font: d.font_size,
         root_font: root.0,
@@ -614,6 +629,15 @@ pub(crate) fn gather<'b>(
     }
     set.elements = set.defs.len();
     Ok(set)
+}
+
+/// 根の svg の中身の表示の領域（viewBox があればその大きさ、なければ文書の大きさ）。
+fn root_viewport(d: &Document<'_>, budget: &Budget<'_>) -> Result<(f64, f64), Error> {
+    let vb = match d.xml.node(0).filter(|n| n.ns == NS_SVG && n.local.of(d.input) == b"svg") {
+        Some(n) => crate::doc::walk::view_box_of(&d.xml, d.input, n, budget)?,
+        None => None,
+    };
+    Ok(vb.map_or_else(|| d.size.viewport(), |(v, _)| (v.w, v.h)))
 }
 
 /// feImage の参照先のうち描くもの（[`FilterSet::targets`] と同じもの）だけを、画像を読まずに得る（文字の見積もりが、木を作る段と同じ順に
@@ -879,15 +903,24 @@ fn ci_attr(v: &[u8], budget: &Budget<'_>) -> Result<Option<bool>, Error> {
     })
 }
 
-/// 領域・部分領域の長さ（壊れた値は None）と、% で書いたかの印。% は 100 で割った割合、ほかはユーザー単位の数。
-fn region_len(
-    v: &[u8],
+/// 領域・部分領域の長さを読む文脈：文字の大きさと行の高さ・長さの単位の文脈・割合と長さの混ざった計算の基準（objectBoundingBox なら
+/// 箱の 1、userSpaceOnUse なら根の svg の表示の領域）・その基準を使った印。
+struct RegionCx<'a> {
     font: (f64, f64),
-    base: &Base,
-    axis: Axis,
-    budget: &Budget<'_>,
-) -> Result<Option<(f64, bool)>, Error> {
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
+    base: &'a Base,
+    units: u8,
+    root: (f64, f64),
+    rooted: &'a Cell<bool>,
+}
+
+/// 領域・部分領域の長さ（壊れた値は None）と、% で書いたかの印。% は 100 で割った割合、ほかはユーザー単位の数。
+fn region_len(v: &[u8], cx: &RegionCx<'_>, axis: Axis, budget: &Budget<'_>) -> Result<Option<(f64, bool)>, Error> {
+    let obb = cx.units == UNITS_OBB;
+    let base = Base { viewport: Some(if obb { (1.0, 1.0) } else { cx.root }), ..*cx.base };
+    let m = Metric { font: cx.font.0, line: cx.font.1, vertical: 0, base: &base };
+    let unit_px = |v, unit| m.unit_px(v, unit);
+    let math_at = MathAt { px: &unit_px, basis: base.hundred(axis), numbers: true };
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget)).with_math(math_at);
     let Some(l) = vals.length(true)? else { return Ok(None) };
     if !vals.at_end()? {
         return Ok(None);
@@ -895,7 +928,10 @@ fn region_len(
     if l.unit == Unit::Percent {
         return Ok(Some((l.value / 100.0, true)));
     }
-    Ok(resolve(l, font.0, font.1, base, axis).map(|x| (x, false)))
+    if vals.is_relative() && !obb {
+        cx.rooted.set(true);
+    }
+    Ok(resolve(l, cx.font.0, cx.font.1, cx.base, axis).map(|x| (x, false)))
 }
 
 /// x・y・width・height の名前と向き。
@@ -953,12 +989,14 @@ fn element_def(
             }
         }
     }
+    let rooted = Cell::new(false);
+    let region_cx = RegionCx { font, base, units, root: set.root, rooted: &rooted };
     // 領域（既定は -10%・-10%・120%・120%。壊れた値は既定）
     let mut region = [-0.1, -0.1, 1.2, 1.2];
     let mut pct = 0b1111u8;
     for (k, &(_, axis)) in REGION.iter().enumerate() {
         let Some(v) = lens.get(k).copied().flatten() else { continue };
-        let Some((x, is_pct)) = region_len(v, font, base, axis, budget)? else { continue };
+        let Some((x, is_pct)) = region_len(v, &region_cx, axis, budget)? else { continue };
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         if let Some(r) = region.get_mut(k) {
             *r = x;
@@ -981,7 +1019,7 @@ fn element_def(
         filter_linear: linear,
         kids_styled: flags & LOOK_KIDS_STYLED != 0,
         kids_layout: flags & LOOK_KIDS_LAYOUT != 0,
-        base,
+        region: RegionCx { units: prim_units, ..region_cx },
     };
     let mut ch = n.first_child;
     while let Some(c) = d.xml.node(ch) {
@@ -1008,7 +1046,7 @@ fn element_def(
         kind: FILTER_ELEMENT,
         per_pixel: 0,
         keeps_alpha: 0,
-        reads,
+        reads: if rooted.get() { reads | ROOT_REGION } else { reads },
         pad: 0,
         first_image: NONE,
     })
@@ -1022,7 +1060,8 @@ struct PrimCx<'a, 'd, 'i> {
     filter_linear: bool,
     kids_styled: bool,
     kids_layout: bool,
-    base: &'a Base,
+    /// 部分領域を読む文脈（文字の大きさはプリミティブごとに替える）
+    region: RegionCx<'a>,
 }
 
 /// プリミティブの要素 `n`（型紙の中の番号 `k`）を読んで積む（様式がなくて色の要るものは飛ばす）。
@@ -1051,6 +1090,7 @@ fn prim(
         Some(l) if styled => (l.font, l.line),
         _ => default_font(d),
     };
+    let region_cx = RegionCx { font, ..cx.region };
     let nums_first = set.nums.len();
     let fixed = slots(kind);
     set.nums.resize_to(nums_first.saturating_add(fixed), 0.0)?;
@@ -1120,7 +1160,7 @@ fn prim(
                     let axis = REGION.get(k).map_or(Axis::X, |r| r.1);
                     let v = if d.styles.lengths { d.length_attr(NONE, node, name, budget)?.unwrap_or(v) } else { v };
                     let (x, is_pct) =
-                        region_len(v, font, cx.base, axis, budget)?.unwrap_or((if k < 2 { 0.0 } else { 1.0 }, true));
+                        region_len(v, &region_cx, axis, budget)?.unwrap_or((if k < 2 { 0.0 } else { 1.0 }, true));
                     if let Some(s) = p.sub.get_mut(k) {
                         *s = x;
                     }

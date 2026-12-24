@@ -638,6 +638,7 @@ fn finish_tree<'b>(
     };
     let servers = crate::tree::paint::Servers { grads: &mut out.grads, pats: out.pats.as_slice() };
     let (mut paints, stops) = crate::tree::paint::finish(
+        d,
         &mut out.nodes,
         servers,
         taken(&mut out.gstops),
@@ -2166,7 +2167,8 @@ fn open_filters(
             if !single && !out.fset.has_prims(i) {
                 return Ok(());
             }
-            if mixed {
+            // 領域の割合の混ざった計算を根の表示の領域で決めたので、違う表示の領域の中で使えばまだ描かない
+            if mixed || out.fset.other_viewport(i, item.viewport) {
                 later = true;
                 return Ok(());
             }
@@ -3442,7 +3444,7 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
     let Some(n) = d.xml.node(node) else { return Ok(false) };
     for name in [b"width".as_slice(), b"height"] {
         let Some(v) = d.xml.attr(d.input, n, NS_NONE, name, budget)? else { continue };
-        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+        let mut vals = Values::new(v, Span::new(0, v.len()), budget).with_math(MathAt::shape(true, true));
         let ok = vals.length(true)?.is_some() && vals.at_end()?;
         if ok {
             continue;
@@ -4350,13 +4352,9 @@ fn attr_length(
     budget: &Budget<'_>,
 ) -> Result<(Option<f64>, bool), Error> {
     let Some(v) = d.length_attr(at.root, at.node, name, budget)? else { return Ok((None, false)) };
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
-    let Some(l) = vals.length(true)? else { return Ok((None, false)) };
-    if !vals.at_end()? {
-        return Ok((None, false));
-    }
-    let l = crate::style::computed::upright(l, c.vertical);
-    Ok((resolve(l, c.font_size, c.line_height, base, axis), l.unit == crate::values::Unit::Percent))
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: c.vertical, base };
+    let x = crate::style::computed::attr_px(v, Span::new(0, v.len()), &metric, axis, budget)?;
+    Ok(x.map_or((None, false), |x| (x.px, x.relative)))
 }
 
 /// 置き場の範囲（命令と座標）。

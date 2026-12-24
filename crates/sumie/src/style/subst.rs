@@ -31,7 +31,7 @@ use crate::style::cascade::{
 use crate::style::props::{self, PropertyId, prop};
 use crate::style::shadow::{ABSENT, ShadowRoot, UseRoot};
 use crate::style::valid::{Ctx, Late, late, valid, wide};
-use crate::values::Values;
+use crate::values::{MathAt, Values};
 use crate::xml::lex::{ScanMeter, Span};
 use crate::xml::{NONE, Node, XmlDoc};
 
@@ -1746,7 +1746,7 @@ fn reads(kind: Option<props::Kind>, s: &[u8], span: Span, cx: Ctx, budget: &Budg
     if let Some(kind) = kind {
         return valid(kind, s, span, cx, budget);
     }
-    let mut v = Values::new(s, span, budget_ref(budget));
+    let mut v = Values::new(s, span, budget_ref(budget)).with_math(MathAt::shape(cx.viewport, true));
     Ok(v.length(true)?.is_some() && v.at_end()?)
 }
 

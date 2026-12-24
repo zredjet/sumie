@@ -10,7 +10,7 @@
 
 use crate::budget::Budget;
 use crate::error::{Error, Invalid, InvalidReason};
-use crate::values::{Length, Unit, Values, view_box};
+use crate::values::{Length, MathAt, Unit, Values, view_box};
 use crate::xml::lex::Span;
 use crate::xml::{self, KIND_ELEMENT, NS_NONE, NS_SVG, XmlDoc};
 
@@ -75,8 +75,26 @@ pub(crate) enum Dim {
 /// 読めない値・負の値は書いていないのと同じ。Chrome 159 は、大きさを渡さない `<img>` では 0 にする形があるが、大きさを渡せばどれも描く。
 pub(crate) fn var_side(v: Option<&[u8]>, font_size: f64, budget: &Budget<'_>) -> Result<Dim, Error> {
     let Some(v) = v else { return Ok(Dim::No) };
-    let l = Values::new(v, Span::new(0, v.len()), budget_ref(budget)).length(true)?;
-    Ok(l.filter(|l| l.value >= 0.0).map_or(Dim::No, |l| side(&l, font_size)))
+    Ok(match read_side(v, Span::new(0, v.len()), font_size, budget)? {
+        Dim::Abs(x) | Dim::Pct(x) if x < 0.0 => Dim::No,
+        d => d,
+    })
+}
+
+/// 幅か高さの値 `s` の `range` を読む（書き方の壊れた値は [`Dim::No`]）。数学の関数は、割合だけの式なら割合、ほかは割合と vw などを
+/// 0 とみて px の部分だけにする（Chrome は、自分の幅を割合の基準にして回しながら決めるので、頁で値が変わる。始まりの値は 0）。
+fn read_side(s: &[u8], range: Span, font_size: f64, budget: &Budget<'_>) -> Result<Dim, Error> {
+    let unit_px = |v: f64, unit: Unit| match side(&Length::new(v, unit), font_size) {
+        Dim::Abs(x) => Some(x),
+        _ => unit.viewport().then_some(0.0),
+    };
+    let math_at = MathAt { px: &unit_px, basis: Some(0.0), numbers: true };
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
+    let l = v.length(true)?;
+    if !v.at_end()? {
+        return Ok(Dim::No);
+    }
+    Ok(l.map_or(Dim::No, |l| side(&l, font_size)))
 }
 
 /// 幅か高さの長さ（px）。em・ex などは `font_size` で解く。
@@ -112,12 +130,7 @@ pub(crate) fn size_rule(
         }
         let Some(a) = doc.find_attr(input, root, NS_NONE, name, budget)? else { return Ok(Dim::No) };
         let (buf, span) = attr_buf(doc, input, a);
-        let mut v = Values::new(buf, span, budget);
-        let l: Option<Length> = v.length(true)?;
-        if !v.at_end()? {
-            return Ok(Dim::No);
-        }
-        Ok(l.map_or(Dim::No, |l| side(&l, font_size)))
+        read_side(buf, span, font_size, budget)
     };
     let [var_w, var_h] = vars;
     let w = len(b"width", var_w)?;

@@ -265,3 +265,68 @@ fn supports_filter_functions() {
         assert_eq!(tri(q), want, "{q}");
     }
 }
+
+/// 特徴の値の数学の関数（答えは Chrome 159 で測った。`None` は壊れた問い＝`not` を付けても偽）。
+#[test]
+fn math_functions_in_media_features() {
+    let size = Some((200.0, 100.0));
+    for (q, want) in [
+        ("(min-width: calc(1px * 100))", Some(true)),
+        ("(min-width: calc(1em * 13))", Some(false)),
+        ("(min-width: calc(100))", None),
+        ("(min-width: calc(0))", Some(true)),
+        ("(min-width: calc(10%))", None),
+        ("(min-width: calc(1px + 1))", None),
+        ("(width >= calc(10px + 5em))", Some(true)),
+        ("(calc(10px) <= width <= calc(999px))", Some(true)),
+        ("(calc(1px) < width)", Some(true)),
+        ("(calc(1) < color)", Some(true)),
+        ("(1px < calc(5px))", None),
+        ("(width = calc(100vw))", Some(true)),
+        ("(width > calc(100vw - 1px))", Some(true)),
+        ("(min-width: min(10px, 99999px))", Some(true)),
+        ("(min-width: max(10px, 99999px))", Some(false)),
+        ("(min-width: calc(-5px))", Some(true)),
+        ("(max-width: calc(-5px))", Some(false)),
+        ("(min-width: calc(1px * infinity))", Some(false)),
+        ("(max-width: calc(1px * infinity))", Some(true)),
+        ("(min-width:calc(1px * NaN))", Some(true)),
+        ("(min-aspect-ratio: calc(1)/calc(100))", Some(true)),
+        ("(min-aspect-ratio: calc(1/100))", Some(true)),
+        ("(min-aspect-ratio: 5/calc(2))", Some(false)),
+        ("(aspect-ratio > calc(1))", Some(true)),
+        ("(min-aspect-ratio: 1/calc(0))", Some(false)),
+        ("(max-aspect-ratio: calc(-1)/1)", None),
+        ("(max-aspect-ratio: 1/calc(-1))", Some(true)),
+        ("(min-color: calc(8.4))", Some(true)),
+        ("(min-color: calc(8.5))", Some(false)),
+        ("(color: calc(7.5))", Some(true)),
+        ("(min-color: calc(-1))", Some(true)),
+        ("(min-color: calc(8px/1px))", Some(true)),
+        ("(grid: calc(.4))", Some(true)),
+        ("(grid: calc(1))", Some(false)),
+        ("(min-resolution: calc(96dpi))", Some(true)),
+        ("(min-resolution: calc(1dppx + 1dpi))", Some(false)),
+        ("(min-resolution: calc(1))", None),
+        ("(max-resolution: calc(-1dppx))", Some(false)),
+        ("(resolution: calc(48dpi * 2))", Some(true)),
+        ("(-webkit-min-device-pixel-ratio: calc(.5 + .5))", Some(true)),
+        ("(min-width: sign(1px))", None),
+        ("(min-width: calc(1px*sign(1em)))", Some(true)),
+        ("(min-width: CALC(1px))", Some(true)),
+        ("(min-width: calc(1px)5px)", None),
+        ("(min-width: calc(1px +))", None),
+        ("(min-width: calc(1px)) and (min-height: calc(1px))", Some(true)),
+        ("(min-width: calc(1px)/calc(2))", None),
+        ("(min-width: calc((1px)", Some(true)),
+        ("(min-width: calc(var(--x)))", None),
+        ("(hover: calc(1))", None),
+        ("(width: calc(1deg))", None),
+    ] {
+        assert_eq!(m(q, size, ColorScheme::Light), want == Some(true), "{q}");
+        // `not` は、書き方の壊れた問いを真にしない
+        assert_eq!(m(&format!("not {q}"), size, ColorScheme::Light), want == Some(false), "not {q}");
+    }
+    // 大きさの決まらない文書では、表示の領域の単位は分からない
+    assert!(!m("(min-height: calc(1vw))", None, ColorScheme::Light));
+}

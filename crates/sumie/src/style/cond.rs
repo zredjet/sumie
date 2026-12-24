@@ -23,6 +23,8 @@ use crate::style::ColorScheme;
 use crate::style::cascade::decl_prop;
 use crate::style::props::prop;
 use crate::style::valid::{Check, Ctx, check, unread, wide};
+use crate::values::calc::{self, Percents, Read, Scene};
+use crate::values::{Unit, Values};
 use crate::xml::lex::Span;
 
 /// 照らす環境。
@@ -153,6 +155,17 @@ impl<'s, 'b> Cur<'s, 'b> {
         }
     }
 
+    /// 特徴の値を 1 つ読む（数学の関数は、閉じのかっこか終わりまでを範囲で返す）。
+    fn operand(&mut self) -> Result<Operand, Error> {
+        let first = self.next()?;
+        let math = if calc::is_math(self.s, &first) {
+            Some(Span { start: first.span.start, end: self.skip_parens()?.end })
+        } else {
+            None
+        };
+        Ok(Operand { first, math })
+    }
+
     /// 読んだ開きの字句 `open` の閉じまで読み飛ばす（閉じないまま終われば終わりまで）。
     fn skip_to_close(&mut self, open: &Token) -> Result<(), Error> {
         let mut nest = Nest::new(self.lex.budget());
@@ -253,9 +266,9 @@ fn condition(c: &mut Cur<'_, '_>, budget: &Budget<'_>, leaf: Leaf<'_>, mode: Mod
                     c.next()?;
                     // かっこの中が条件（`(`・`not` で始まる）なら入れ子の段、そうでなければ葉
                     let n = c.peek()?;
-                    // `(selector(…))` のように、かっこの中の関数も条件
+                    // `(selector(…))` のように、かっこの中の関数も条件（`@media` の `(calc(1px) < width)` は特徴）
                     if n.kind == Kind::LParen
-                        || n.kind == Kind::Function
+                        || (n.kind == Kind::Function && !(stop_at_comma && calc::is_math(c.s, &n)))
                         || (n.kind == Kind::Ident && ident_is(c.s, n.inner, n.escaped, b"not"))
                     {
                         stack.push(Frame {
@@ -523,9 +536,9 @@ fn media_query(c: &mut Cur<'_, '_>, env: &Env, budget: &Budget<'_>) -> Result<Tr
 fn feature(s: &[u8], inner: Span, env: &Env, budget: &Budget<'_>) -> Result<Tri, Error> {
     let budget = budget_ref(budget);
     let mut c = Cur::new(s, inner, budget);
-    let first = c.next()?;
-    if first.kind == Kind::Ident {
-        let name_tok = first;
+    let lead = c.operand()?;
+    if lead.first.kind == Kind::Ident {
+        let name_tok = lead.first;
         let t = c.peek()?;
         if t.kind == Kind::Eof {
             // 真か偽の形（値のない特徴）
@@ -533,11 +546,11 @@ fn feature(s: &[u8], inner: Span, env: &Env, budget: &Budget<'_>) -> Result<Tri,
         }
         if t.kind == Kind::Colon {
             c.next()?;
-            return value_feature(&mut c, name_tok, env);
+            return value_feature(&mut c, name_tok, env, budget);
         }
         if let Some((op, eq)) = cmp(&mut c)? {
             let Some((cur, ty)) = env_value(s, name_tok, env) else { return Ok(Tri::Unknown) };
-            let Some(x) = read_value(&mut c, ty, None, env)? else { return Ok(Tri::Unknown) };
+            let Some(x) = read_value(&mut c, ty, env, budget)? else { return Ok(Tri::Unknown) };
             if c.peek()?.kind != Kind::Eof {
                 return Ok(Tri::Unknown);
             }
@@ -546,10 +559,9 @@ fn feature(s: &[u8], inner: Span, env: &Env, budget: &Budget<'_>) -> Result<Tri,
         return Ok(Tri::Unknown);
     }
     // `値 op 名前 [op 値]`（2 つの比べは同じ向き。`=` は 1 つの比べだけ）
-    let lead = first;
     let ratio_rest = if c.peek()?.is_delim(b'/') {
         c.next()?;
-        Some(c.next()?)
+        Some(c.operand()?)
     } else {
         None
     };
@@ -559,13 +571,13 @@ fn feature(s: &[u8], inner: Span, env: &Env, budget: &Budget<'_>) -> Result<Tri,
         return Ok(Tri::Unknown);
     }
     let Some((cur, ty)) = env_value(s, name_tok, env) else { return Ok(Tri::Unknown) };
-    let Some(x1) = value_of(s, ty, lead, ratio_rest, env) else { return Ok(Tri::Unknown) };
+    let Some(x1) = operand_value(s, ty, lead, ratio_rest, env, budget)? else { return Ok(Tri::Unknown) };
     let mut r = compare(cur, op1, eq1, x1, true);
     if let Some((op2, eq2)) = cmp(&mut c)? {
         if op1 == b'=' || op2 != op1 {
             return Ok(Tri::Unknown);
         }
-        let Some(x2) = read_value(&mut c, ty, None, env)? else { return Ok(Tri::Unknown) };
+        let Some(x2) = read_value(&mut c, ty, env, budget)? else { return Ok(Tri::Unknown) };
         r = r.and(compare(cur, op2, eq2, x2, false));
     }
     if c.peek()?.kind != Kind::Eof {
@@ -594,6 +606,13 @@ fn cmp(c: &mut Cur<'_, '_>) -> Result<Option<(u8, bool)>, Error> {
         eq = true;
     }
     Ok(Some((op, eq)))
+}
+
+/// 特徴の値：字句 1 つか、数学の関数（`math` は名前から閉じのかっこの前まで）。
+#[derive(Clone, Copy)]
+struct Operand {
+    first: Token,
+    math: Option<Span>,
 }
 
 /// 特徴の値の形。
@@ -790,23 +809,86 @@ fn math_max(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() { f64::NAN } else { crate::math::max(a, b) }
 }
 
-/// 値を読む（比は `a / b` の 3 つの字句）。
-fn read_value(c: &mut Cur<'_, '_>, ty: Ty, first: Option<Token>, env: &Env) -> Result<Option<f64>, Error> {
-    let v = match first {
-        Some(t) => t,
-        None => c.next()?,
+/// 値（数学の関数でもよい）を特徴の形で数にする。答えは範囲で切らず、整数は四捨五入し、長さの `calc(0)` は受ける（Chrome 159 と同じ）。
+fn operand_value(
+    s: &[u8],
+    ty: Ty,
+    v: Operand,
+    ratio_rest: Option<Operand>,
+    env: &Env,
+    budget: &Budget<'_>,
+) -> Result<Option<f64>, Error> {
+    if v.math.is_none() && ratio_rest.is_none_or(|r| r.math.is_none()) {
+        return Ok(value_of(s, ty, v.first, ratio_rest.map(|r| r.first), env));
+    }
+    if ty != Ty::Ratio {
+        return match v.math {
+            Some(range) if ratio_rest.is_none() => solved(s, ty, range, env, budget),
+            _ => Ok(None),
+        };
+    }
+    let one = |o: Operand| match o.math {
+        Some(range) => solved(s, Ty::Number, range, env, budget),
+        None => Ok(value_of(s, Ty::Number, o.first, None, env)),
     };
+    let a = one(v)?;
+    let b = match ratio_rest {
+        Some(r) => one(r)?,
+        None => Some(1.0),
+    };
+    Ok(match (a, b) {
+        (Some(a), Some(b)) if a >= 0.0 && b > 0.0 => Some(a / b),
+        // 0 以下で割った比は、どの比より大きい
+        (Some(a), Some(_)) if a > 0.0 => Some(f64::INFINITY),
+        _ => None,
+    })
+}
+
+/// 数学の関数 `range` を計算する（型の合わない式・読めない単位は None）。
+fn solved(s: &[u8], ty: Ty, range: Span, env: &Env, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
+    let px = |v: f64, unit: Unit| {
+        let fs = env.font_size;
+        let (vw, vh) = env.size.unwrap_or((f64::NAN, f64::NAN));
+        let k = match unit {
+            Unit::Em | Unit::Rem | Unit::Ic => fs,
+            Unit::Ex | Unit::Ch => fs * 0.5,
+            Unit::Cap => fs * 0.7,
+            Unit::Vw | Unit::Vi => vw / 100.0,
+            Unit::Vh | Unit::Vb => vh / 100.0,
+            Unit::Vmin => math_min(vw, vh) / 100.0,
+            Unit::Vmax => math_max(vw, vh) / 100.0,
+            _ => return None,
+        };
+        Some(v * k).filter(|x| x.is_finite())
+    };
+    let mut v = Values::new(s, range, budget_ref(budget));
+    let Read::Value(x) = v.math(&Scene { percents: Percents::No, px: &px })? else { return Ok(None) };
+    if !v.at_end()? {
+        return Ok(None);
+    }
+    Ok(match ty {
+        Ty::Length => x.as_px().or_else(|| x.as_number().filter(|&x| x == 0.0)),
+        Ty::Resolution => x.as_dppx(),
+        Ty::Integer => x.as_number().map(|x| (x + 0.5).floor()),
+        Ty::Number | Ty::Ratio => x.as_number(),
+        Ty::Word => None,
+    })
+}
+
+/// 値を読む（比は `a / b`）。
+fn read_value(c: &mut Cur<'_, '_>, ty: Ty, env: &Env, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
+    let v = c.operand()?;
     let rest = if ty == Ty::Ratio && c.peek()?.is_delim(b'/') {
         c.next()?;
-        Some(c.next()?)
+        Some(c.operand()?)
     } else {
         None
     };
-    Ok(value_of(c.s, ty, v, rest, env))
+    operand_value(c.s, ty, v, rest, env, budget)
 }
 
 /// `名前: 値`（`min-`・`max-` の頭は範囲の比べ）。
-fn value_feature(c: &mut Cur<'_, '_>, name: Token, env: &Env) -> Result<Tri, Error> {
+fn value_feature(c: &mut Cur<'_, '_>, name: Token, env: &Env, budget: &Budget<'_>) -> Result<Tri, Error> {
     let s = c.s;
     let raw = name.inner.of(s);
     let (prefix, base_len) = if raw.len() > 4 && raw.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"min-")) {
@@ -844,7 +926,7 @@ fn value_feature(c: &mut Cur<'_, '_>, name: Token, env: &Env) -> Result<Tri, Err
             _ => Tri::Unknown,
         });
     }
-    let Some(x) = read_value(c, ty, None, env)? else { return Ok(Tri::Unknown) };
+    let Some(x) = read_value(c, ty, env, budget)? else { return Ok(Tri::Unknown) };
     if c.peek()?.kind != Kind::Eof {
         return Ok(Tri::Unknown);
     }

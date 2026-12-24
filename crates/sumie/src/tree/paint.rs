@@ -15,12 +15,12 @@ use crate::error::Error;
 use crate::geom::{Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_NONE};
-use crate::style::computed::{Axis, Base, resolve, upright};
+use crate::style::computed::{Axis, Base, Metric, attr_px, resolve, upright};
 use crate::tree::{
     GRAD_LINEAR, GRAD_RADIAL, GRAD_RADIAL_EDGE, HAS_FILL, HAS_STROKE, PaintRec, PathNode, SPREAD_PAD, SPREAD_REFLECT,
     SPREAD_REPEAT, StopRec,
 };
-use crate::values::{Color, Length, Unit, Values};
+use crate::values::{Color, Length, MathAt, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{NONE, NS_NONE};
 
@@ -122,6 +122,60 @@ const RADIAL_ATTRS: [(&[u8], Axis); 6] =
 /// 長さ 0。
 const ZERO: Length = Length { value: 0.0, unit: Unit::None, pad: [0; 7] };
 
+/// グラデーション・pattern の長さの属性 `name` を読む：書いていなければ外の None、書き方の壊れた値は中の None。数学の関数は、鎖の頭の
+/// 文脈で計算するので、場所だけを持つ（[`solve_lens`]）。
+pub(crate) fn server_length(
+    d: &Document<'_>,
+    node: u32,
+    name: &[u8],
+    budget: &Budget<'_>,
+) -> Result<Option<Option<Length>>, Error> {
+    let budget = budget_ref(budget);
+    let Some(v) = d.length_attr(NONE, node, name, budget)? else { return Ok(None) };
+    let mut vals = Values::new(v, Span::new(0, v.len()), budget).with_math(MathAt::shape(true, true));
+    let math = vals.next_is_math()?;
+    let l = vals.length(true)?;
+    if !vals.at_end()? {
+        return Ok(Some(None));
+    }
+    if l.is_some() && math {
+        return Ok(Some(d.length_spot(node, name, budget)?.map(|(src, at)| Length::unsolved(src, at))));
+    }
+    Ok(Some(l))
+}
+
+/// 鎖を解いた長さ `lens` のうち、場所だけを持つ数学の関数を、鎖の頭の文脈 `m` で計算する（向きは `axes` の順）。解けなければ `ok` の
+/// ビットを倒す（既定の値になる）。
+pub(crate) fn solve_lens(
+    d: &Document<'_>,
+    lens: &mut [Length],
+    ok: &mut u8,
+    axes: &[(&[u8], Axis)],
+    m: &Metric<'_>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let bufs = d.bufs();
+    for (k, (l, &(_, axis))) in lens.iter_mut().zip(axes).enumerate() {
+        let Some((src, at)) = l.unsolved_at() else { continue };
+        budget.spend(cost::OP_STEP)?;
+        *l = match attr_px(bufs.of(src), at, m, axis, budget)?.and_then(|x| x.px) {
+            Some(px) => Length::new(px, Unit::Px),
+            None => {
+                *ok &= !1u8.checked_shl(k as u32).unwrap_or(0);
+                ZERO
+            }
+        };
+    }
+    Ok(())
+}
+
+/// 鎖の頭の長さを解く文脈：userSpaceOnUse は頭の表示の領域 `vp`（`has_vp` が 0 なら決まらない）、objectBoundingBox は箱の割合
+/// （Chrome と同じ。ADR-143）。
+pub(crate) fn server_base(base: &Base, obb: bool, has_vp: u8, vp: [f64; 2]) -> Base {
+    let viewport = if obb { Some((1.0, 1.0)) } else { (has_vp != 0).then_some((vp[0], vp[1])) };
+    Base { viewport, ..*base }
+}
+
 /// グラデーションの要素を集める（`base` は要素の文脈。表は文書の順）。
 #[inline(never)]
 pub(crate) fn gradient_root(
@@ -152,14 +206,10 @@ pub(crate) fn gradient_root(
     let (mut lens, mut set, mut ok) = ([ZERO; 6], 0u8, 0u8);
     for (k, &(name, _)) in names.iter().enumerate() {
         budget.spend(cost::OP_STEP)?;
-        let Some(v) = d.length_attr(NONE, item.node, name, budget)? else { continue };
+        let Some(l) = server_length(d, item.node, name, budget)? else { continue };
         let bit = 1u8.checked_shl(k as u32).unwrap_or(0);
         set |= bit;
-        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-        let Some(l) = vals.length(true)? else { continue };
-        if !vals.at_end()? {
-            continue;
-        }
+        let Some(l) = l else { continue };
         if let Some(x) = lens.get_mut(k) {
             *x = l;
             ok |= bit;
@@ -284,12 +334,8 @@ fn inherit_opacity(d: &Document<'_>, s: Option<Specified>, budget: &Budget<'_>) 
 /// `stop-opacity` の値（数か %。0〜1 に切る）。
 fn opacity_value(d: &Document<'_>, s: &Specified, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
     let bufs = d.bufs();
-    let t = Values::new(bufs.of(s.src), s.value, budget).next()?;
-    Ok(match t.kind {
-        Tk::Number if t.finite => Some(crate::math::clamp(t.value, 0.0, 1.0)),
-        Tk::Percentage if t.finite => Some(crate::math::clamp(t.value / 100.0, 0.0, 1.0)),
-        _ => None,
-    })
+    let v = Values::new(bufs.of(s.src), s.value, budget_ref(budget)).with_math(MathAt::fixed()).ratio()?;
+    Ok(v.map(|x| crate::math::clamp(x, 0.0, 1.0)))
 }
 
 /// グラデーションの直下の stop を集める（offset は数か %。読めなければ 0。0〜1 に切る。色は stop の color で解く
@@ -499,7 +545,9 @@ impl Resolved {
 /// の容量も取る。
 #[inline(never)]
 #[allow(clippy::type_complexity, reason = "塗りと stop の表")]
+#[allow(clippy::too_many_arguments, reason = "木を作る段の一時の表をまとめて受け取る")]
 pub(crate) fn finish<'b>(
+    d: &Document<'_>,
     nodes: &mut MVec<'_, PathNode>,
     servers: Servers<'_, '_>,
     mut gstops: MVec<'_, GStop>,
@@ -515,7 +563,7 @@ pub(crate) fn finish<'b>(
     // 塗りの表（画像の節の塗り `extra` 個を呼び手があとに足す。C7）
     let mut paints: MVec<'b, PaintRec> = MVec::with_capacity(budget, pending.len().saturating_add(extra))?;
     let parts = Parts { grads: grads.as_slice(), pats, stops: stops.as_slice(), base };
-    resolve_paints(nodes.as_mut_slice(), pending.as_slice(), &parts, &mut paints, budget)?;
+    resolve_paints(d, nodes.as_mut_slice(), pending.as_slice(), &parts, &mut paints, budget)?;
     Ok((paints, stops))
 }
 
@@ -585,6 +633,7 @@ pub(crate) fn finish_stops(
 /// 図形の塗りが指すグラデーションを解いて、塗りの表（[`PaintRec`]）にする（使えないグラデーションは代わりの色か塗らない、
 /// stop のないものは塗らない、退化した形は単色。ADR-114 (1)・ADR-143）。
 pub(crate) fn resolve_paints(
+    d: &Document<'_>,
     nodes: &mut [PathNode],
     pending: &[Pending],
     parts: &Parts<'_>,
@@ -598,6 +647,18 @@ pub(crate) fn resolve_paints(
     let mut pres: MVec<'_, crate::tree::pattern::PatResolved> = MVec::with_capacity(budget, pats.len())?;
     pres.resize_to(pats.len(), crate::tree::pattern::PatResolved::EMPTY)?;
     let mut chain: MVec<'_, u32> = MVec::new(budget);
+    // 長さに数学の関数がありうる文書：場所だけを持つ長さを鎖の頭ごとに計算して置き換えるので、先にどの鎖も重ねておく
+    let math = d.refs.weights.math;
+    if math {
+        for p in pending {
+            budget.spend(cost::OP_STEP)?;
+            if let Some(gi) = find(grads, p.target, budget)? {
+                resolve_chain(gi, grads, res.as_mut_slice(), &mut chain, budget)?;
+            } else if let Some(pi) = crate::tree::pattern::find(pats, p.target, budget)? {
+                crate::tree::pattern::resolve_chain(pi, pats, pres.as_mut_slice(), &mut chain, budget)?;
+            }
+        }
+    }
     for p in pending {
         budget.spend(cost::OP_STEP)?;
         let Some(node) = nodes.get_mut(p.node as usize) else { continue };
@@ -610,6 +671,9 @@ pub(crate) fn resolve_paints(
                 if res.as_slice().get(gi as usize).is_some_and(|r| r.cut != 0) {
                     Use::Later(crate::error::Later::Gradient)
                 } else {
+                    if math {
+                        solve_gradient(d, grads, res.as_mut_slice(), gi, parts.base, budget)?;
+                    }
                     match grads.get(gi as usize) {
                         Some(g) => paint_of(g, gi, res.as_mut_slice(), p, parts, budget)?,
                         None => Use::None,
@@ -621,6 +685,9 @@ pub(crate) fn resolve_paints(
                 Some(pi) => {
                     use crate::tree::pattern::{PatUse, paint_of as pattern_paint, resolve_chain as pattern_chain};
                     pattern_chain(pi, pats, pres.as_mut_slice(), &mut chain, budget)?;
+                    if math && let (Some(g), Some(r)) = (pats.get(pi as usize), pres.get_mut(pi as usize)) {
+                        crate::tree::pattern::solve(d, g, r, parts.base, budget)?;
+                    }
                     let r =
                         pres.as_slice().get(pi as usize).copied().unwrap_or(crate::tree::pattern::PatResolved::EMPTY);
                     // href の鎖の輪はまだ描かない（グラデーションと同じ。使われたら断る。G）
@@ -682,6 +749,26 @@ pub(crate) fn resolve_paints(
         }
     }
     Ok(())
+}
+
+/// 鎖を重ねたグラデーション `gi` の長さのうち、場所だけを持つ数学の関数を計算する（2 度目からは残っていない）。
+#[inline(never)]
+fn solve_gradient(
+    d: &Document<'_>,
+    grads: &[GradRec],
+    res: &mut [Resolved],
+    gi: u32,
+    base: &Base,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    let (Some(g), Some(r)) = (grads.get(gi as usize), res.get_mut(gi as usize)) else { return Ok(()) };
+    let base = server_base(base, r.units != 1, g.has_vp, g.vp);
+    let m = Metric { font: g.font, line: g.line, vertical: g.vertical, base: &base };
+    if g.kind == GRAD_LINEAR {
+        solve_lens(d, &mut r.lin, &mut r.lin_ok, &LINEAR_ATTRS, &m, budget)
+    } else {
+        solve_lens(d, &mut r.rad, &mut r.rad_ok, &RADIAL_ATTRS, &m, budget)
+    }
 }
 
 /// 解いた塗り。
@@ -768,16 +855,7 @@ fn paint_of(
     let obb = r.units != 1;
     let (w, h) = (g.vp[0], g.vp[1]);
     // 長さは鎖の頭の文脈で解く：userSpaceOnUse は頭の表示の領域、objectBoundingBox は箱の割合（Chrome と同じ。ADR-143）
-    let base = Base {
-        viewport: if obb {
-            Some((1.0, 1.0))
-        } else if g.has_vp != 0 {
-            Some((w, h))
-        } else {
-            None
-        },
-        ..*parts.base
-    };
+    let base = server_base(parts.base, obb, g.has_vp, g.vp);
     let pct = |v: f64, axis: Axis| -> f64 {
         let (bw, bh) = if obb { (1.0, 1.0) } else { (w, h) };
         let len = match axis {
@@ -966,6 +1044,11 @@ pub(crate) fn to_linear(v: f64) -> f64 {
 pub(crate) fn to_srgb(v: f64) -> f64 {
     let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * crate::math::pow(v, 1.0 / 2.4) - 0.055 };
     s * 255.0
+}
+
+/// 共有の参照の寿命を短くする（`Budget` は中に `&dyn` を持ち、寿命について不変）。
+fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
+    b
 }
 
 #[cfg(test)]
