@@ -7,7 +7,8 @@
 //! - 塗りと線の順は、かけら（[`crate::tree::text::GlyphPiece`]）ごとに、塗りの全部 → 線の全部（`paint-order` で逆にもなる）
 //! - 文字の線は、描く太さが 1 画素以下でも、細い線の描き方（ADR-183）でなく本当の太さの外形を塗り、頂点の縦を 1/4 画素に四捨五入する
 //!   （Chrome と同じ。寄せない字は図形と同じ）。合成の太字の字の線は、寄せる字なら太らせる前の輪郭に、線の太さと太字の
-//!   幅の和の太さで引き、寄せない字なら、太らせる前の輪郭と、外と内へ広げた輪郭の 3 本に、書いた太さで引く（[`GlyphShape::outline`]）
+//!   幅の和の太さで引き、寄せない字なら、太らせる前の輪郭と、外と内へ広げた輪郭の 3 本（凸の多角形 1 つなら、外の 1 本）に、書いた太さで
+//!   引く（[`GlyphShape::outline`]）
 //! - 見積もりは、計画と同じ歩き（[`walk_text`]）で同じ型を作って数え、辺は捨てる。閉じた式では、字形ごと・線ごとの点の数を小さく抑えられない。
 //!   見積もり自身の確保は、見積もりの段の上限が守る
 //! - 型の覚えは、1 つの仕事（描く木・タイル）の間、捨てない：見た目（節の変形の線形の部分と、線の太さなど）・輪郭・線形の変形の組に、前もって
@@ -692,16 +693,16 @@ impl<'b> Bench<'b> {
         let (k, size) = (em_ratio(rec.synth.slant), letter.size);
         self.coords.clear();
         self.verbs.clear();
-        let mut it = path.coords.iter();
-        while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
-            self.coords.push((x + k * y) * size)?;
-            self.coords.push(y * size)?;
-        }
         let mut verbs = path.verbs;
         if at.is_some() && rec.synth.bold > 0 {
-            self.verbs.append_slice(path.verbs)?;
             GlyphShape::outline(b, path, rec.synth, l, size, &mut RingPath::new(&mut self.verbs, &mut self.coords))?;
             verbs = self.verbs.as_slice();
+        } else {
+            let mut it = path.coords.iter();
+            while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
+                self.coords.push((x + k * y) * size)?;
+                self.coords.push(y * size)?;
+            }
         }
         let nib = letter.nib(look, at);
         let parts = StrokeParts {
