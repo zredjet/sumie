@@ -14,8 +14,9 @@ const LEAST: f64 = 380.0;
 /// 絵の大きさの上限と、まわりの余白（px）。
 const MOST: [f64; 2] = [3600.0, 2600.0];
 const MARGIN: f64 = 12.0;
-/// 画素の差（不透明度）と、その差を超えてよい画素の数：縁の塗り方の違いの分。
-const DEEP: u8 = 96;
+/// 画素の差（不透明度）と、その差を超えてよい画素の数：縁の塗り方の違いと、半画素までのずれは数えない。位置を決める表のない書体の記号は、字形の箱から
+/// 置いた所を書体の単位の整数に丸めるので、1 単位（この大きさで 0.4 px ほど）まで Chrome とずれる。
+const DEEP: u8 = 128;
 const FEW: usize = 24;
 
 const LATIN: &[&str] = &[
@@ -265,8 +266,12 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
     let mut known: BTreeMap<Reason, usize> = BTreeMap::new();
     let mut left = Vec::new();
     for (&i, d) in far.iter().zip(&texts) {
-        match judge(fonts, &all[i].sample, d)? {
+        let sample = &all[i].sample;
+        // 送りのない記号の書体の違いは、字の位置に出ない
+        let (ours, theirs) = font_names_of(fonts, &lay(fonts, &sample.walk()?, sample.matrix)?, d);
+        match judge(fonts, sample, d)? {
             Verdict::Known(r, _) => *known.entry(r).or_default() += 1,
+            Verdict::Near(..) if ours != theirs => *known.entry(Reason::Fallback).or_default() += 1,
             Verdict::Near(..) => left.push((i, "字の位置は合う")),
             Verdict::Bad(..) => left.push((i, "字の位置も違う")),
         }
