@@ -1726,8 +1726,9 @@ impl<'b> OneCluster<'_, '_, 'b> {
                 return Ok(Err("分けた「ำ」の輪が、上の記号のほかの字を飛び越えている"));
             }
         }
-        // 合わせ直さない区切りの字は、もとの字を分けていく途中のどれか
-        for g in here.iter().filter(|g| !item.joins && item.script != Script::HANG && !added(g)) {
+        // 合わせ直さない区切りの字は、もとの字を分けていく途中のどれか（前置きの字に続くハングルの字母は、合わせる）
+        let hangul = |g: &NormChar| matches!(g.c, '\u{ac00}'..='\u{d7a3}');
+        for g in here.iter().filter(|g| !item.joins && item.script != Script::HANG && !added(g) && !hangul(g)) {
             let reached = |c: char| {
                 let mut head = Some(c);
                 while let Some(c) = head {
@@ -1949,6 +1950,18 @@ fn naive_heads(
     let tail = |c: char| matches!(c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}');
     let open = |c: char| matches!(c, '\u{ac00}'..='\u{d7a3}') && u32::from(c).wrapping_sub(0xac00) % 28 == 0;
     let conjunct = |c: char| aat && props(c).conjunct() == Conjunct::Consonant;
+    // 後ろの字と離れる前置きの字
+    let prefix = |c: char| match c {
+        '\u{600}'..='\u{605}'
+        | '\u{6dd}'
+        | '\u{70f}'
+        | '\u{890}'
+        | '\u{891}'
+        | '\u{8e2}'
+        | '\u{110bd}'
+        | '\u{110cd}' => true,
+        _ => aat && props(c).grapheme_break() == Break::Prepend,
+    };
     let mut now = before;
     // 今の音節の、残りの字の数
     let mut inside = 0u32;
@@ -1981,9 +1994,9 @@ fn naive_heads(
         } else {
             c == '\u{200c}' || conjunct(c)
         };
-        let goes_on = k > 0
-            || props(c).category().is_mark()
+        let sticks = props(c).category().is_mark()
             || matches!(props(c).grapheme_break(), Break::Extend | Break::Zwj | Break::SpacingMark);
+        let goes_on = sticks || (k > 0 && !k.checked_sub(1).and_then(|k| chars.get(k)).is_some_and(|&b| prefix(b)));
         now = now.filter(|_| goes_on && !own).or(Some(source));
         out.push(now.unwrap_or(source))?;
     }

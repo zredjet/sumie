@@ -123,7 +123,7 @@ fn inputs_found_by_fuzzing_keep_the_rules() {
         let o = check_case("ファズの入力", &font_set(&case.item.files), &case);
         (o.runs, o.glyphs, o.capped)
     });
-    assert_eq!(seen, [(4, 18, 0), (19, 1_116, 1), (18, 23_239, 11), (2, 31, 0), (27, 76, 0)]);
+    assert_eq!(seen, [(4, 18, 0), (15, 1_114, 1), (18, 23_239, 11), (2, 31, 0), (27, 76, 0)]);
 }
 
 fn many(seed: u64) -> ([usize; 7], u64, u64) {
@@ -147,7 +147,7 @@ fn many(seed: u64) -> ([usize; 7], u64, u64) {
 fn texts_keep_the_rules_1() {
     assert_eq!(
         many(0x5eed_0a51),
-        ([38_270, 11_911, 67_983, 359, 108, 8_569, 13_028], 5_243_846_856_355_473_840, 145_294_727)
+        ([38_270, 11_769, 67_999, 350, 356, 8_339, 12_974], 947_659_538_243_322_598, 144_497_186)
     );
 }
 
@@ -155,7 +155,7 @@ fn texts_keep_the_rules_1() {
 fn texts_keep_the_rules_2() {
     assert_eq!(
         many(0x5eed_0a61),
-        ([40_253, 12_421, 59_462, 356, 121, 9_143, 9_886], 17_215_437_599_720_225_715, 146_845_076)
+        ([40_253, 12_200, 57_234, 351, 426, 8_855, 8_730], 8_686_419_479_313_462_296, 146_101_501)
     );
 }
 
@@ -175,7 +175,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (1_209, 11_140_654_159_760_118_804));
+    assert_eq!((glyphs, digest), (1_180, 17_765_920_947_497_899_529));
 }
 
 #[test]

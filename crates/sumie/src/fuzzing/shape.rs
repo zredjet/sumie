@@ -12,7 +12,7 @@ use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::mem::MVec;
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
-use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange};
+use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange, TextStyle};
 use crate::text::item::WholeItem;
 use crate::text::script::rightward;
 use crate::text::shape::{Shaper, TextDocs};
@@ -337,6 +337,12 @@ fn run_shape_joined<'b>(
         features.push(FeatureValue { tag: Tag(tag), value })?;
     }
     let all = |n: usize| TextRange { from: 0, to: u32::try_from(n).unwrap_or(u32::MAX) };
+    // 言語の置き場には、間に組む区切りの 2 つも続けて置く（置き場は 1 つにする。[`TextInput`]）
+    let mut langs: MVec<'_, u8> = MVec::new(budget);
+    for b in text.language.bytes().chain(*b"urhe") {
+        budget.spend(1)?;
+        langs.push(b)?;
+    }
     let mut style = plain_style();
     (style.size, style.lang, style.features) = (text.size, all(text.language.len()), all(features.len()));
     let styles = [style];
@@ -345,7 +351,7 @@ fn run_shape_joined<'b>(
         styles: &styles,
         names: &[],
         name_ends: &[],
-        langs: text.language.as_bytes(),
+        langs: langs.as_slice(),
         axes: &[],
         features: features.as_slice(),
     };
@@ -373,6 +379,20 @@ fn run_shape_joined<'b>(
         ] {
             shaper.shape_whole(docs, &input, other)?;
         }
+        // 言語だけ・feature だけの違う区切りも、間に組む。新しい組み手とも比べる
+        let own = style.lang.to;
+        let lang = |from: u32, to: u32| TextRange { from: own.saturating_add(from), to: own.saturating_add(to) };
+        for (lang, features) in
+            [(lang(0, 2), style.features), (lang(2, 4), style.features), (style.lang, TextRange::default())]
+        {
+            let styles = [TextStyle { lang, features, ..style }];
+            let other = TextInput { styles: &styles, ..input };
+            let ours = shaper.shape_whole(docs, &other, whole)?;
+            let fresh = Shaper::new(budget, set).shape_whole(docs, &other, whole)?;
+            if ours.glyphs.as_slice() != fresh.glyphs.as_slice() || ours.runs.as_slice() != fresh.runs.as_slice() {
+                return Ok(Check::Violation("言語か feature だけが違う区切りの覚えで、組みが変わった"));
+            }
+        }
         let again = shaper.shape_whole(docs, &input, whole)?;
         if again.glyphs.as_slice() != shaped.glyphs.as_slice() || again.runs.as_slice() != shaped.runs.as_slice() {
             return Ok(Check::Violation("組み手の覚えで、組みが変わった"));
@@ -389,7 +409,7 @@ fn run_shape_joined<'b>(
 /// 字の並びを裏返す区切りか（[`turns`](crate::text::script::turns) の別の書き方）：本来の向きと違う。どちらの向きでも組む種類と、右から左の種類を左から右に
 /// 組む、字のない数字か国旗の区切りは除く。
 fn naive_turns(whole: WholeItem, chars: &[TextChar]) -> bool {
-    if matches!(&whole.script.tag(), b"Hung" | b"Ital" | b"Runr" | b"Tfng") {
+    if chars.is_empty() || matches!(&whole.script.tag(), b"Hung" | b"Ital" | b"Runr" | b"Tfng") {
         return false;
     }
     let is = |f: &dyn Fn(char) -> bool| chars.iter().any(|c| f(c.c));

@@ -80,6 +80,9 @@ const FEATURES: [&[([u8; 4], u32)]; 9] = [
     &[(*b"curs", 0), (*b"rlig", 0)],
 ];
 
+/// 言語の系の名前（名前の順。[`join_case`] の言語のもの）。
+const LANGS: [[u8; 4]; 4] = [*b"ARA ", *b"FAR ", *b"IWR ", *b"URD "];
+
 /// 狙って作った表：形ごとの 1 → 1、続く 2 字の合字、線の印の 1 → 多、続け書きの点、記号の点。`glyphs` は字形の数。
 fn joined(rng: &mut ChaCha, glyphs: u16, marks: &[u16], tag: [u8; 4]) -> Spec {
     let all = || 1..glyphs;
@@ -161,7 +164,15 @@ fn named(rng: &mut ChaCha, spec: &mut Spec, tag: [u8; 4]) {
             continue;
         }
         let default = t.scripts.first().and_then(|s| s.default.clone());
-        t.scripts.push(ot::Script { tag, default, langs: Vec::new() });
+        // 言語の系：既定の系から、いくつかの feature を抜いたもの
+        let mut langs = Vec::new();
+        for name in LANGS {
+            if let Some(mut own) = default.clone().filter(|_| rng.chance(1, 2)) {
+                own.features.retain(|_| rng.chance(2, 3));
+                langs.push((name, own));
+            }
+        }
+        t.scripts.push(ot::Script { tag, default, langs });
         if rng.chance(1, 4) {
             t.scripts.remove(0);
         }

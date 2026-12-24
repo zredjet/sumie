@@ -112,7 +112,7 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 fn items_match_the_plain_reading_1() {
     assert_eq!(
         plain_reading(0x5eed_0a11),
-        ([59_526, 49_287, 23_491, 63_449, 3_439, 1_602, 925, 2_272, 19], 106_562_558)
+        ([59_526, 48_314, 23_058, 63_436, 3_412, 1_596, 923, 2_232, 19], 106_938_641)
     );
 }
 
@@ -120,7 +120,7 @@ fn items_match_the_plain_reading_1() {
 fn items_match_the_plain_reading_2() {
     assert_eq!(
         plain_reading(0x5eed_0a21),
-        ([60_041, 49_519, 23_649, 63_924, 3_327, 1_716, 939, 2_254, 21], 106_572_819)
+        ([60_041, 48_545, 23_229, 63_916, 3_296, 1_706, 937, 2_221, 22], 106_909_825)
     );
 }
 
@@ -128,7 +128,7 @@ fn items_match_the_plain_reading_2() {
 fn items_match_the_plain_reading_3() {
     assert_eq!(
         plain_reading(0x5eed_0a31),
-        ([60_611, 49_838, 23_870, 64_878, 3_445, 1_547, 965, 2_431, 29], 107_884_688)
+        ([60_611, 48_856, 23_448, 64_856, 3_421, 1_544, 965, 2_392, 29], 108_183_793)
     );
 }
 
