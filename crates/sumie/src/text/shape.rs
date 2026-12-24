@@ -392,8 +392,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let budget = self.budget;
         let Some(parts) = self.parts(item.face)? else { return Ok(PunctShapes::NONE) };
         let synth = item.marks & SYNTH;
-        // `locl` を引く種類は、言語で決まる
-        let key = [item.face.0, coords.0, row.lang, synth];
+        // 言語の札でなく、そこから決まる `locl` の引き方を鍵にする（`ja-x-0`・`ja-x-1`… で測り直さない）
+        let [len, a, b, c] = row.tags.key();
+        let key = [item.face.0, coords.0, synth, row.script.number().into(), len, a, b, c];
         if let Some(known) = self.puncts.get(&key)? {
             return Ok(known);
         }
@@ -841,8 +842,6 @@ const MOST_SEEN: usize = 64;
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct PunctRow {
-    /// 言語の札の番号
-    lang: u32,
     /// 約物の `locl` を引く文字の種類
     script: Script,
     tags: LangTags,
@@ -857,10 +856,10 @@ fn punct_row(
     item: &TextItem,
 ) -> Result<PunctRow, Error> {
     let Some(style) = input.style(item.style) else {
-        return Ok(PunctRow { lang: 0, script: Script::KANA, tags: LangTags::NONE });
+        return Ok(PunctRow { script: Script::KANA, tags: LangTags::NONE });
     };
     let n = book.numbers(input, selector, style)?;
-    Ok(PunctRow { lang: n.lang, script: locl_script(input.lang(style), n.fallback), tags: n.tags })
+    Ok(PunctRow { script: locl_script(input.lang(style), n.fallback), tags: n.tags })
 }
 
 /// 書体の表（覚えになければ読む）。

@@ -85,6 +85,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
     ) -> Result<f64, Error> {
         let budget = self.budget;
         let Some(parts) = self.parts(no)? else { return Ok(1.0) };
+        // 合成を見るのは `ex-height` だけ
+        let synth = if metric == AdjustMetric::ExHeight { synth } else { 0 };
         if let Some(known) = self.aspects.get(&[no.0, coords.0, synth, metric as u32])? {
             return Ok(known);
         }

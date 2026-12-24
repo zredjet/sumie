@@ -41,6 +41,12 @@ impl LangTags {
         out
     }
 
+    /// 札の数と札（覚えの鍵に使う）。
+    pub(crate) fn key(&self) -> [u32; MAX_LANG_TAGS + 1] {
+        let [a, b, c] = self.tags.map(|t| u32::from_be_bytes(t.0));
+        [self.len, a, b, c]
+    }
+
     pub(crate) fn as_slice(&self) -> &[Tag] {
         usize::try_from(self.len).ok().and_then(|n| self.tags.get(..n)).unwrap_or(&[])
     }
