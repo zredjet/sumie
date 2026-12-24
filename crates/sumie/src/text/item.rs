@@ -960,7 +960,7 @@ pub(super) fn synth_marks(face: Option<FaceStyle>, style: &TextStyle) -> u32 {
 const BOLD_ABOVE: f64 = 500.0;
 
 /// 字の並べ替えか、字の並びに応じた形の替えが要る文字の種類（v1 では並べ替えずに描いて警告する。ADR-14 (5)）。`hb-shape` 15.2.0 が、左から
-/// 右の文で字を並べ替えたもの 36 と、子音の結びの形だけが要るテルグ文字・カンナダ文字・カローシュティー文字。
+/// 右の文で字を並べ替えたもの 36 と、子音の結びの形だけが要るテルグ文字・カンナダ文字と、U+10A3F の結びの並べ替えが要るカローシュティー文字。
 #[rustfmt::skip]
 pub(crate) static COMPLEX: [Script; 39] = Script::all_named(&[
     *b"Deva", *b"Beng", *b"Guru", *b"Gujr", *b"Orya", *b"Taml", *b"Telu", *b"Knda", *b"Mlym", *b"Sinh", *b"Tibt", *b"Mymr", *b"Khmr",

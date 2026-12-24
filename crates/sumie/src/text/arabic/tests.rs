@@ -263,7 +263,7 @@ fn scripts_with_joining_letters() {
         let (dflt, latn) = (Some(Tag(*b"DFLT")), Some(Tag(*b"latn")));
         assert_eq!(takes_joins(s, dflt), &tag == b"Arab", "{tag:?}");
         assert_eq!(takes_joins(s, latn), matches!(&tag, b"Arab" | b"Syrc"), "{tag:?}");
-        assert_eq!(takes_joins(s, None), matches!(&tag, b"Arab" | b"Syrc"), "{tag:?}");
+        assert_eq!(takes_joins(s, None), joins, "{tag:?}");
     }
     // ンコの本当の名前
     let nkoo = Script::all().find(|s| s.tag() == *b"Nkoo").unwrap();

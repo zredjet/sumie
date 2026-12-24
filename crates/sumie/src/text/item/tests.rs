@@ -1464,6 +1464,9 @@ fn work_of_small_items() {
 fn tables_are_frozen() {
     let tags = |list: &[Script]| digest(list.iter().map(|s| u32::from_be_bytes(s.tag())));
     assert_eq!((tags(&COMPLEX), tags(&CURSIVE)), (16_550_045_603_835_103_842, 1_698_539_093_172_139_212));
+    // 本来が右から左の種類は、`hb-shape` 15.2.0 に 178 種類を組ませて読んだものと同じ
+    let turned: Vec<_> = Script::all().filter(|s| crate::text::script::rightward(*s)).collect();
+    assert_eq!((turned.len(), tags(&turned)), (36, 2_385_627_641_633_503_297));
     let color = every_char().map(|c| {
         let of = |next| u32::from(in_color(c, props(c).pictographic(), next));
         of(None) | of(Some('\u{fe0e}')) << 1 | of(Some('\u{fe0f}')) << 2

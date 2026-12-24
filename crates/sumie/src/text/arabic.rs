@@ -203,12 +203,12 @@ static JOINED: [Script; 11] = Script::all_named(&[
 
 /// 文字の種類 `script` の区切りに、つなぎの形を当てるか（OpenType の書体の、横書き。`hb-shape` 15.2.0）。`chosen` は、書体の `GSUB` で選ばれた文字の
 /// 種類の名前（`GSUB` がないか、どの名前も当たらなければ `None`）：アラビア文字はいつも、シリア文字は `DFLT` のほか、残りは `DFLT` と `latn` の
-/// ほか（その種類の名前と、小文字の `dflt`）。
+/// ほか（その種類の名前・小文字の `dflt`・`None`。`None` でも、`GPOS` の `init` などが当たる）。
 pub(crate) fn takes_joins(script: Script, chosen: Option<Tag>) -> bool {
     match (&script.tag(), chosen.map(|t| t.0)) {
         (b"Arab", _) => true,
         (b"Syrc", chosen) => chosen != Some(*b"DFLT"),
-        (_, None | Some([b'D', b'F', b'L', b'T'] | [b'l', b'a', b't', b'n'])) => false,
+        (_, Some([b'D', b'F', b'L', b'T'] | [b'l', b'a', b't', b'n'])) => false,
         _ => JOINED.contains(&script),
     }
 }

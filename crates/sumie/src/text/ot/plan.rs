@@ -278,7 +278,8 @@ impl<'b> Plan<'b> {
             p.ranged |= f.ranged;
             p.keep_zwj |= f.keep_zwj;
             p.keep_zwnj |= f.keep_zwnj;
-            p.within |= f.within;
+            // 位置の規則は、まとまりの外の字も見る
+            p.within |= f.within && matches!(side, Side::Gsub);
             if p.value == 0 {
                 p.value = f.value;
             }

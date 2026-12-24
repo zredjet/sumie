@@ -508,7 +508,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let budget = *budget;
         room.forms.clear();
         room.joined.clear();
-        let joins = ways.joins != Joins::None;
+        let joins = !ways.joining_tags().is_empty();
         if !(joins || ways.rtl) {
             return Ok(());
         }
@@ -565,11 +565,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let own_tags = (scripts.as_slice(), row.tags.as_slice());
         let (mut gpos, mut attaches) = (true, true);
         if item.script.tag() == *b"Hebr" && parts.morx.is_none() {
-            let mut found = [false];
-            parts.layout.find_features(budget, Side::Gpos, own_tags, &[Tag(*b"mark")], &mut found)?;
+            // `GPOS` に `hebr` の組があれば、`mark` は `GSUB` にあってもよい（`hb-shape` 15.2.0）。書いた値は、8 桁に切る前の 0 だけが
+            // 「当てない」
+            let (mut places, mut subs) = ([false], [false]);
+            parts.layout.find_features(budget, Side::Gpos, own_tags, &[Tag(*b"mark")], &mut places)?;
+            parts.layout.find_features(budget, Side::Gsub, own_tags, &[Tag(*b"mark")], &mut subs)?;
             gpos = parts.layout.chosen_script(budget, Side::Gpos, scripts.as_slice())? == Some(Tag(*b"hebr"));
             let asked = wish::last_value(budget, self.room.asked.as_slice(), Tag(*b"mark"))?;
-            attaches = gpos && found == [true] && asked.is_none_or(|v| v & VALUE_BITS != 0);
+            attaches = gpos && (places == [true] || subs == [true]) && asked != Some(0);
         }
         let (mut joins, mut hides_line) = (Joins::None, false);
         if parts.morx.is_none() && takes_joins(item.script, chosen) {
@@ -581,8 +584,10 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 hides_line = subs[1];
                 Joins::Arabic { syriac: item.script.tag() == *b"Syrc", rclt }
             } else {
-                Joins::Clustered
+                Joins::Clustered { joined: true, split: true }
             };
+        } else if parts.morx.is_none() && wish::takes_stages(item.script, chosen) {
+            joins = Joins::Clustered { joined: false, split: item.script.tag() != *b"Tfng" };
         }
         let features = FeatureWays { rtl, joins };
         self.room.norm.clear();

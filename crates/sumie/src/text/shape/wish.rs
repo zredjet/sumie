@@ -15,7 +15,7 @@ use crate::cost;
 use crate::error::Error;
 use crate::font::sfnt::Tag;
 use crate::mem::MVec;
-use crate::unicode::{Break, Category, props};
+use crate::unicode::{Break, Category, Script, props};
 
 /// いつも当てる組（横書き。HarfBuzz の既定の組のうち、`rand` を除く。`hb-shape` 15.2.0 の動き）。名前の順。向きとつなぎの分は [`FeatureWays`]
 static ALWAYS_ON: [Tag; 15] = [
@@ -62,8 +62,23 @@ pub(super) enum Joins {
         /// 書体の `GSUB` か `GPOS`（選ばれた文字の種類と言語の系）に `rclt` がある
         rclt: bool,
     },
-    /// ンコ文字・モンゴル文字など
-    Clustered,
+    /// ンコ文字・モンゴル文字など。`joined` でないのは、同じ段に分けて当てるが、つながない文字（[`takes_stages`]）。`split` は、つなぎの形より
+    /// 前の段を、字のまとまりの中だけで当てるか（[`FeatureWays::stays_within`]）
+    Clustered { joined: bool, split: bool },
+}
+
+/// ティフナグなど、右から左にも書く文字のうち、つながらないのに、ンコ文字などと同じ段と feature の組で当てるもの。左から右だけの、音節で組む
+/// 文字も同じだが、音節の規則と一緒に作る。
+#[rustfmt::skip]
+static STAGED: [Script; 7] = Script::all_named(&[
+    *b"Tfng", *b"Yezi", *b"Elym", *b"Sogo", *b"Khar", *b"Sidt", *b"Gara",
+]);
+
+/// 文字の種類 `script` の区切りに、つなぎの形のないまま、ンコ文字などと同じ段を使うか（`chosen` は [`takes_joins`](super::super::arabic::takes_joins)
+/// と同じ。`hb-shape` 15.2.0）。
+pub(super) fn takes_stages(script: Script, chosen: Option<Tag>) -> bool {
+    !matches!(chosen.map(|t| t.0), Some([b'D', b'F', b'L', b'T'] | [b'l', b'a', b't', b'n']))
+        && STAGED.contains(&script)
 }
 
 /// 区切りの向きと、文字の種類で決まる、feature の組と段（`hb-shape` 15.2.0 に、2 つの feature の規則を入れ替えて組ませて読んだ）。
@@ -86,15 +101,15 @@ impl FeatureWays {
     }
 
     /// つなぎの形として、字ごとに当てる feature。
-    fn joining_tags(self) -> &'static [Tag] {
+    pub(super) fn joining_tags(self) -> &'static [Tag] {
         match self.joins {
-            Joins::None => &[],
+            Joins::None | Joins::Clustered { joined: false, .. } => &[],
             Joins::Arabic { .. } => &JOINS,
-            Joins::Clustered => &CLUSTERED_JOINS,
+            Joins::Clustered { .. } => &CLUSTERED_JOINS,
         }
     }
 
-    /// `GSUB` の段。つながる文字のほかは、`rvrn` と残りの 2 つ。
+    /// `GSUB` の段。つながる文字と [`STAGED`] のほかは、`rvrn` と残りの 2 つ。
     fn stage(self, tag: Tag) -> u32 {
         if &tag.0 == b"rvrn" {
             return 0;
@@ -124,21 +139,22 @@ impl FeatureWays {
                     }
                 }
             },
-            Joins::Clustered => match &tag.0 {
+            Joins::Clustered { .. } => match &tag.0 {
                 b"ccmp" | b"locl" | b"nukt" | b"akhn" => 2,
                 b"rphf" => 3,
                 b"pref" => 4,
                 b"rkrf" | b"abvf" | b"blwf" | b"half" | b"pstf" | b"vatu" | b"cjct" => 5,
-                _ if self.joining_tags().contains(&tag) => 6,
+                _ if CLUSTERED_JOINS.contains(&tag) => 6,
                 _ => 7,
             },
         }
     }
 
-    /// 字のまとまりの中だけで当てる feature か：アラビア文字とシリア文字のほかのつながる文字で、つなぎの形より前の段のもの（本家は音節で切る。
-    /// 音節は、並べ替えのないこれらの文字では、字 1 つとその記号）。
+    /// 字のまとまりの中だけで当てる feature か：アラビア文字とシリア文字のほかの、段に分けて当てる文字で、つなぎの形より前の段のもの（本家は音節で
+    /// 切る。音節は、並べ替えのないこれらの文字では、字 1 つとその記号）。`GSUB` だけで見る。ティフナグでは、U+2D7F をはさんで音節が次の字へ
+    /// 続くので、切らない（既知の差）。
     fn stays_within(self, tag: Tag) -> bool {
-        self.joins == Joins::Clustered && (2..=5).contains(&self.stage(tag))
+        matches!(self.joins, Joins::Clustered { split: true, .. }) && (2..=5).contains(&self.stage(tag))
     }
 
     /// 合字の列で、つなぐ印（ZWJ）を飛ばさない feature か（前後の字の照合では、どれも飛ばす）。
@@ -149,8 +165,8 @@ impl FeatureWays {
             (Joins::Arabic { .. }, b"rlig" | b"calt" | b"liga" | b"clig" | b"mset") => true,
             (Joins::Arabic { .. }, _) if JOINS.contains(&tag) => true,
             (Joins::Arabic { .. }, b"ccmp" | b"locl") => true,
-            (Joins::Clustered, b"nukt") => false,
-            (Joins::Clustered, _) => CLUSTERED_ON.contains(&tag),
+            (Joins::Clustered { .. }, b"nukt") => false,
+            (Joins::Clustered { .. }, _) => CLUSTERED_ON.contains(&tag),
             _ => false,
         }
     }
@@ -486,7 +502,7 @@ pub(super) fn plan_features(
     let more: &[Tag] = match ways.joins {
         Joins::None => &[],
         Joins::Arabic { .. } => &[Tag(*b"mset"), Tag(*b"stch")],
-        Joins::Clustered => &CLUSTERED_ON,
+        Joins::Clustered { .. } => &CLUSTERED_ON,
     };
     // 手間：`push` が 1 つずつ。字ごとに値の違うものは、範囲の外では当てない
     for &tag in ALWAYS_ON.iter().chain(&ways.direction()).chain(more).chain(ways.joining_tags()) {
