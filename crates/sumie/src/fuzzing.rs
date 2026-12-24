@@ -7578,6 +7578,13 @@ fn layout_digest(
     h
 }
 
+/// かけらの幅（画面の px）：単精度に丸めて、1/64 px の上へ。2²⁵ px から上は、そのまま。
+fn rounded_up(px: f64) -> f64 {
+    let single = f64::from(px as f32);
+    let small = single > -33_554_432.0 && single < 33_554_432.0;
+    if small { (single * 64.0).ceil() / 64.0 } else { px }
+}
+
 /// 字の間を足さない字：U+FFFC と、BMP の見えない字（Default_Ignorable）。
 fn unspaced(c: char) -> bool {
     c == '\u{fffc}' || (u32::from(c) <= 0xffff && crate::unicode::props(c).ignorable())
@@ -7737,7 +7744,7 @@ fn naive_layout<'b>(
                 (late_x, late_y) = (0.0, 0.0);
             } else if pieces.is_empty() || cut(from) || late {
                 if let Some(p) = pieces.last_mut() {
-                    p.width = (f64::from(p.on_screen as f32) * 64.0).ceil() / 64.0 / piece_scale;
+                    p.width = rounded_up(p.on_screen) / piece_scale;
                     pen += p.width;
                 }
                 piece_scale = s;
@@ -7826,7 +7833,7 @@ fn naive_layout<'b>(
         }
     }
     if let Some(p) = pieces.last_mut() {
-        p.width = (f64::from(p.on_screen as f32) * 64.0).ceil() / 64.0 / piece_scale;
+        p.width = rounded_up(p.on_screen) / piece_scale;
     }
     let (mut dx, mut dy) = (0.0, 0.0);
     for p in pieces.as_mut_slice() {

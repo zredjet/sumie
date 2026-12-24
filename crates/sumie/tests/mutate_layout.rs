@@ -287,6 +287,24 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
 }
 
+/// 置き換えの重なりで字形が増え、かけらが画面で 2²⁵ px を超える文（[`shape_case`] の入力。16 進）。幅は 1/64 px に切り上げない。
+const WIDE: &str = "\
+    676f8792a4e6c9dab85c5da58b0b80da11840d29303c44deb66d69676124f53d84b7f851844b291d99ec81b9d88dc3acefaa\
+    b7debbd46bf7735deb20421ef13e69b55473aae16440303a639a0b8e28ae333d7f66ba24f8c25f089d95c828f5f5c828f54e\
+    8b00020676082e76ab87b404268dd005f52ad8f341621893e0636c6967fdc542070b9804b9f3f9acf0bdc2015cebc98802f6\
+    9300f5a3f1890386dcfa7548ef66e60a39a45bfcf6c14e0ac313105541debbd46bf7735d5deb6f2aec462995dd8d1da3f089\
+    03860d0000000000000000000000000010000000000000000000000000004ef62fee4f02462995dd3600462995dd36000000\
+    00000000a686";
+
+#[test]
+fn very_wide_pieces_match_the_naive_way() {
+    let digits: Vec<u32> = WIDE.chars().map(|c| c.to_digit(16).unwrap()).collect();
+    let data: Vec<u8> = digits.chunks(2).map(|d| (d[0] * 16 + d[1]) as u8).collect();
+    let (out, heap) = lay(&data, &Never);
+    assert_ok(&out, &heap, "広いかけら");
+    assert!(out.compared && out.pieces == 2, "{out:?}");
+}
+
 /// 本物の組みから並べ方までを、途中のどこで止めても、勘定が崩れず、確保を全部返す。小さいスタックでも回る。
 #[test]
 fn shaped_texts_survive_cancellation_on_a_small_stack() {
