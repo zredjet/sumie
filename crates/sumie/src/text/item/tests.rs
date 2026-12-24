@@ -429,6 +429,25 @@ fn cased_iotas_choose_their_own_font() {
     }
 }
 
+/// 小文字と結合の記号だけの文では、全部を縮める値も、小文字だけを縮める値と同じ組みになる：写さずに描く U+0345 は、どちらでも縮めない（分けて
+/// 書いた「λόγῳ」を Futura・Avenir と Times で描いた Chrome 159）。
+#[test]
+fn all_small_caps_match_small_caps_without_capitals() {
+    use CapsVariant::{AllPetiteCaps, AllSmallCaps, PetiteCaps, SmallCaps};
+    let set = font_set(&[
+        char_font("NoIota", "Regular", 400, "λόγωΛΌΓΩοΟ\u{301} "),
+        char_font("Mark", "Regular", 400, "λόγωοΛΌΓΩΟ\u{301}\u{345} "),
+    ]);
+    let ways = [CapsWay::Synthetic; 2];
+    for text in ["λόγω\u{345}", "λο\u{301}γω\u{345}", "λόγω\u{345}λόγω"] {
+        for (some, all) in [(SmallCaps, AllSmallCaps), (PetiteCaps, AllPetiteCaps)] {
+            let [some, all] = [some, all].map(|caps| show_ways(&set, &["NoIota", "Mark"], caps, &ways, text));
+            assert_eq!(some, all, "{text:?}");
+            assert!(all.contains("|1:\u{345}"), "{all}");
+        }
+    }
+}
+
 /// U+200C は前の字と別のまとまりで、U+00AD などと同じく、空白の字形を持つ最初の書体に残る（Chrome 159 で、並び 15 通り × 見えない字 11 種）。
 #[test]
 fn joiners_stay_in_the_first_font_with_a_space() {
