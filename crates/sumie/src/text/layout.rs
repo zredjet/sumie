@@ -341,7 +341,7 @@ fn cut_width(px: f64) -> f64 {
 }
 
 /// まとまりの後ろに、字の間と語の間を足すか（`c` はまとまりの始めの字）。語の間は U+0020 と U+00A0 だけ。字の間は、つながる文字
-/// （[`marks::CURSIVE`]）と、見えない字（BMP の Default_Ignorable と U+FFFC）には足さない（Chrome 159 の実測）。
+/// （[`marks::CURSIVE`]。語の間も入る 2 つの空白には足す）と、見えない字（BMP の Default_Ignorable と U+FFFC）には足さない（Chrome 159 の実測）。
 fn takes_spacing(c: char, run_marks: u32) -> (bool, bool) {
     if c == ' ' || c == '\u{a0}' {
         return (true, true);

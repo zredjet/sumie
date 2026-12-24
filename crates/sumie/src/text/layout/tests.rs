@@ -890,6 +890,13 @@ fn tracking_follows_the_flags_of_glyphs() {
     c = c.tracks(100.0, &[(YES, 0), (YES, 1), (YES, 2)]);
     let l = lay(&c);
     assert_eq!(l.cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), [(0.0, 6.0), (0.0, 6.0), (6.0, 12.0)]);
+    // 量は、1 回ごとには切り捨てない（切れば 0）：3/4 × 1/65,536 px を 100 回で、75/65,536 px
+    let count = 100;
+    let text: &'static str = Box::leak("a".repeat(count as usize).into_boxed_str());
+    let counts: Vec<(bool, u32)> = (0..count).map(|i| (YES, i)).collect();
+    let none: Glyphs = (0..count).map(|i| (i, 0, [0, 0])).collect();
+    let l = lay(&Case::new(text, &all(text)).glyphs(&none).tracks(100.0 * 0.75 / 65536.0, &counts));
+    assert!((l.cells.last().unwrap().to * 65536.0 - 75.0).abs() < 1e-6, "{:?}", l.cells.last());
     let mut c = Case::new("abc", &all("abc")).glyphs(&glyphs).tracks(100.0, &[(YES, 0), (YES, 1), (YES, 0)]);
     c.runs = vec![(2, 0, 0), (3, 0, 0)];
     assert_eq!(lay(&c).cells.iter().map(|c| (c.from, c.to)).collect::<Vec<_>>(), three);
@@ -908,6 +915,11 @@ fn text_length_spreads_items() {
     let l = lay(&Case::new("abcd", &[at_chars(0, 4), at_chars(0, 3).length(35.0, LengthFit::Spacing)]));
     // 15 → 35：間は 10。d は 15 + 30
     assert_heads(&l, &[(0, 0.0, 0.0), (1, 15.0, 0.0), (2, 30.0, 0.0), (3, 45.0, 0.0)]);
+    // 後ろの字のずれは、`x` か `y` を書いた字で終わる
+    let text = at_chars(0, 5);
+    let l =
+        lay(&Case::new("abcde", &[text, at_chars(0, 2).length(30.0, LengthFit::Spacing), at_chars(3, 5).y(&[7.0])]));
+    assert_heads(&l, &[(0, 0.0, 0.0), (1, 25.0, 0.0), (2, 50.0, 0.0), (3, 15.0, 7.0)]);
     // 1 つだけの項目は動かず、後ろの字も動かない
     let l = lay(&Case::new("ab", &[at_chars(0, 2), at_chars(0, 1).length(35.0, LengthFit::Spacing)]));
     assert_heads(&l, &[(0, 0.0, 0.0), (1, 5.0, 0.0)]);
@@ -1204,6 +1216,26 @@ fn deep_stretches_approximate_the_inner_ends() {
     // 16 段は、かけらを段ごとに全部動かす計算と同じ。20 段の、近似しない答えは (13.6912, 54.6912)
     assert!(near(ends(16), (14.095_481_344_336, 54.095_481_344_336)), "{:?}", ends(16));
     assert!(near(ends(20), (22.874_060_282_191, 63.874_060_282_191)), "{:?}", ends(20));
+}
+
+/// 近似でも、内側の要素の 1 つ目のかけらは、その要素が外側の要素の頭から始まるときだけ、外側の 1 つ目のかけらになる。中のかけらに幅がなければ近似は
+/// 正確なので、段を重ねても 1 段と同じ。
+#[test]
+fn deep_stretches_know_where_the_inner_one_starts() {
+    let glyphs: Glyphs = (0..4).map(|i| (i, if i < 3 { 0 } else { 500 }, [0, 0])).collect();
+    let heads = |levels: u32| {
+        let wide = |a, b, v| at_chars(a, b).length(v, LengthFit::SpacingAndGlyphs);
+        let deep = (0..levels).map(|i| wide(1, 3, 12.0 + f64::from(i % 3)));
+        let outer = [
+            wide(0, 4, 90.0).dx(&[1.0, -6.0, 8.0, 4.0]),
+            at_chars(0, 4).length(70.0, LengthFit::Spacing),
+            wide(0, 3, 50.0),
+        ];
+        let spans: Vec<At> = outer.into_iter().chain(deep).collect();
+        lay(&Case::new("abcd", &spans).glyphs(&glyphs)).heads()
+    };
+    let (one, many) = (heads(1), heads(19));
+    assert!(one.iter().zip(&many).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-9), "{one:?}\n{many:?}");
 }
 
 /// 払う手間の値（払い忘れを見つける。式や入れ物の伸ばし方を変えたら書き直す）。
