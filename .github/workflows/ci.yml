@@ -22,7 +22,8 @@ env:
 jobs:
   test:
     name: test (${{ matrix.os }})
-    timeout-minutes: 45
+    # 2026-12-24 の回で 40〜42 分（debug の試験だけで 30〜36 分）。試験が増えて止まらないよう、倍ほどにしておく
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
