@@ -45,7 +45,17 @@ fn values_fuzz_seeds_point_at_their_properties() {
     let want = [
         ("aspect", "fill"),
         ("border", "border"),
+        ("calc-dasharray", "stroke-dasharray"),
+        ("calc-filter", "filter"),
+        ("calc-font", "font"),
+        ("calc-media", "fill"),
+        ("calc-nested", "stroke-dasharray"),
+        ("calc-origin", "transform-origin"),
+        ("calc-paint", "fill"),
         ("calc-size", "width"),
+        ("calc-size-sum", "width"),
+        ("calc-transform", "transform"),
+        ("calc-variations", "font-variation-settings"),
         ("color", "color"),
         ("d-css", "d"),
         ("dasharray", "stroke-dasharray"),
@@ -89,7 +99,8 @@ fn values_fuzz_seeds_point_at_their_properties() {
         .count();
     assert_eq!(seeds, want.len(), "種と表の名前を合わせる");
     // 属性の書き方（頭のバイトの上の 1 ビット）で読む種
-    let attr = ["fe-numbers", "filter-attr", "font-variant", "origin", "text-decoration", "transform-attr"];
+    let attr =
+        ["calc-origin", "fe-numbers", "filter-attr", "font-variant", "origin", "text-decoration", "transform-attr"];
     for (file, name) in want {
         let data = std::fs::read(dir.join(file)).unwrap();
         let low = usize::from(data[0] & 0x7F);
