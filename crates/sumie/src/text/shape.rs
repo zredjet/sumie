@@ -684,7 +684,9 @@ impl<'a, 'b> Shaper<'a, 'b> {
             } else {
                 let own = advances.advance_at(budget, variations, &way.parts, way.coords, g.id)?;
                 let char_of = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
-                match char_of.and_then(stand_in_of).filter(|_| g.lig.parts == 0) {
+                // 消した字形の続きに挿した字形は、もとの字が幅の空白でも、代わりの送りにしない（取り除くが、後ろの記号を戻す幅に入る）
+                let lent = g.lig.parts == 0 && !way.parts.removes(g);
+                match char_of.and_then(stand_in_of).filter(|_| lent) {
                     Some(s) => {
                         let upem = way.parts.face.record().upem;
                         let whole = space::advance(s.width, upem, own, |c| {
