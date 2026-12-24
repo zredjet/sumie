@@ -420,6 +420,62 @@ fn text_length_takes_var() {
     );
 }
 
+/// 位置の並びの `var()`：項に分けてから、項ごとに展開する（Chrome 159 の `getStartPositionOfChar`）。
+#[test]
+fn position_lists_take_var() {
+    let vars = "--l:30;--w:5 30 60;--t:;--s: 30 ;--e:1em;--pc:10%;--c:red;--in:inherit;--v:var(--l)";
+    let x = |v: &str| {
+        let f = one(&format!("<g style='{vars}'><text x='{v}' dx='{v}'>abcdef</text></g>"));
+        let e = &f.elems[0];
+        assert_eq!(f.list(e.x), f.list(e.dx), "{v}");
+        f.list(e.x).to_vec()
+    };
+    for (v, want) in [
+        ("var(--l)", &[30.0][..]),
+        ("5 var(--l) 160", &[5.0, 30.0, 160.0]),
+        ("var(--l),40", &[30.0, 40.0]),
+        ("var(--l) , 40", &[30.0, 40.0]),
+        ("VAR(--l) v\\61r(--v)", &[30.0, 30.0]),
+        ("var(--s) 60", &[30.0, 60.0]),
+        ("var(--l)/**/ 60", &[30.0, 60.0]),
+        ("var(--e) var(--pc)", &[20.0, 20.0]),
+        // 使うときに壊れた項は 0
+        ("5 var(--no) 60", &[5.0, 0.0, 60.0]),
+        ("var(--w) 60", &[0.0, 60.0]),
+        ("var(--t) var(--c) var(--in)", &[0.0, 0.0, 0.0]),
+        ("var(--l)40", &[0.0]),
+        // かっこの中の空白と `,` でも分ける
+        ("5 var(--l 60", &[5.0, 30.0, 60.0]),
+        ("10 var(--no,30 50", &[10.0, 0.0, 30.0, 50.0]),
+        ("var(--l),,40", &[30.0]),
+        ("var(--l),", &[30.0]),
+        // 書き方の壊れた項か、読めない項があれば全体を捨てる
+        ("var(--no,40)", &[]),
+        ("var( --l )", &[]),
+        ("5var(--l)", &[]),
+        ("5 var() 60", &[]),
+        ("var(--l) foo", &[]),
+        ("foo var(--l)", &[]),
+        ("var(--l);40", &[]),
+        ("var(--l) !important", &[]),
+        (",var(--l)", &[]),
+        (" var(--l)", &[]),
+        // 字の数まで
+        ("1 2 3 4 var(--l) 6 7 8", &[1.0, 2.0, 3.0, 4.0, 30.0, 6.0]),
+    ] {
+        assert_eq!(x(v), want, "{v:?}");
+    }
+    // 要素の値と、`use` の場所の値
+    let f = one("<g style='--l:30;--m:80'><text x='var(--l)' y='var(--m)'>a<tspan x='7 var(--m)' style='--m:9' \
+                 textLength='var(--l)'>bc</tspan></text></g>");
+    let (t, e) = (f.elems[0], f.elems[1]);
+    assert_eq!((f.list(t.x), f.list(t.y)), (&[30.0][..], &[80.0][..]));
+    assert_eq!((f.list(e.x), f.list(e.y), e.text_length), (&[7.0, 9.0][..], &[][..], 30.0));
+    let all = doc("<defs><text id='t' x='1 var(--l)'>ab</text></defs><use href='#t' style='--l:80'/><use href='#t'/>");
+    let lists: Vec<Vec<f64>> = all.iter().map(|f| f.list(f.elems[0].x).to_vec()).collect();
+    assert_eq!(lists, [vec![1.0, 80.0], vec![1.0, 0.0]]);
+}
+
 /// 末尾の空白を落としたあとも、並びは要素の字の数まで（乱数の文書が見つけた）。
 #[test]
 fn trailing_space_cuts_the_lists() {

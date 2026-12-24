@@ -7,19 +7,23 @@
 //! どれも Chrome 159 で測った：
 //! - 書き方の壊れた `var()` は、直に書いた読めない値と同じ：行を足さない（読む側が属性の値を読めずに、既定の値にする）
 //! - 使うときに壊れた値（相手がない・長さでない）は、既定の値でなく 0
+//! - `use` の `width`・`height` は、参照先が `svg`・`symbol` なら、`use` でなく参照先の要素の値で展開する
+//! - 文字の `x`・`y`・`dx`・`dy` は、空白か `,` で項に分けてから（かっこの中でも分ける）項ごとに展開し、項ごとに 1 行を足す。書き方の
+//!   壊れた項か読めない項があれば並びの全体を捨て、使うときに壊れた項だけ 0
 //! - グラデーションと pattern の `href` で受け継ぐ属性は、参照する側の値で展開する：鎖の上で最初に書いてある値が `var()` なら、参照する側
 //!   にもその行を足す
 
 use super::{Budget, Declared, Error, MVec, Plain, Vars, cost, lower_bound_try, stable_sort};
 use crate::style::cascade::{SRC_INPUT, SRC_STORE};
 use crate::style::props::PropertyId;
+use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, KIND_ELEMENT, NONE, NS_NONE, NS_SVG, Node, XmlDoc};
 
 /// 長さの属性の行の、プロパティの番号の始まり（[`NAMES`] の番号を足す。プロパティの表の番号より大きい）。
 pub(crate) const ATTR_FIRST: PropertyId = 1 << 14;
 
 /// `var()` の効く長さの属性。
-const NAMES: [&[u8]; 19] = [
+const NAMES: [&[u8]; 23] = [
     b"x1",
     b"y1",
     b"x2",
@@ -39,12 +43,23 @@ const NAMES: [&[u8]; 19] = [
     b"refX",
     b"refY",
     b"textLength",
+    // 文字の位置の並び（項ごとに 1 行）
+    b"x",
+    b"y",
+    b"dx",
+    b"dy",
 ];
+
+/// `use` の幅と高さ（[`NAMES`] の番号）。
+const SIZES: [usize; 2] = [12, 13];
+
+/// 並びの属性（[`NAMES`] の番号がここから）。
+const LIST_FIRST: usize = 19;
 
 /// グラデーションと pattern の属性の数（[`NAMES`] の初めから。`href` で受け継ぐ）。
 const SERVER_NAMES: usize = 14;
 
-/// 要素 `local` の、`var()` の効く長さの属性（[`NAMES`] の番号の範囲）。ほかの属性（stop の `offset`・`orient`・`viewBox`・`dx` など）と
+/// 要素 `local` の、`var()` の効く長さの属性（[`NAMES`] の番号の範囲）。ほかの属性（stop の `offset`・`orient`・`viewBox`・`rotate` など）と
 /// 要素では、`var()` は読めない値。
 fn effective(local: &[u8]) -> (usize, usize) {
     match local {
@@ -52,7 +67,9 @@ fn effective(local: &[u8]) -> (usize, usize) {
         b"radialGradient" => (4, 10),
         b"svg" | b"symbol" | b"use" | b"pattern" | b"mask" | b"filter" => (10, SERVER_NAMES),
         b"marker" => (14, 18),
-        b"text" | b"tspan" | b"textPath" => (18, 19),
+        // `startOffset`（Chrome は展開する）は、textPath を描くときに足す
+        b"textPath" => (18, LIST_FIRST),
+        b"text" | b"tspan" => (18, NAMES.len()),
         // フィルタの段の部分領域
         _ if local.starts_with(b"fe") => (10, SERVER_NAMES),
         _ => (0, 0),
@@ -71,8 +88,25 @@ pub(super) struct AttrVar {
     pub(super) node: u32,
     /// [`ATTR_FIRST`] からの番号
     pub(super) id: u32,
-    /// 宣言の番号（[`Vars`]）
+    /// 宣言の番号（[`Vars`]）。並びの中の、`var()` のない項なら NONE
     pub(super) decl: u32,
+    /// 書いてある範囲と置き場（並びの項だけ）
+    pub(super) value: Span,
+    pub(super) src: u8,
+    /// `use` の幅か高さか（1）
+    pub(super) of_target: u8,
+    pad: [u8; 2],
+}
+
+impl AttrVar {
+    fn new(node: u32, id: u32, decl: u32) -> AttrVar {
+        AttrVar { node, id, decl, value: Span { start: 0, end: 0 }, src: SRC_INPUT, of_target: 0, pad: [0; 2] }
+    }
+
+    /// 並びの項か。
+    pub(super) fn is_item(&self) -> bool {
+        self.id >= u32::from(ATTR_FIRST).saturating_add(LIST_FIRST as u32)
+    }
 }
 
 impl Plain for AttrVar {}
@@ -126,7 +160,8 @@ impl<'b> AttrVars<'b> {
             if n.kind != KIND_ELEMENT || n.ns != NS_SVG {
                 continue;
             }
-            let range = effective(n.local.of(input));
+            let local = n.local.of(input);
+            let range = effective(local);
             if range.1 == 0 {
                 continue;
             }
@@ -136,9 +171,16 @@ impl<'b> AttrVars<'b> {
                 let id = ATTR_FIRST.saturating_add(k as u16);
                 let src = if a.flags & FLAG_IN_STORE != 0 { SRC_STORE } else { SRC_INPUT };
                 let buf = if src == SRC_STORE { doc.store.as_slice() } else { input };
+                let mut row = AttrVar { src, ..AttrVar::new(i as u32, u32::from(id), NONE) };
+                if k >= LIST_FIRST {
+                    out.items(row, buf, a.value, a.pos, vars, budget)?;
+                    continue;
+                }
                 // `!important` は、プロパティでない属性では書き方の誤り
                 if let Declared::Decl { no, important: false } = vars.attribute(buf, src, a.value, id, a.pos)? {
-                    out.rows.push(AttrVar { node: i as u32, id: u32::from(id), decl: no })?;
+                    row.decl = no;
+                    row.of_target = u8::from(local == b"use" && SIZES.contains(&k));
+                    out.rows.push(row)?;
                 }
             }
         }
@@ -158,6 +200,43 @@ impl<'b> AttrVars<'b> {
             out.index.push(at as u32)?;
         }
         Ok(out)
+    }
+
+    /// 並びの属性 `value` の項ごとに行を足す（`row` は項の範囲と宣言のほかを決めたもの）。項の分け方は、`var()` のない並びと同じ
+    /// （空白か `,` まで。かっこの中でも分ける）。`var()` のない並びと、書き方の壊れた項のある並びは、行を足さない（読む側が、書いてある
+    /// 並びを読む）。
+    fn items(
+        &mut self,
+        row: AttrVar,
+        buf: &[u8],
+        value: Span,
+        pos: u32,
+        vars: &mut Vars<'b>,
+        budget: &'b Budget<'b>,
+    ) -> Result<(), Error> {
+        let from = self.rows.len();
+        let mut any = false;
+        for item in ListItems::new(value.of(buf), budget) {
+            let (a, b) = item?;
+            let at = |k: usize| value.start.saturating_add(k as u32);
+            let value = Span { start: at(a), end: at(b) };
+            let decl = match vars.attribute(buf, row.src, value, row.id as u16, pos)? {
+                Declared::Plain => NONE,
+                Declared::Decl { no, important: false } => {
+                    any = true;
+                    no
+                }
+                _ => {
+                    any = false;
+                    break;
+                }
+            };
+            self.rows.push(AttrVar { value, decl, ..row })?;
+        }
+        if !any {
+            self.rows.truncate(from);
+        }
+        Ok(())
     }
 
     /// `var()` のある長さの属性がないか。
@@ -217,7 +296,7 @@ impl<'b> AttrVars<'b> {
                     *d = up;
                     if up < WRITTEN && range.0 <= j && j < range.1 {
                         let id = u32::from(ATTR_FIRST).saturating_add(j as u32);
-                        self.rows.push(AttrVar { node, id, decl: up })?;
+                        self.rows.push(AttrVar::new(node, id, up))?;
                     }
                 }
                 if let Some(t) = table.get_mut(k as usize) {
@@ -256,6 +335,51 @@ impl<'b> AttrVars<'b> {
             }
         }
         Ok(out)
+    }
+}
+
+/// 長さの並び（文字の `x`・`y`・`dx`・`dy`）の項の範囲（始まりと終わり）。Chrome と同じ分け方：空白か `,` までを 1 つの項とし、後ろの
+/// 「空白* `,`? 空白*」を飛ばす。項が空ならそこで終わる（頭の空白・`,,`）。
+pub(crate) struct ListItems<'s, 'b> {
+    s: &'s [u8],
+    at: usize,
+    budget: &'b Budget<'b>,
+}
+
+impl<'s, 'b> ListItems<'s, 'b> {
+    pub(crate) fn new(s: &'s [u8], budget: &'b Budget<'b>) -> ListItems<'s, 'b> {
+        ListItems { s, at: 0, budget }
+    }
+
+    /// `f` の続くバイトの終わり。
+    fn run_end(&self, mut at: usize, f: impl Fn(u8) -> bool) -> Result<usize, Error> {
+        while self.s.get(at).is_some_and(|&b| f(b)) {
+            self.budget.spend(cost::OP_STEP)?;
+            at = at.saturating_add(1);
+        }
+        Ok(at)
+    }
+
+    fn next_item(&mut self) -> Result<Option<(usize, usize)>, Error> {
+        let space = |b: u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+        let from = self.at;
+        let end = self.run_end(from, |b| !space(b) && b != b',')?;
+        if end == from {
+            return Ok(None);
+        }
+        self.at = self.run_end(end, space)?;
+        if self.s.get(self.at) == Some(&b',') {
+            self.at = self.run_end(self.at.saturating_add(1), space)?;
+        }
+        Ok(Some((from, end)))
+    }
+}
+
+impl Iterator for ListItems<'_, '_> {
+    type Item = Result<(usize, usize), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.next_item().transpose()
     }
 }
 

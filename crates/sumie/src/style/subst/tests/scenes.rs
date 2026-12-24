@@ -405,3 +405,50 @@ fn lists_are_merged_by_their_targets() {
     let filters = lists("filter", &["url(#f) url(#g)", "url(#g) url(#f)", "url(#f)", "url(#f) url(#f)", "blur(1px)"]);
     assert_eq!(filters.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2, 1, 2]);
 }
+
+/// `use` の `width`・`height` は、参照先の `svg`・`symbol` の要素の値で展開する。`x`・`y` は `use` の値。
+#[test]
+fn sizes_of_uses_take_the_values_of_the_target() {
+    let r = "<path d='M0 0H100V100H0Z' fill='green'/>";
+    let target = |k: &str, css: &str| format!("<defs><{k} id='s' style='{css}'>{r}</{k}></defs>");
+    let plain =
+        |w: u32, h: u32| format!("<defs><symbol id='s'>{r}</symbol></defs><use href='#s' width='{w}' height='{h}'/>");
+    for (css, attrs, want) in [
+        ("--b:30", "width='var(--b)' height='60' style='--b:60'", (30, 60)),
+        ("--b:30", "width='var(--b)' height='var(--b)'", (30, 30)),
+        ("--b:initial", "width='var(--b,20)' height='60' style='--b:60'", (20, 60)),
+        ("--b:var(--a)", "width='var(--b)' height='60' style='--a:50;--b:60'", (50, 60)),
+        ("", "width='var(--b)' height='60' style='--b:40'", (40, 60)),
+        ("--c:9", "width='60' height='var(--b)' style='--b:40'", (60, 40)),
+    ] {
+        for k in ["symbol", "svg"] {
+            same(&format!("{}<use href='#s' {attrs}/>", target(k, css)), &plain(want.0, want.1));
+        }
+    }
+    // 規則で参照先に置いた値（影の木を作る規則と、作らない規則）
+    for rule in [".big", "g>.big", "use.big"] {
+        same(
+            &format!(
+                "<style>*{{--size:24px}}{rule}{{--size:48px}}symbol :first-child{{--q:1}}</style><symbol id='s'>{r}\
+                 </symbol><g><use class='big' href='#s' width='var(--size)' height='var(--size)' x='var(--size)'/></g>"
+            ),
+            &format!("<symbol id='s'>{r}</symbol><use href='#s' width='24' height='24' x='48'/>"),
+        );
+    }
+    // 写しの中の `use`。参照先が `g` なら `use` の値（使わない）
+    same(
+        &format!(
+            "<defs><symbol id='s' style='--b:var(--a)'>{r}</symbol><g id='t'><use href='#s' width='var(--b)' \
+             height='30'/></g></defs><use href='#t' style='--a:20'/><use href='#t' x='50' style='--a:40'/>"
+        ),
+        &format!(
+            "<symbol id='s'>{r}</symbol><use href='#s' width='20' height='30'/><g transform='translate(50)'><use \
+             href='#s' width='40' height='30'/></g>"
+        ),
+    );
+    same(
+        "<defs><path id='s' style='--b:9' d='M0 0H20V20H0Z'/></defs><use href='#s' x='var(--b)' y='var(--b)' \
+         width='var(--b)' style='--b:30'/>",
+        "<path d='M30 30H50V50H30Z'/>",
+    );
+}

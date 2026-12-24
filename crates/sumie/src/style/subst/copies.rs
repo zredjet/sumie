@@ -11,7 +11,7 @@
 //! - 写した要素の数は `Limits::instances` で抑える
 
 use super::{
-    ABSENT, Acc, Budget, Error, Expander, MVec, Plain, Resource, ShadowRoot, ShadowTable, Source, Table, WIDE_PENDING,
+    ABSENT, Acc, Budget, Custom, Error, Expander, MVec, Plain, Resource, ShadowRoot, Source, Table, WIDE_PENDING,
     XmlDoc, cost, stable_sort,
 };
 use crate::css::matcher::kept_in_use_shadow;
@@ -212,14 +212,20 @@ struct Dive {
 
 impl Plain for Dive {}
 
+/// 展開を待つ表のまとまり（文書と、影の木の計画のもの）。
+#[derive(Clone, Copy)]
+pub(super) struct Tables<'t> {
+    pub(super) doc: Table<'t>,
+    /// 影の木の計画の表と、その根（なければ空）
+    pub(super) content: Option<Table<'t>>,
+    pub(super) bases: &'t [ShadowRoot],
+    pub(super) uses: &'t Uses<'t>,
+}
+
 /// 写しを作る途中。
 struct Making<'t, 'b> {
     plan: &'t Plan<'b>,
-    uses: &'t Uses<'t>,
-    doc: Table<'t>,
-    /// 影の木の計画の表と、その根（なければ空）
-    content: Option<Table<'t>>,
-    bases: &'t [ShadowRoot],
+    t: Tables<'t>,
     outer: u8,
     /// 影の根（`bases` の後ろに写し）
     roots: MVec<'b, ShadowRoot>,
@@ -234,7 +240,7 @@ struct Making<'t, 'b> {
     skipped: u32,
 }
 
-impl<'t> Making<'t, '_> {
+impl<'t> Tables<'t> {
     /// もとの表 `base` の、節 `k` の行（表と、行の番号）。
     fn row(&self, base: u32, k: u32) -> (Table<'t>, usize) {
         match (self.bases.get(base as usize), &self.content) {
@@ -260,6 +266,25 @@ impl<'t> Making<'t, '_> {
     fn link_from(&self, from: u32, budget: &Budget<'_>) -> Result<usize, Error> {
         lower_bound_try(budget, self.uses.links, |l| Ok(l.node < from))
     }
+
+    /// もとの表 `ctx` の `use` `node` の、幅と高さを受け取る参照先（入れ子の `svg` か `symbol`）と、そこで勝ったカスタムプロパティ。
+    pub(super) fn sized(
+        &self,
+        source: &Source<'_>,
+        ctx: u32,
+        node: u32,
+        budget: &Budget<'_>,
+    ) -> Result<Option<(u32, &'t [Custom])>, Error> {
+        let k = self.link_from(node, budget)?;
+        let Some(target) = self.uses.links.get(k).filter(|l| l.node == node).map(|l| l.target) else {
+            return Ok(None);
+        };
+        if !source.doc.node(target).is_some_and(|n| matches!(n.local.of(source.input), b"svg" | b"symbol")) {
+            return Ok(None);
+        }
+        let (table, at) = self.row(self.base_of(ctx, node, budget)?, target);
+        Ok(Some((target, table.customs(at))))
+    }
 }
 
 impl<'b> Expander<'_, 'b> {
@@ -267,13 +292,12 @@ impl<'b> Expander<'_, 'b> {
     pub(super) fn copies(
         &mut self,
         plan: &Plan<'b>,
-        uses: &Uses<'_>,
-        raw: &Acc<'b>,
-        shadow: Option<&ShadowTable<'_, 'b>>,
+        t: Tables<'_>,
+        outer: u8,
         out: &mut Acc<'b>,
     ) -> Result<(MVec<'b, ShadowRoot>, MVec<'b, UseRoot>), Error> {
         let budget = self.budget;
-        let bases = shadow.map_or(&[][..], |s| s.roots);
+        let (uses, bases) = (t.uses, t.bases);
         let mut roots = MVec::with_capacity(budget, bases.len())?;
         roots.append_slice(bases)?;
         let mut rows = MVec::with_capacity(budget, uses.base.len())?;
@@ -287,35 +311,22 @@ impl<'b> Expander<'_, 'b> {
         let keys = bases.len().saturating_add(nodes.len());
         let mut last = MVec::with_capacity(budget, keys)?;
         last.resize_to(keys, Last { env: 0, root: NONE, used: 0 })?;
-        let mut m = Making {
-            plan,
-            uses,
-            doc: Table::of(raw),
-            content: shadow.map(|s| Table::of(s.raw)),
-            bases,
-            outer: shadow.map_or(0, |s| s.outer),
-            roots,
-            rows,
-            last,
-            dives: MVec::new(budget),
-            count: 0,
-            skipped: 0,
-        };
+        let mut m = Making { plan, t, outer, roots, rows, last, dives: MVec::new(budget), count: 0, skipped: 0 };
         let mut links = uses.links.iter().copied().peekable();
         for (i, n) in nodes.iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             self.leave(n.parent, 0)?;
             let i = i as u32;
-            self.enter(i, m.doc.customs(i as usize), Some(i.saturating_add(1)))?;
+            self.enter(i, t.doc.customs(i as usize), Some(i.saturating_add(1)))?;
             let Some(l) = links.next_if(|l| l.node == i) else { continue };
             if !plan.is_shown(i) {
                 continue;
             }
-            let base = m.base_of(NONE, i, budget)?;
+            let base = t.base_of(NONE, i, budget)?;
             let (root, new) = self.content(&mut m, l, base, out)?;
             if root != base {
                 let row = UseRoot { ctx: NONE, node: i, root, pad: 0 };
-                let at = if base == NONE { usize::MAX } else { m.base_at(NONE, i, budget)? };
+                let at = if base == NONE { usize::MAX } else { t.base_at(NONE, i, budget)? };
                 match m.rows.get_mut(at) {
                     Some(r) => *r = row,
                     None => m.rows.push(row)?,
@@ -348,19 +359,19 @@ impl<'b> Expander<'_, 'b> {
             return Ok((base, false));
         }
         // もとの表が、どの組から展開したものか（外側の参照先の表を使う中の参照先では、比べずに写す）
-        let own = m.bases.get(base as usize).is_none_or(|r| r.node == l.target);
+        let own = m.t.bases.get(base as usize).is_none_or(|r| r.node == l.target);
         let parent = self.source.doc.node(l.target).map_or(NONE, |n| n.parent);
         let home = match own {
             true if parent == NONE => 0,
             true => m.plan.env.get(parent as usize).copied().unwrap_or(NONE),
             false => NONE,
         };
-        let key = if own && base != NONE { base as usize } else { m.bases.len().saturating_add(l.target as usize) };
+        let key = if own && base != NONE { base as usize } else { m.t.bases.len().saturating_add(l.target as usize) };
         if self.env == home && !m.plan.hot_within(l.target, l.end, budget)? {
             if let Some(x) = m.last.get_mut(key).filter(|x| x.used == 0) {
                 x.used = 1;
-                let from = m.row(base, l.target).1;
-                let to = m.row(base, l.end).1;
+                let from = m.t.row(base, l.target).1;
+                let to = m.t.row(base, l.end).1;
                 self.unhush(usize::from(base != NONE), from as u32, to as u32)?;
             }
             return Ok((base, false));
@@ -380,13 +391,14 @@ impl<'b> Expander<'_, 'b> {
     fn copy_content(&mut self, m: &mut Making<'_, 'b>, l: UseLink, base: u32, out: &mut Acc<'b>) -> Result<(), Error> {
         let doc = self.source.doc;
         let index = out.index.len();
-        let lang = m.bases.get(base as usize).map_or(NONE, |r| r.lang);
+        let lang = m.t.bases.get(base as usize).map_or(NONE, |r| r.lang);
         m.roots.push(ShadowRoot { node: l.target, end: l.end, index: index as u32, lang })?;
         let depth = self.elems.len();
+        self.ctx = base;
         for k in l.target..l.end {
             self.budget.spend(cost::OP_STEP)?;
             let Some(n) = doc.node(k) else { break };
-            let (table, at) = m.row(base, k);
+            let (table, at) = m.t.row(base, k);
             let up = index.saturating_add(n.parent.saturating_sub(l.target) as usize);
             let gone = (k != l.target && out.index.get(up).is_some_and(|x| x & ABSENT != 0))
                 || table.range(at).2 != 0
@@ -396,8 +408,8 @@ impl<'b> Expander<'_, 'b> {
                 continue;
             }
             m.count = m.count.saturating_add(1);
-            if m.count > m.uses.limit {
-                return Err(Error::limit(Resource::Instances, m.count, m.uses.limit, self.budget.stage()));
+            if m.count > m.t.uses.limit {
+                return Err(Error::limit(Resource::Instances, m.count, m.t.uses.limit, self.budget.stage()));
             }
             self.leave(n.parent, depth)?;
             let outer = if self.elems.len() > depth { 0 } else { m.outer };
@@ -410,14 +422,14 @@ impl<'b> Expander<'_, 'b> {
     /// いま作った写し `root` の中の `use` を見始める（見る `use` がなければ何もしない）。
     fn start(&mut self, m: &mut Making<'_, 'b>, l: UseLink, root: u32, base: u32) -> Result<(), Error> {
         let budget = self.budget;
-        let link = m.link_from(l.target, budget)?;
-        let any = m.uses.links.get(link).is_some_and(|x| x.node < l.end);
+        let link = m.t.link_from(l.target, budget)?;
+        let any = m.t.uses.links.get(link).is_some_and(|x| x.node < l.end);
         // もとの表に影の根があれば、展開を待つ値のない先でも、写しの文脈の行が要る
-        if !any || (m.uses.base.is_empty() && !m.plan.hot_within(l.target, l.end, budget)?) {
+        if !any || (m.t.uses.base.is_empty() && !m.plan.hot_within(l.target, l.end, budget)?) {
             return Ok(());
         }
-        let own = m.bases.get(base as usize).is_some_and(|r| r.node == l.target);
-        let key = if own { base } else { (m.bases.len() as u32).saturating_add(l.target) };
+        let own = m.t.bases.get(base as usize).is_some_and(|r| r.node == l.target);
+        let key = if own { base } else { (m.t.bases.len() as u32).saturating_add(l.target) };
         let depth = self.elems.len() as u32;
         m.dives.push(Dive { root, base, key, next: l.target, end: l.end, link: link as u32, depth, skipped: m.skipped })
     }
@@ -429,7 +441,7 @@ impl<'b> Expander<'_, 'b> {
         while let Some(&w) = m.dives.last() {
             budget.spend(cost::OP_STEP)?;
             let k = w.next;
-            let next = m.uses.links.get(w.link as usize).copied().filter(|l| l.node < w.end);
+            let next = m.t.uses.links.get(w.link as usize).copied().filter(|l| l.node < w.end);
             let (Some(l), Some(n)) = (next, doc.node(k)) else {
                 m.dives.pop();
                 self.leave(NONE, w.depth as usize)?;
@@ -453,12 +465,12 @@ impl<'b> Expander<'_, 'b> {
                 continue;
             }
             self.leave(n.parent, w.depth as usize)?;
-            let (table, at) = m.row(w.base, k);
+            let (table, at) = m.t.row(w.base, k);
             self.enter(k, table.customs(at), None)?;
             if l.node != k {
                 continue;
             }
-            let base = m.base_of(w.base, k, budget)?;
+            let base = m.t.base_of(w.base, k, budget)?;
             let (root, new) = self.content(m, l, base, out)?;
             if root != NONE {
                 m.rows.push(UseRoot { ctx: w.root, node: k, root, pad: 0 })?;

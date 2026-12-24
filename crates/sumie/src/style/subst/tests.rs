@@ -256,6 +256,7 @@ fn values_sumie_does_not_read_fall_back() {
         "counter(a)",
         "from",
         "from red",
+        "calc(1)",
         "rgb(from)",
         "rgb(from )",
         "foo(oklch(1 1 1))",

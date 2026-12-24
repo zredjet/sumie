@@ -38,9 +38,9 @@ use crate::xml::{NONE, Node, XmlDoc};
 mod attrs;
 mod copies;
 
-use copies::Plan;
+use copies::{Plan, Tables};
 
-pub(crate) use attrs::{ATTR_FIRST, AttrVars, ServerLink, attr_name};
+pub(crate) use attrs::{ATTR_FIRST, AttrVars, ListItems, ServerLink, attr_name};
 pub(crate) use copies::{UseLink, Uses};
 
 /// 1 つの値（カスタムプロパティの値と、展開したあとの宣言の値）の長さの上限（UTF-16 の単位。つなぎ目の `/**/` は数えない）。
@@ -645,7 +645,7 @@ enum AttrLength {
     /// 使うときに壊れた値（0）
     Broken,
     /// sumie が読まない値（直に書いたときと同じ：読む側が、書いてある属性を読めない値とみる）
-    Unread,
+    Unread(VarVal),
 }
 
 /// カスタムプロパティの値の決まり方。
@@ -759,36 +759,8 @@ pub(crate) fn expand<'b>(
     uses: &Uses<'_>,
     budget: &'b Budget<'b>,
 ) -> Result<Expanded<'b>, Error> {
-    let mut plan = Plan::new(&source, raw, shadow.as_ref().map(|s| s.raw), uses, budget)?;
-    let mut x = Expander::new(source, vars, budget)?;
-    let mut doc = Acc::new(raw.unsure, raw.nested, budget);
-    doc.warns = core::mem::replace(&mut raw.warns, MVec::new(budget));
-    let mut content = Acc::new(NONE, NestedSize::EMPTY, budget);
-    let table = Table::of(raw);
-    let bases = shadow.as_ref().map_or(&[][..], |s| s.roots);
-    let mut next = 0usize;
-    for (i, n) in source.doc.nodes.as_slice().iter().enumerate() {
-        budget.spend(cost::OP_STEP)?;
-        x.leave(n.parent, 0)?;
-        while let Some(r) = bases.get(next).filter(|r| r.node as usize <= i) {
-            next = next.saturating_add(1);
-            if let Some(s) = &shadow {
-                x.quiet = Some(HUSH_CONTENT);
-                x.root(r, s, &mut content)?;
-            }
-        }
-        let i = i as u32;
-        x.quiet = if plan.is_shown(i) { None } else { Some(HUSH_DOC) };
-        x.element(i, n, table, i as usize, 0, Some(i.saturating_add(1)), &mut doc)?;
-        if plan.wanted {
-            plan.env.push(x.env)?;
-        }
-    }
-    doc.index.push(doc.specs.len() as u32)?;
-    x.quiet = None;
-    let (roots, uses) = x.copies(&plan, uses, raw, shadow.as_ref(), &mut content)?;
-    doc.warns.append_slice(x.warns.as_slice())?;
-    Ok(Expanded { doc, shadow: content, copied: roots.len() > bases.len(), roots, uses, text: x.text })
+    let warns = core::mem::replace(&mut raw.warns, MVec::new(budget));
+    Expander::new(source, vars, budget)?.expand_all(raw, warns, shadow.as_ref(), uses)
 }
 
 /// 根の要素だけを解く（文書の大きさを先に決めるため）。表と、展開した文字を返す。
@@ -850,8 +822,11 @@ struct Expander<'a, 'b> {
     /// 警告を溜める所（描く所なら None：すぐに出す）と、溜めた警告（表の行の順）
     quiet: Option<usize>,
     hushed: [MVec<'b, Hush>; 2],
-    /// 今の表の行
+    /// 今の表の行と、その表（影の木の計画の根の番号か、文書の表なら NONE）
     at: u32,
+    ctx: u32,
+    /// 展開を待つ表（根だけを解くときはない）
+    tables: Option<Tables<'a>>,
     /// 今の場所の組の番号（値が変わるたびに変わる。はじめは 0、文書の節 `i` で変われば `i + 1`、ほかは [`Expander::next_env`]）
     env: u32,
     next_env: u32,
@@ -897,6 +872,8 @@ impl<'a, 'b> Expander<'a, 'b> {
             quiet: None,
             hushed: [MVec::new(budget), MVec::new(budget)],
             at: 0,
+            ctx: NONE,
+            tables: None,
             env: 0,
             next_env: (source.doc.nodes.len() as u32).saturating_add(1),
             busy: MVec::new(budget),
@@ -1025,16 +1002,89 @@ impl<'a, 'b> Expander<'a, 'b> {
         Ok(())
     }
 
-    /// 節 `i` の、`var()` のある長さの属性を展開して `out` に足す。
+    /// [`expand`] の本体。`warns` はカスケードの警告（後ろに足す）。
+    #[inline(never)]
+    fn expand_all(
+        mut self,
+        raw: &'a Acc<'b>,
+        warns: MVec<'b, Warn>,
+        shadow: Option<&'a ShadowTable<'_, 'b>>,
+        uses: &'a Uses<'_>,
+    ) -> Result<Expanded<'b>, Error> {
+        let budget = self.budget;
+        let mut plan = Plan::new(&self.source, raw, shadow.map(|s| s.raw), uses, budget)?;
+        let bases = shadow.map_or(&[][..], |s| s.roots);
+        let tables = Tables { doc: Table::of(raw), content: shadow.map(|s| Table::of(s.raw)), bases, uses };
+        self.tables = Some(tables);
+        let mut doc = Acc { warns, ..Acc::new(raw.unsure, raw.nested, budget) };
+        let mut content = Acc::new(NONE, NestedSize::EMPTY, budget);
+        self.expand_doc(&mut plan, tables, shadow, &mut doc, &mut content)?;
+        doc.index.push(doc.specs.len() as u32)?;
+        self.quiet = None;
+        let (roots, uses) = self.copies(&plan, tables, shadow.map_or(0, |s| s.outer), &mut content)?;
+        doc.warns.append_slice(self.warns.as_slice())?;
+        Ok(Expanded { doc, shadow: content, copied: roots.len() > bases.len(), roots, uses, text: self.text })
+    }
+
+    /// 文書の節を順に解いて `doc` に足す。影の根は、参照先の節の前に解いて `content` に足す。
+    #[inline(never)]
+    fn expand_doc(
+        &mut self,
+        plan: &mut Plan<'b>,
+        t: Tables<'_>,
+        shadow: Option<&ShadowTable<'_, 'b>>,
+        doc: &mut Acc<'b>,
+        content: &mut Acc<'b>,
+    ) -> Result<(), Error> {
+        let mut next = 0usize;
+        for (i, n) in self.source.doc.nodes.as_slice().iter().enumerate() {
+            self.budget.spend(cost::OP_STEP)?;
+            self.leave(n.parent, 0)?;
+            while let Some(r) = t.bases.get(next).filter(|r| r.node as usize <= i) {
+                self.ctx = next as u32;
+                next = next.saturating_add(1);
+                if let Some(s) = shadow {
+                    self.quiet = Some(HUSH_CONTENT);
+                    self.root(r, s, content)?;
+                }
+            }
+            let i = i as u32;
+            self.quiet = if plan.is_shown(i) { None } else { Some(HUSH_DOC) };
+            self.ctx = NONE;
+            self.element(i, n, t.doc, i as usize, 0, Some(i.saturating_add(1)), doc)?;
+            if plan.wanted {
+                plan.env.push(self.env)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 節 `i` の、`var()` のある長さの属性を展開して `out` に足す。`use` の幅と高さは、受け取る参照先の要素に入った組で展開する（Chrome は
+    /// 参照先の写しの属性にして解く）。
     fn lengths(&mut self, i: u32, out: &mut Acc<'b>) -> Result<(), Error> {
         let attrs = self.source.attrs;
+        let mut inside = false;
         for a in attrs.of(i) {
             self.budget.spend(cost::OP_STEP)?;
+            if a.of_target != 0
+                && !inside
+                && let Some(t) = &self.tables
+                && let Some((target, customs)) = t.sized(&self.source, self.ctx, i, self.budget)?
+            {
+                self.enter(target, customs, None)?;
+                inside = true;
+            }
             let mut unsure = 0u8;
-            let (value, src, wide) = match self.length(a.decl, &mut unsure)? {
-                AttrLength::Value(v) => (v.span, v.src, WIDE_NONE),
-                AttrLength::Broken => (Span { start: 0, end: 0 }, SRC_INPUT, WIDE_UNSET),
-                AttrLength::Unread => continue,
+            let (value, src, wide) = match a.decl {
+                // 並びの中の、`var()` のない項
+                NONE => (a.value, a.src, WIDE_NONE),
+                no => match self.length(no, &mut unsure)? {
+                    AttrLength::Value(v) => (v.span, v.src, WIDE_NONE),
+                    AttrLength::Broken => (Span { start: 0, end: 0 }, SRC_INPUT, WIDE_UNSET),
+                    // 並びの項は、読めない値のまま渡す（読む側が並びの全体を捨てる）
+                    AttrLength::Unread(v) if a.is_item() => (v.span, v.src, WIDE_NONE),
+                    AttrLength::Unread(_) => continue,
+                },
             };
             if unsure != 0 {
                 out.unsure = first_node(out.unsure, i);
@@ -1043,7 +1093,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             let pad = [0, unsure, EXPANDED];
             out.specs.push(Specified { node: i, value, prop: a.id as u16, src, origin: ORIGIN_ATTR, wide, pad })?;
         }
-        Ok(())
+        if inside { self.leave(i, 0) } else { Ok(()) }
     }
 
     /// 長さの属性の宣言 `no` の、今の値での値。値の分からない条件に依れば `unsure` に印を足す。
@@ -1057,7 +1107,7 @@ impl<'a, 'b> Expander<'a, 'b> {
         let c = self.check_value(v, Some(ATTR_FIRST), ORIGIN_ATTR)?;
         Ok(match (c.result, c.wide) {
             (CHECK_OK, WIDE_NONE) => AttrLength::Value(v),
-            (CHECK_UNREAD, _) => AttrLength::Unread,
+            (CHECK_UNREAD, _) => AttrLength::Unread(v),
             _ => AttrLength::Broken,
         })
     }

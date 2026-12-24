@@ -137,6 +137,36 @@ impl Styles {
         Ok(None)
     }
 
+    /// 文脈 `root` の節 `node` の、並びの属性 `name`（文字の `x`・`y`・`dx`・`dy`）の行（項の順。`var()` のある並びだけが持つ）。
+    pub(crate) fn length_items(
+        &self,
+        root: u32,
+        node: u32,
+        name: &[u8],
+        budget: &Budget<'_>,
+    ) -> Result<&[Specified], Error> {
+        if !self.lengths {
+            return Ok(&[]);
+        }
+        let specs = self.of_in(root, node);
+        let (mut from, mut to) = (specs.len(), specs.len());
+        for (k, s) in specs.iter().enumerate().rev() {
+            budget.spend(cost::OP_STEP)?;
+            if s.prop < ATTR_FIRST {
+                break;
+            }
+            if attr_name(s.prop) == name {
+                from = k;
+            } else if from == to {
+                to = k;
+                from = k;
+            } else {
+                break;
+            }
+        }
+        Ok(specs.get(from..to).unwrap_or(&[]))
+    }
+
     /// 節の指定の値。
     pub(crate) fn of(&self, node: u32) -> &[Specified] {
         let ix = self.index.as_slice();

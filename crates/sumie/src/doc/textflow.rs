@@ -20,7 +20,9 @@ use crate::doc::refs::HIDDEN_SELF;
 use crate::doc::walk::{TextStart, WalkItem, filter_links};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
+use crate::style::cascade::WIDE_NONE;
 use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
+use crate::style::subst::ListItems;
 use crate::style::text::{
     TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_MATH, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP,
 };
@@ -444,10 +446,10 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             let (line, vertical) = own.map_or((0.0, 0), |c| (c.line_height, c.vertical));
             let unit = LengthCx { size, line, max, vertical };
             let [x, y, dx, dy] = attrs.places;
-            e.x = self.lengths(x, Axis::X, unit)?;
-            e.y = self.lengths(y, Axis::Y, unit)?;
-            e.dx = self.lengths(dx, Axis::X, unit)?;
-            e.dy = self.lengths(dy, Axis::Y, unit)?;
+            e.x = self.lengths(e.node, (x, b"x"), Axis::X, unit)?;
+            e.y = self.lengths(e.node, (y, b"y"), Axis::Y, unit)?;
+            e.dx = self.lengths(e.node, (dx, b"dx"), Axis::X, unit)?;
+            e.dy = self.lengths(e.node, (dy, b"dy"), Axis::Y, unit)?;
             e.rotate = self.rotations(attrs.rotate, max)?;
             let length = if d.styles.lengths {
                 d.length_attr(self.item.shadow, e.node, b"textLength", self.budget)?
@@ -482,29 +484,39 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         Ok(out)
     }
 
-    /// 長さの並び（`x`・`y`・`dx`・`dy`。Chrome と同じ読み方）：空白か `,` までを 1 つの値として読み、後ろの「空白* `,`? 空白*」を飛ばす。
-    /// 値が空ならそこで終わる（頭の空白・`,,`）。長さとして読めない値が 1 つでもあれば、並びの全体を捨てる。
-    fn lengths(&mut self, attr: u32, axis: Axis, unit: LengthCx) -> Result<NumRange, Error> {
+    /// 要素 `node` の長さの並び（`x`・`y`・`dx`・`dy`。`attr` は属性の番号と名前。項の分け方は [`ListItems`]）。長さとして読めない項が
+    /// 1 つでもあれば、並びの全体を捨てる。`var()` のある並びは展開した項を読み、使うときに壊れた項は 0。
+    fn lengths(&mut self, node: u32, attr: (u32, &[u8]), axis: Axis, unit: LengthCx) -> Result<NumRange, Error> {
         let d = self.d;
-        let Some(s) = attr_at(&d.xml, d.input, attr) else { return Ok(NumRange::default()) };
+        let Some(s) = attr_at(&d.xml, d.input, attr.0) else { return Ok(NumRange::default()) };
         let from = self.out.nums.len();
-        let mut at = 0usize;
-        while at < s.len() {
-            let end = self.skip_while(s, at, |b| !is_space(b) && b != b',')?;
-            if end == at {
+        let mut good = true;
+        let items = d.styles.length_items(self.item.shadow, node, attr.1, self.budget)?;
+        if items.is_empty() {
+            for item in ListItems::new(s, self.budget) {
+                let (a, b) = item?;
+                let x = self.one_length(s, Span::new(a, b), axis, unit)?;
+                good = self.push_length(from, x, unit.max)?;
+                if !good {
+                    break;
+                }
+            }
+        }
+        let bufs = d.bufs();
+        for r in items {
+            self.budget.spend(cost::OP_STEP)?;
+            let x = match r.wide {
+                WIDE_NONE => self.one_length(bufs.of(r.src), r.value, axis, unit)?,
+                _ => Some(0.0),
+            };
+            good = self.push_length(from, x, unit.max)?;
+            if !good {
                 break;
             }
-            let Some(x) = self.one_length(s, Span::new(at, end), axis, unit)? else {
-                self.out.nums.truncate(from);
-                return Ok(NumRange::default());
-            };
-            if (self.out.nums.len().saturating_sub(from) as u64) < u64::from(unit.max) {
-                self.out.nums.push(x)?;
-            }
-            at = self.skip_while(s, end, is_space)?;
-            if s.get(at) == Some(&b',') {
-                at = self.skip_while(s, at.saturating_add(1), is_space)?;
-            }
+        }
+        if !good {
+            self.out.nums.truncate(from);
+            return Ok(NumRange::default());
         }
         Ok(NumRange { from: from as u32, to: self.out.nums.len() as u32 })
     }
@@ -516,6 +528,15 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             at = at.saturating_add(1);
         }
         Ok(at)
+    }
+
+    /// `from` から始まる並びに 1 つ足す（字の数 `max` まで）。読めない項なら偽。
+    fn push_length(&mut self, from: usize, x: Option<f64>, max: u32) -> Result<bool, Error> {
+        let Some(x) = x else { return Ok(false) };
+        if (self.out.nums.len().saturating_sub(from) as u64) < u64::from(max) {
+            self.out.nums.push(x)?;
+        }
+        Ok(true)
     }
 
     /// `rotate`（数の並び。壊れた値が 1 つでもあれば全体を捨てる）。
@@ -638,10 +659,6 @@ fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
     } else {
         None
     }
-}
-
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
 }
 
 /// `s` の `at` の字と、次の字の位置（XML の段が UTF-8 と確かめたバイト）。
