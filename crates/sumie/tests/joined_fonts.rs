@@ -211,6 +211,7 @@ fn cases() -> Vec<Case> {
     joins(&mut out);
     syllables(&mut out);
     staged(&mut out);
+    staged_places(&mut out);
     stages(&mut out);
     fractions(&mut out);
     directions(&mut out);
@@ -374,6 +375,20 @@ fn staged(out: &mut Vec<Case>) {
             }
         }
     }
+}
+
+/// ティフナグの結びと、`GPOS` にあるつなぎと段の feature。
+fn staged_places(out: &mut Vec<Case>) {
+    // ティフナグは、U+2D7F をはさんで音節が続く
+    for tag in [b"ccmp", b"nukt", b"half", b"cjct", b"abvs"] {
+        let list = vec![ligature(&[1, 3, 2], 5), ligature(&[2, 3], 6)];
+        let gsub = Some(layout(&[b"tfng"], &[(tag, &[0, 1])], list));
+        let font = Spec { gsub, ..Spec::default() }.tables(letters("\u{2d30}\u{2d31}\u{2d7f}", 4));
+        let name = format!("ティフナグの結び {}", str::from_utf8(tag).unwrap());
+        for rtl in [false, true] {
+            out.push(Case::new(&name, &font, b"Tfng", rtl, "\u{2d30}\u{2d7f}\u{2d31}\u{2d7f}\u{2d30}"));
+        }
+    }
     // `GPOS` では、まとまりの外の字も見る。`GSUB` のない書体でも、つなぎの形は `GPOS` にあれば当てる
     for tag in [b"ccmp", b"nukt", b"rphf", b"half", b"abvs"] {
         let gpos = Some(layout(&[b"nko "], &[(tag, &[0])], vec![pairs(&[(1, 2, -50), (2, 1, 30)])]));
@@ -480,8 +495,12 @@ fn fractions(out: &mut Vec<Case>) {
         for part in [b"frac", b"numr", b"dnom"] {
             for other in [b"rvrn", b"rtla", b"stch", b"ccmp", b"locl", b"rphf", b"rlig", b"calt", b"liga", b"mset"] {
                 for [first, second] in [[part, other], [other, part]] {
-                    let list = vec![singles(&[(11, 12)]), singles(&[(1, 11)])];
-                    let gsub = Some(layout(&[tag], &[(first, &[1]), (second, &[0])], list));
+                    // `numr` と `dnom` は、両方を持つ書体だけで当たる（もう片方の lookup は、どの字形にも当たらない）
+                    let more: [&[u8; 4]; 2] = [b"numr", b"dnom"];
+                    let mut features: Vec<(&[u8; 4], &[u16])> = vec![(first, &[1]), (second, &[0])];
+                    features.extend(more.iter().filter(|t| **t != part).map(|t| (*t, &[2][..])));
+                    let list = vec![singles(&[(11, 12)]), singles(&[(1, 11)]), singles(&[(9, 8)])];
+                    let gsub = Some(layout(&[tag], &features, list));
                     let font = Spec { gsub, ..Spec::default() }.tables(letters("1⁄", 12));
                     let names = [script, first, second].map(|t| str::from_utf8(t).unwrap()).join(" ");
                     out.push(Case::new(&format!("分数の段 {names}"), &font, script, true, "1⁄1"));
@@ -813,7 +832,7 @@ fn crowds(out: &mut Vec<Case>) {
     }
 }
 
-/// 書体にない字の形・記号にも当てる `rtlm`・`stch` のある書体で分けた、ほかの字・`DFLT` のシリア文字の記号の送り・`morx` のある書体の `GSUB`。
+/// 書体にない字の形・`morx` のある書体の `GSUB` と `GPOS`・記号にも当てる `rtlm`。
 fn missing(out: &mut Vec<Case>) {
     let forms: [(&[u8; 4], &[u16]); 4] = [(b"isol", &[0]), (b"init", &[1]), (b"medi", &[2]), (b"fina", &[3])];
     let lookups = || (0..4u16).map(|k| singles(&[(0, 11 + k), (1, 21 + k)])).collect::<Vec<_>>();
@@ -827,25 +846,47 @@ fn missing(out: &mut Vec<Case>) {
         subtables: vec![(aat::BOTH | 4, 1, aat::lookup(6, &[(9, 9)], 2, 6))],
         ..Chain::default()
     }]);
-    let font = font.table(b"morx", morx);
+    let font = font.table(b"morx", morx.clone());
     out.push(Case::new("morx のある書体の GSUB の形", &font, b"Arab", true, "ببب"));
+    let wide = |by: i16| Lookup::new(1, vec![Sub::Value(Cover::of(&[1]), 4, Value::advance(by))]);
+    let gpos = Some(layout(&[b"arab"], &forms, vec![wide(10), wide(20), wide(40), wide(80)]));
+    let font = Spec { gpos, ..Spec::default() }.tables(letters("ب", 0));
+    out.push(Case::new("GPOS の形", &font, b"Arab", true, "ببب ب"));
+    out.push(Case::new("morx のある書体の GPOS の形", &font.table(b"morx", morx.clone()), b"Arab", true, "ببب ب"));
+    // 左から右では、`rtlm` は求めれば区切りの全体に当てる
+    let list = vec![Lookup::new(3, vec![Sub::Lists(vec![(1, vec![11, 12, 13]), (2, vec![14, 15, 16])])])];
+    let gsub = Some(layout(&[b"latn", b"hebr"], &[(b"rtlm", &[0])], list));
+    let font = Spec { gsub, ..Spec::default() }.tables(letters("a(", 20));
+    for value in [0, 1, 2] {
+        out.push(
+            Case::new(&format!("左から右の rtlm = {value}"), &font, b"Latn", false, "a(a").asks(&[(*b"rtlm", value)]),
+        );
+    }
     for (script, tag, text) in [(b"Arab", b"arab", "ب\u{64b}("), (b"Hebr", b"hebr", "א\u{5b7}(")] {
         let turned = singles(&(1..=3).map(|g| (g, g + 10)).collect::<Vec<_>>());
         let gsub = Some(layout(&[tag], &[(b"rtlm", &[0])], vec![turned]));
         let font = Spec { gsub, gdef: classes(&[(1, 1), (2, 3)]), ..Spec::default() }.tables(letters(text, 20));
         out.push(Case::new("記号の rtlm", &font, script, true, text));
     }
+    zeroed_marks(out, &morx);
+}
+
+/// `stch` のある書体で分けた、ほかの字と、シリア文字の記号の送り。
+fn zeroed_marks(out: &mut Vec<Case>, morx: &[u8]) {
     let parts = |g: u16, to: &[u16]| Lookup::new(2, vec![Sub::Lists(vec![(g, to.to_vec())])]);
     let split = vec![parts(3, &[4, 5, 6]), parts(2, &[7, 8])];
     let gsub = Some(layout(&[b"syrc"], &[(b"stch", &[0]), (b"ccmp", &[1])], split));
     let font = Spec { gsub, ..Spec::default() }.tables(letters("ܒܠ\u{70f}", 5));
     out.push(Case::new("stch の書体で分けた字", &font, b"Syrc", true, "ܒܠܒ"));
+    let places = || Some(layout(&[b"syrc"], &[(b"kern", &[0])], vec![pairs(&[(9, 9, 1)])]));
     for tag in [b"syrc", b"DFLT", b"latn"] {
         let gsub = Some(layout(&[tag], &[(b"liga", &[0])], vec![singles(&[(3, 3)])]));
-        for gdef in [classes(&[(1, 1), (2, 3)]), None] {
-            let font = Spec { gsub: gsub.clone(), gdef, ..Spec::default() }.tables(letters("ܒ\u{730}", 2));
+        for (gdef, gpos) in [(classes(&[(1, 1), (2, 3)]), None), (None, None), (classes(&[(1, 1), (2, 3)]), places())] {
+            let font = Spec { gsub: gsub.clone(), gdef, gpos, ..Spec::default() }.tables(letters("ܒ\u{730}", 2));
             let gone = format!("シリア文字の記号の送り {}", str::from_utf8(tag).unwrap());
             out.push(Case::new(&gone, &font, b"Syrc", true, "ܒ\u{730}ܒ"));
+            let font = font.table(b"morx", morx.to_vec());
+            out.push(Case::new(&format!("{gone}（morx）"), &font, b"Syrc", true, "ܒ\u{730}ܒ"));
         }
     }
 }
