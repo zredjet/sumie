@@ -781,7 +781,8 @@ pub(crate) const fn arclen_table(verbs: u64, curves: u64, pieces: u64) -> (u64, 
 }
 
 /// 弧長の表（`rows` 行。そのうち曲線が `curves` 個で、曲線を分ける数の和が `pieces`、1 行を分ける数の最大が `most`）から、`queries` 個の長さを
-/// 昇順か降順に引く手間と確保の上限（[`crate::geom::arclen::LenCursor`]）。どの数も、大きく見積もるほど答えは大きい。
+/// 昇順か降順に引く手間と確保の上限（[`crate::geom::arclen::LenCursor`]）。行・分ける数・問いは、多めに渡すほど答えも大きい
+/// （曲線の数は、増やすと線の数が減るので、正確に渡す）。
 pub(crate) const fn arclen_queries(queries: u64, rows: u64, curves: u64, pieces: u64, most: u64) -> (u64, u64) {
     let per_query = ARCLEN_QUERY.saturating_add(search(most));
     // 同じ区間に入り直さないので、入るのは行の数か問いの数まで。曲線・線・分ける数も、入る数の分だけ

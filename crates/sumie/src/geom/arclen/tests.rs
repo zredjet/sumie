@@ -100,6 +100,14 @@ fn polylines_are_exact() {
     let want_long = [spot(50.0, 0.0, 1.0, 0.0), spot(99.99, 0.0, 1.0, 0.0), spot(100.0, 0.0, 1.0, 0.0)];
     assert_eq!(got[..3], want_long);
     assert_eq!(got[3].unwrap().dir, Point::new(0.0, 1.0));
+    // 寄せる差は、手前と後ろのどちらにも、拡大を掛けた画素で許しの誤差まで
+    let corner = data("M0 0H1000000V1000000");
+    let at = [1e6 - 1.0 / 2048.0, 1e6 + 1.0 / 2048.0];
+    assert_eq!(ask(&corner, &ID, 1.0, &at).unwrap().1, [spot(1e6, 0.0, 1.0, 0.0); 2]);
+    assert_eq!(
+        ask(&corner, &ID, 64.0, &at).unwrap().1,
+        [spot(at[0], 0.0, 1.0, 0.0), spot(1e6, 1.0 / 2048.0, 0.0, 1.0)]
+    );
     // -0 は 0 と同じ
     assert_eq!(ask(&d, &ID, 1.0, &[-0.0]).unwrap().1, [want[0]]);
 }
@@ -299,6 +307,15 @@ fn tangents_at_degenerate_points() {
         let (a, b) = ends(d, &flat);
         assert!(near(a, (x, 0.0)) && near(b, (x, 0.0)), "{d} {a:?} {b:?}");
     }
+    // 弦が直径に等しい半円は、始めの角が丸めの平方根だけずれる。つぶしても、端の向きは x の軸に沿う
+    for k in 0..2000 {
+        let (x, r) = (f64::from(k % 97) / 10.0, f64::from(k + 1) / 10.0);
+        for (sweep, s) in [(0, 1.0), (1, 1.0), (0, -1.0), (1, -1.0)] {
+            let d = format!("M{x} 0A{r} {r} 0 1 {sweep} {:.1} 0", x + s * 2.0 * r);
+            let (a, b) = ends(&d, &flat);
+            assert!(near(a, (s, 0.0)) && near(b, (s, 0.0)), "{d} {a:?} {b:?}");
+        }
+    }
     // 行って戻って、最初の弦の終わりが始めのすぐ隣に来る曲線（2 つに分ける粗さ）でも、道の始めは最初の弦の頭
     let (_, got) = ask(&data("M0 0Q-5 1e-13 10 0"), &ID, 1e-6, &[0.0]).unwrap();
     assert!(got[0].unwrap().point == Point::new(0.0, 0.0) && near(got[0], (-1.0, 0.0)), "{got:?}");
@@ -324,6 +341,22 @@ fn tangents_at_degenerate_points() {
         assert_eq!(heading(&PathSeg::Quad(zero, b, c), 0.0, false, false), None);
         assert_eq!(heading(&PathSeg::Quad(zero, b, c), 0.0, true, false), Some(c));
     }
+    // どの 1 点だけが大きくても
+    let small = Point::new(0.0, 0.9 * n);
+    for (seg, u) in [
+        (PathSeg::Quad(p, zero, small), 1.0),
+        (PathSeg::Cubic(p, zero, zero, small), 1.0),
+        (PathSeg::Cubic(zero, p, zero, small), 1.0),
+        (PathSeg::Cubic(zero, small, p, zero), 0.0),
+        (PathSeg::Cubic(zero, small, zero, p), 0.0),
+    ] {
+        assert_eq!(heading(&seg, u, false, false), None, "{seg:?}");
+    }
+    // 境とみなす差だけ手前で曲線の終わりに寄せた所も、曲線の終わりの向き（最後の弦の外でも）
+    let v = data("M0 0C6 8 6 8 6 8H1000000");
+    let (len, _) = ask(&v, &ID, 1.0, &[]).unwrap();
+    let (_, got) = ask(&v, &ID, 1.0, &[len - 999_994.0 - 0.0005]).unwrap();
+    assert!(got[0].unwrap().point == Point::new(6.0, 8.0) && near(got[0], (0.6, 0.8)), "{got:?}");
     // 真ん中で尖る 3 次曲線（t = 1/2 で導関数が 0。上がって、下がる）
     let d = data("M0 0C90 90 0 90 90 0");
     let b = free();
@@ -337,10 +370,14 @@ fn tangents_at_degenerate_points() {
     let y = got.map(|g| g.dir.y);
     assert!(y[0] > 0.99 && y[1] == 0.0 && y[2] < -0.99, "{y:?}");
     assert_eq!((got[1].point, got[1].dir), (Point::new(45.0, 67.5), Point::new(1.0, 0.0)));
-    // 尖った点から道の長さの 10⁻⁹ 倍だけ離れれば、もう曲線の向き（区間の境とみなす差 2⁻²⁶ より狭い）
-    let got =
-        [half - a.path_length() * 1e-9, half + a.path_length() * 1e-9].map(|s| c.spot_at(s).unwrap().unwrap().dir.y);
-    assert!(got[0] > 0.99 && got[1] < -0.99, "{got:?}");
+    // 尖った点とみなすのは、道の長さの 2⁻⁴⁰ 倍まで（区間の境とみなす差 2⁻²⁶ より狭い）
+    let step = a.path_length() * 2f64.powi(-40);
+    let got = [-3.0, -0.5, 0.5, 3.0].map(|k| c.spot_at(half + k * step).unwrap().unwrap().dir.y);
+    assert!(got[0] > 0.99 && got[1] == 0.0 && got[2] == 0.0 && got[3] < -0.99, "{got:?}");
+    // 回さないのは写した座標でのこと：道の変形が回す分も効かない
+    let quarter = Transform { a: 0.0, b: 1.0, c: -1.0, d: 0.0, e: 5.0, f: 6.0 };
+    let (_, got) = ask(&d, &quarter, 1.0, &[half]).unwrap();
+    assert_eq!(got[0], spot(5.0 - 67.5, 6.0 + 45.0, 1.0, 0.0));
     // 座標の丸めで導関数が 0 にならない尖った曲線（10⁴ だけ離し、0.1 の倍で書く。丸めの分は左向き）でも、尖った点とみなす
     let d = data("M10026.1 10000.1C10032.2 10010.1 10006.8 10010.1 10051.5 10000.1");
     let a = Arclen::new(d.path(), &ID, 1.0, &b).unwrap().unwrap();
@@ -628,7 +665,15 @@ fn check(d: &Data, t: &Transform, scale: f64) -> bool {
     at.sort_by(f64::total_cmp);
     let (w0, b0) = (b.work(), b.bytes());
     let mut c = a.cursor().unwrap();
-    let got: Vec<Option<Spot>> = at.iter().map(|&s| c.spot_at(s).unwrap()).collect();
+    let mut no = 0;
+    let mut got: Vec<Option<Spot>> = Vec::new();
+    for &s in &at {
+        got.push(c.spot_at(s).unwrap());
+        // 長さを増やすと、区間は戻らない
+        let next = c.open.map_or(0, |o| o.no);
+        assert!(next >= no, "{s}");
+        no = next;
+    }
     let (work, bytes) = a.queries_cost(at.len() as u64);
     let bound = queries_bound(at.len() as u64, d.0.len() as u64, d.curves());
     assert!(work <= bound.0 && bytes <= bound.1, "{work} {bytes} {bound:?}");
@@ -645,10 +690,8 @@ fn check(d: &Data, t: &Transform, scale: f64) -> bool {
     // 道の終わりは、書いたとおりの終わりの点（最後の区間が、境とみなす差より短いときは、その前の区間の終わりになりうる）
     let last = a.rows.len().checked_sub(2).and_then(|k| a.rows.get(k)).map_or(0.0, |r| r.end);
     assert!(last + a.snap_width() >= total || got.last().unwrap().unwrap().point == a.last_point().unwrap());
-    drop(c);
-    // 逆の順でも、行き来しても（端の問いと交互に）、同じ値。逆の順の払いも見積もりの内
+    // 逆の順でも、行き来しても（端の問いと交互に）、同じ値。折り返して降りる払いも、もう 1 回分の見積もりの内
     let w0 = b.work();
-    let mut c = a.cursor().unwrap();
     for (s, g) in at.iter().zip(&got).rev() {
         assert_eq!(c.spot_at(*s).unwrap(), *g);
     }
@@ -684,8 +727,16 @@ fn extreme_values() {
     {
         assert!(!check(&data(d), &ID, 1.0), "{d}");
     }
+    // 上限はちょうど 2⁹⁶
+    let far = 2f64.powi(96);
+    assert!(check(&Data(vec![MOVE, LINE], vec![0.0, 0.0, far, -far]), &ID, 1.0));
+    assert!(!check(&Data(vec![MOVE, LINE], vec![0.0, 0.0, far.next_up(), 0.0]), &ID, 1.0));
     // 弧の行列・角・終わりの点のどれかが有限でない（中心は使わない）
     let arc = data("M0 0A50 50 0 0 1 100 0");
+    // 角の和があふれる弧
+    let mut d = arc.clone();
+    d.1.splice(4..10, [1e-300, 0.0, 0.0, 1e-300, 1.0e308, 1.5955e308]);
+    assert!(!check(&d, &ID, 1.0));
     for k in 4..12 {
         for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut d = arc.clone();
@@ -872,6 +923,14 @@ fn estimates_are_exact_for_uniform_paths() {
             assert_eq!(b.work() - w, cost::ARCLEN_QUERY);
         }
     }
+    // どの曲線も頭打ちの数に分けるなら、表を作る前の上限も同じ（移動の 1 行だけ多い）
+    let n = 200u64;
+    let d = data(&format!("M0 0{}", "c10 20 30 -20 40 0".repeat(n as usize)));
+    let b = free();
+    let a = Arclen::new(d.path(), &ID, 1e18, &b).unwrap().unwrap();
+    assert_eq!((b.work() + cost::OP_STEP + cost::copy(cost::ARCLEN_ROW), b.peak()), table_cost(n + 1, n));
+    assert_eq!(queries_bound(n, n + 1, n), cost::arclen_queries(n, n + 1, n, a.pieces, 1024));
+    assert_eq!(queries_bound(5, 7, 0), cost::arclen_queries(5, 7, 0, 0, 1));
     // 弦を測る手間は、測る前に払う
     let d = data("M0 0C100 200 300 -200 400 0");
     let b = free();
@@ -882,6 +941,26 @@ fn estimates_are_exact_for_uniform_paths() {
         Ok(())
     });
     assert!(matches!(r, Err(Error::Limit { .. })) && paid == 0);
+}
+
+/// 分ける数の桁の違う区間が混ざる道で、重い区間だけを少ない問いで引く：余るのは、使わない線の弦の和の分だけ。
+#[test]
+fn estimates_hold_when_queries_hit_heavy_segments() {
+    let d = data(&format!("M0 0{}", "h1h1h1h1c1 2 3 -2 4 0c3000 9000 6000 -9000 9000 0".repeat(5)));
+    for queries in 1..=5u64 {
+        let b = free();
+        let a = Arclen::new(d.path(), &ID, 1.0, &b).unwrap().unwrap();
+        assert!(a.most == 1024 && a.pieces < 5 * 1100);
+        let w0 = b.work();
+        let mut c = a.cursor().unwrap();
+        for k in 0..queries as usize {
+            let row = k * 6 + 5;
+            let mid = (a.rows.get(row - 1).unwrap().end + a.rows.get(row).unwrap().end) / 2.0;
+            c.spot_at(mid).unwrap().unwrap();
+        }
+        let spare = queries * (cost::OP_STEP + cost::copy(8));
+        assert_eq!(b.work() - w0 + spare, a.queries_cost(queries).0, "{queries}");
+    }
 }
 
 /// 見積もりの値を上限にして通り、1 つでも足りなければ断る。確保は残らない。
