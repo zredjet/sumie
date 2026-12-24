@@ -292,11 +292,13 @@ const BUILD_FIXED_BYTES: u64 = 4096;
 /// 文字を組む道具も大きいので、たどる間だけ持つ。
 pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
-    // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
+    // 値の分からない `@supports` の条件の宣言か、`@property` で登録した名前を使う宣言が効く要素があれば断る（Chrome の値が、条件の
+    // 真偽や登録した型と初期の値で変わりうる）
     let unsure = d.styles.unsure;
     if unsure != crate::xml::NONE {
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
-        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
+        let later = if d.styles.registered { Later::RegisteredProperty } else { Later::Supports };
+        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(later), position: pos }));
     }
     let mut out = empty_out(d, budget);
     gather_refs(d, res, &mut out, budget)?;

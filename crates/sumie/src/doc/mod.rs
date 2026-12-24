@@ -27,7 +27,8 @@ use crate::mem::{Frozen, MVec};
 use crate::report::{Report, ReportBuilder};
 use crate::style::ParseOptions;
 use crate::style::cascade::{
-    DECL_UNSURE, Styles, WIDE_NONE, cascade, cascade_document, cascade_shadow, finish_shadow, finish_styles,
+    DECL_UNSURE, Styles, UNSURE_REGISTERED, WIDE_NONE, cascade, cascade_document, cascade_shadow, finish_shadow,
+    finish_styles,
 };
 use crate::style::computed::Bufs;
 use crate::style::cond::Env;
@@ -299,8 +300,9 @@ fn styled(
         let mut styles = var_styles(doc, svg, sheet, &env, text, &ids, limits, budget)?;
         let size = match root {
             Some(r) => {
-                if r.unsure {
+                if r.unsure != 0 {
                     styles.unsure = 0;
+                    styles.registered |= r.unsure & UNSURE_REGISTERED != 0;
                 }
                 r.size
             }
@@ -378,8 +380,8 @@ fn calls_var(doc: &XmlDoc, input: &[u8], sheet: &Sheet, budget: &Budget<'_>) -> 
 /// 先に決めた根の大きさ。
 struct RootSize {
     size: SizeRule,
-    /// 値の分からない条件の規則に依るか
-    unsure: bool,
+    /// 値が決まらない宣言に依るか（[`DECL_UNSURE`] の印）
+    unsure: u8,
 }
 
 /// 根の幅か高さが `var()` の文書の大きさ（どちらも `var()` でなければ None）。`--w` は、まだ決まっていない大きさを 0 × 0 とみて照らした
@@ -425,11 +427,11 @@ fn root_size(
     styles.lengths = true;
     let font = root_font_size(doc, svg, sheet, &styles, env.font_size, env.size, budget)?;
     let bufs = value_bufs(doc, svg, sheet, &styles);
-    let mut unsure = false;
+    let mut unsure = 0u8;
     let mut vars: VarSides = [None; 2];
     for (name, x) in SIDES.into_iter().zip(&mut vars) {
         let Some(s) = styles.length_row(xml::NONE, 0, name, budget)? else { continue };
-        unsure = unsure || s.pad[1] & DECL_UNSURE != 0;
+        unsure |= s.pad[1] & DECL_UNSURE;
         *x = Some(if s.wide == WIDE_NONE { var_side(s.value.of(bufs.of(s.src)), font, budget)? } else { 0.0 });
     }
     Ok(Some(RootSize { size: size_rule(doc, svg, font, vars, budget)?, unsure }))

@@ -78,6 +78,8 @@ pub(crate) struct Styles {
     /// 値の分からない `@supports` の条件の規則の宣言が初めて効いた要素（なければ NONE。木を作る段が NotYet で断る。
     /// 分からない条件の中で層の名前を書いた文書は根の 0。影の木で効いたものも。単位 3 の 8 回目のレビュー）
     pub(crate) unsure: u32,
+    /// `unsure` に、`@property` で登録した名前によるものがある（断る理由の名前を分ける）
+    pub(crate) registered: bool,
     /// 入れ子の svg などの大きさの印（`unsure` にはもう入れてある）
     nested: NestedSize,
     /// use の中身の影の木の指定の値（ADR-114 (8)。文脈で照らし方の変わる規則がなければ空）
@@ -207,8 +209,12 @@ const DECL_VAR: u8 = 2;
 /// `IMAGE_DATA`・`IMAGE_FUNCTION`。まとめから分けたものは値の範囲を置かない）。
 pub(crate) const BG_IMAGE_FROM_SHORTHAND: u8 = 0x80;
 
-/// 値の分からない `@supports` の条件の規則の宣言の印（`pad[1]`）。
-pub(crate) const DECL_UNSURE: u8 = 1;
+/// 値が決まらない宣言の印（`pad[1]`）：値の分からない `@supports` の条件の規則の宣言・`@property` で登録した名前を `var()` で使う
+/// 宣言。勝てば、その文書を描かない。
+pub(crate) const UNSURE_SUPPORTS: u8 = 1;
+pub(crate) const UNSURE_REGISTERED: u8 = 2;
+/// 上の印のどれか。
+pub(crate) const DECL_UNSURE: u8 = UNSURE_SUPPORTS | UNSURE_REGISTERED;
 
 /// `all` の全体の言葉から置いた宣言の印（`pad[2]`）。
 pub(crate) const FROM_ALL: u8 = 1;
@@ -511,6 +517,8 @@ pub(crate) struct Acc<'b> {
     pub(crate) index: MVec<'b, u32>,
     pub(crate) warns: MVec<'b, Warn>,
     pub(crate) unsure: u32,
+    /// `unsure` に、`@property` で登録した名前によるものがある
+    pub(crate) registered: bool,
     pub(crate) nested: NestedSize,
     /// 要素で勝ったカスタムプロパティ（節・名前の番号の順。同じ名前の後ろは戻る候補）と、節ごとの始まり（`index` と同じ形）
     pub(crate) customs: MVec<'b, Custom>,
@@ -525,6 +533,7 @@ impl<'b> Acc<'b> {
             index: MVec::new(budget),
             warns: MVec::new(budget),
             unsure,
+            registered: false,
             nested,
             customs: MVec::new(budget),
             custom_index: MVec::new(budget),
@@ -627,6 +636,7 @@ pub(crate) fn finish_styles(
         index: out.index.freeze(),
         warnings: w.freeze(),
         unsure: first_node(out.unsure, out.nested.node()),
+        registered: out.registered,
         nested: out.nested,
         shadow: Shadow::empty(budget),
         text,
@@ -703,6 +713,7 @@ pub(crate) fn finish_shadow(
 ) -> Result<Styles, Error> {
     let budget = budget_ref(budget);
     let nested = acc.nested;
+    let registered = styles.registered || acc.registered;
     let unsure = first_node(first_node(styles.unsure, acc.unsure), nested.node());
     // 影の木だけで効く箱のプロパティの警告を、文書の警告に重ねずに足す（文書の箱の警告は要素の順＝位置の順。単位 B の
     // 1 回目のレビュー）
@@ -716,7 +727,7 @@ pub(crate) fn finish_shadow(
     table.append_slice(uses)?;
     let shadow =
         Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze(), copied };
-    Ok(Styles { unsure, nested, shadow, warnings, ..styles })
+    Ok(Styles { unsure, registered, nested, shadow, warnings, ..styles })
 }
 
 /// 文書の警告 `doc` に、影の木の箱のプロパティの警告 `extra` のうち、文書にない位置のものを位置の順に 1 度ずつ足す。
@@ -791,6 +802,15 @@ fn prepare<'b>(
             Tri::True => outer,
         };
         cond_ok.push(v)?;
+    }
+    if let Some(v) = vars.as_deref_mut() {
+        for r in sheet.registered.as_slice() {
+            budget.spend(cost::OP_STEP)?;
+            // 分からない条件の中の登録も、効くとみて断る側に倒す
+            if r.cond == NONE || cond_ok.get(r.cond as usize).is_some_and(|&c| c != COND_FALSE) {
+                v.register(text, r.name, r.escaped != 0)?;
+            }
+        }
     }
     // 規則ごとに当てるか（分からない条件の規則も照らす）
     let mut active: MVec<'_, u8> = MVec::with_capacity(budget, sheet.rules.len())?;
@@ -1320,7 +1340,7 @@ impl<'b> Board<'b> {
         }
         if let Some(k) = self.short.sizes.iter().position(|&x| x == Some(prop)) {
             // 横書きの組で論理の名前に負けても、物理の名前だけの勝ちは別に持つ（縦書きの組が使う）
-            let unsure = if self.rule_unsure { DECL_UNSURE } else { 0 };
+            let unsure = if self.rule_unsure { UNSURE_SUPPORTS } else { 0 };
             if let Some(s) = self.physical.get_mut(k)
                 && (s.set == 0 || key >= s.key())
             {
@@ -1514,7 +1534,7 @@ impl<'b> Board<'b> {
         let first = s.set == 0;
         let spec = if self.rule_unsure {
             let [a, b, c] = spec.pad;
-            Specified { pad: [a, b | DECL_UNSURE, c], ..spec }
+            Specified { pad: [a, b | UNSURE_SUPPORTS, c], ..spec }
         } else {
             spec
         };
@@ -1534,7 +1554,7 @@ impl<'b> Board<'b> {
     /// カスタムプロパティ `name` の候補を覚える（勝ちは要素の終わりに選ぶ）。
     fn offer_custom(&mut self, name: u32, key: Key, spec: Specified) -> Result<(), Error> {
         let [a, b, c] = spec.pad;
-        let unsure = if self.rule_unsure { DECL_UNSURE } else { 0 };
+        let unsure = if self.rule_unsure { UNSURE_SUPPORTS } else { 0 };
         let spec = Specified { pad: [a, b | unsure, c], ..spec };
         self.cands.push(Cand { id: CUSTOM_ID | name, level: key.level(), slot: Slot::of(key, spec) })
     }

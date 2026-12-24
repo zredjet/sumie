@@ -161,6 +161,8 @@ pub enum Later {
     VerticalText,
     /// 右から左の文（`direction: rtl` か、右から左に書く字。M6）
     Direction,
+    /// `@property` で登録した名前を `var()` で使う値（型・初期の値・受け継がない、で値が変わりうる）
+    RegisteredProperty,
 }
 
 /// 壊れた入力・呼び手の誤り。

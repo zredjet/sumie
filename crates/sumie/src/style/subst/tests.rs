@@ -327,6 +327,46 @@ fn unsure_flows_through_custom_properties() {
     assert!(!unsure("<path style=\"--c:lime\" fill=\"var(--c)\"/>"));
 }
 
+/// `@property` で登録した名前を使った宣言が勝てば、描かずに断る（使わなければ、いまのまま飛ばす）。登録が効く形は Chrome 159 で測った。
+#[test]
+fn registered_names_are_refused_when_used() {
+    const B: &str = "{syntax:\"*\";inherits:false;initial-value:lime}";
+    let refused = |css: &str, rest: &str| {
+        with(&format!("<style>{css}</style>{rest}"), |d| {
+            assert_eq!(d.styles.registered, d.styles.unsure != NONE, "{css} {rest}");
+            d.styles.registered
+        })
+    };
+    let used = "<g style=\"--c:red\"><path fill=\"var(--c)\"/></g>";
+    for at in ["@property --c", "@PROPERTY  --c ", "@property/**/--c/**/", "@property --\\63 "] {
+        assert!(refused(&format!("{at}{B}"), used), "{at}");
+    }
+    assert!(refused(&format!("@media screen{{@layer x{{@property --c{B}}}}}"), used));
+    for css in [
+        format!("@media print{{@property --c{B}}}"),
+        format!("@supports (a:b){{@property --c{B}}}"),
+        format!("@property --c, --d{B}"),
+        format!("@property --C{B}"),
+        format!("@property c{B}"),
+        format!("g{{@property --c{B}}}"),
+        "@property --c;".to_string(),
+    ] {
+        assert!(!refused(&css, used), "{css}");
+    }
+    let on = |rest: &str| refused(&format!("@property --c{B}"), rest);
+    // 間のカスタムプロパティ・代わりの値・まとめ・長さの属性・`use` の中身を通る
+    assert!(on("<path style=\"--d:var(--c);fill:var(--d)\"/>"));
+    assert!(on("<path fill=\"var(--n,var(--c,red))\"/>"));
+    assert!(on("<path style=\"marker:var(--c)\"/>"));
+    assert!(on("<line x1=\"var(--c)\"/>"));
+    assert!(on("<defs><path id=\"p\" fill=\"var(--d)\"/></defs><use href=\"#p\" style=\"--d:var(--c)\"/>"));
+    // 使わない・負ける・使わない代わりの値の中
+    assert!(!on("<g style=\"--c:red\"><path fill=\"red\"/></g>"));
+    assert!(!on("<path style=\"fill:red\" fill=\"var(--c)\"/>"));
+    assert!(!on("<path style=\"--d:red;fill:var(--d,var(--c))\"/>"));
+    assert!(!on("<path style=\"--d:var(--c)\"/>"));
+}
+
 /// 縦書きの組で決めた大きさも展開する。
 #[test]
 fn logical_sizes() {

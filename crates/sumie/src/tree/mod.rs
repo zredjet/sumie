@@ -205,7 +205,7 @@ pub(crate) fn code_later(c: u8) -> Option<crate::error::Later> {
 }
 
 /// 型紙の印にできる種類の表（符号は位置 ＋ 1。木の中だけの番号で、外には出ない）。
-const LATERS: [crate::error::Later; 21] = {
+const LATERS: [crate::error::Later; 22] = {
     use crate::error::Later::*;
     [
         Gradient,
@@ -229,6 +229,7 @@ const LATERS: [crate::error::Later; 21] = {
         Baseline,
         VerticalText,
         Direction,
+        RegisteredProperty,
     ]
 };
 

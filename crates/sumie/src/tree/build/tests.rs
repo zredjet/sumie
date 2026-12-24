@@ -4931,6 +4931,7 @@ fn every_later_has_a_template_code() {
         Later::Baseline,
         Later::VerticalText,
         Later::Direction,
+        Later::RegisteredProperty,
     ];
     // 種類が増えたらこの match が組めなくなる（表と試験を足す）
     for l in all {
@@ -4955,13 +4956,14 @@ fn every_later_has_a_template_code() {
             | Later::TextDecoration
             | Later::Baseline
             | Later::VerticalText
-            | Later::Direction => {}
+            | Later::Direction
+            | Later::RegisteredProperty => {}
         }
         let c = crate::tree::later_code(l).unwrap();
         assert_eq!(crate::tree::code_later(c), Some(l));
     }
     assert_eq!(crate::tree::code_later(0), None);
-    assert_eq!(crate::tree::code_later(22), None);
+    assert_eq!(crate::tree::code_later(23), None);
 }
 
 const C1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 100 100"><pattern id="p" patternUnits="userSpaceOnUse" width="100" height="100" patternTransform="scale(0.4)"><rect width="50" height="100" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;

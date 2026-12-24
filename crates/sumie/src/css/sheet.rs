@@ -87,6 +87,20 @@ pub(crate) struct Layer {
 
 impl Plain for Layer {}
 
+/// `@property` で登録した名前（型・初期の値・受け継ぐかは読まない。`var()` が使えば、描く前に断る）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Registered {
+    /// 名前（`text` の中。escape は解いていない）
+    pub(crate) name: Span,
+    /// 書いた所のいちばん内の条件（なければ NONE）
+    pub(crate) cond: u32,
+    /// 名前に escape があるか
+    pub(crate) escaped: u32,
+}
+
+impl Plain for Registered {}
+
 /// 後で報告に移す覚え（警告か、読まなかった参照）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +133,7 @@ pub(crate) struct Sheet {
     pub(crate) ns: Frozen<NsDecl>,
     pub(crate) ns_names: Frozen<u8>,
     pub(crate) notes: Frozen<Note>,
+    pub(crate) registered: Frozen<Registered>,
     /// どれかの宣言が値の中で呼んだ関数の印（[`Decl::calls`] を合わせたもの）
     pub(crate) calls: u8,
 }
@@ -140,6 +155,7 @@ impl Sheet {
             self.ns.bytes(),
             self.ns_names.bytes(),
             self.notes.bytes(),
+            self.registered.bytes(),
         ]
         .iter()
         .fold(0u64, |a, &b| a.saturating_add(b))
@@ -269,6 +285,7 @@ pub(crate) struct SheetCounts {
     pub(crate) ns: u64,
     pub(crate) ns_names: u64,
     pub(crate) notes: u64,
+    pub(crate) registered: u64,
 }
 
 /// 規則の並びを作る口（`<style>` を文書の順に足す）。
@@ -285,6 +302,7 @@ pub(crate) struct SheetBuilder<'b> {
     ns_peak: usize,
     ns_names: MVec<'b, u8>,
     notes: MVec<'b, Note>,
+    registered: MVec<'b, Registered>,
     order: u32,
     calls: u8,
 }
@@ -330,6 +348,7 @@ impl<'b> SheetBuilder<'b> {
             ns_peak: 0,
             ns_names: MVec::new(budget),
             notes: MVec::new(budget),
+            registered: MVec::new(budget),
             order: 0,
             calls: 0,
         }
@@ -355,6 +374,7 @@ impl<'b> SheetBuilder<'b> {
             ns_peak: 0,
             ns_names: MVec::with_capacity(budget, cap(c.ns_names)?)?,
             notes: MVec::with_capacity(budget, cap(c.notes)?)?,
+            registered: MVec::with_capacity(budget, cap(c.registered)?)?,
             order: 0,
             calls: 0,
         })
@@ -376,6 +396,7 @@ impl<'b> SheetBuilder<'b> {
             ns: n(self.ns_peak.max(self.ns.len())),
             ns_names: n(self.ns_names.len()),
             notes: n(self.notes.len()),
+            registered: n(self.registered.len()),
         }
     }
 
@@ -416,6 +437,7 @@ impl<'b> SheetBuilder<'b> {
             ns_peak,
             ns_names,
             notes,
+            registered,
             order,
             calls,
         } = self;
@@ -440,6 +462,7 @@ impl<'b> SheetBuilder<'b> {
             ns_dirty: false,
             ns_sorted: ns_start,
             notes,
+            registered,
             order,
             calls,
             pos,
@@ -497,6 +520,7 @@ impl<'b> SheetBuilder<'b> {
             ns: self.ns.freeze(),
             ns_names: self.ns_names.freeze(),
             notes: self.notes.freeze(),
+            registered: self.registered.freeze(),
             calls: self.calls,
         })
     }
@@ -521,6 +545,7 @@ struct Ctx<'c, 's, 'b> {
     /// 並べた部分の終わり（`ns` の中。これより後ろは書いた順の尾）
     ns_sorted: usize,
     notes: &'c mut MVec<'b, Note>,
+    registered: &'c mut MVec<'b, Registered>,
     order: &'c mut u32,
     calls: &'c mut u8,
     pos: u32,
@@ -875,6 +900,13 @@ impl<'b> Ctx<'_, '_, 'b> {
             self.note(WarningKind::AtRule)?;
             return Ok(Step::Done);
         }
+        if is(b"property")
+            && block
+            && let Some(t) = property_prelude(s, prelude, self.budget)?
+        {
+            let row = Registered { name: t.inner, cond: blk.cond, escaped: u32::from(t.escaped) };
+            self.registered.push(row)?;
+        }
         // 知らないもの・ここでは使わないもの（@keyframes・@page など）
         self.note(WarningKind::AtRule)?;
         if block {
@@ -1147,6 +1179,21 @@ fn namespace_prelude(s: &[u8], prelude: Span, budget: &Budget<'_>) -> Result<Opt
                 }
             }
             Kind::Eof => return Ok(uri.map(|u| (prefix, u))),
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// `@property` の前置き（名前 1 つ）。
+fn property_prelude(s: &[u8], prelude: Span, budget: &Budget<'_>) -> Result<Option<Token>, Error> {
+    let mut lex = Lexer::over(s, prelude, budget_ref(budget));
+    let mut name = None;
+    loop {
+        let t = lex.next()?;
+        match t.kind {
+            Kind::Whitespace => {}
+            Kind::Ident if name.is_none() => name = Some(t),
+            Kind::Eof => return Ok(name),
             _ => return Ok(None),
         }
     }

@@ -24,8 +24,8 @@ use crate::error::{Error, Resource};
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, lower_bound_try, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cascade::{
-    Acc, Board, Custom, DECL_UNSURE, EXPANDED, FontRec, Marks, NestedSize, ORIGIN_ATTR, ORIGIN_RULE, SRC_INPUT,
-    SRC_SHEET, SRC_STORE, SRC_SUBST, Specified, VERTICAL_SIZE, WIDE_INITIAL, WIDE_NONE, WIDE_PENDING,
+    Acc, Board, Custom, EXPANDED, FontRec, Marks, NestedSize, ORIGIN_ATTR, ORIGIN_RULE, SRC_INPUT, SRC_SHEET,
+    SRC_STORE, SRC_SUBST, Specified, UNSURE_REGISTERED, VERTICAL_SIZE, WIDE_INITIAL, WIDE_NONE, WIDE_PENDING,
     WIDE_REVERT_LAYER, WIDE_UNSET, Warn, decl_rec, first_node, wide_code,
 };
 use crate::style::props::{PropertyId, prop};
@@ -149,6 +149,8 @@ pub(crate) struct Vars<'b> {
     refs: MVec<'b, VarRef>,
     /// 宣言の鍵 → 番号（[`NONE`] なら書き方が壊れている）
     seen: Memo<'b, u32>,
+    /// `@property` で登録した名前の印（名前の番号ごと。後ろの番号はない）
+    registered: MVec<'b, u8>,
     /// 一時の置き場：escape を解いた名前と、開いているかっこ
     name: MVec<'b, u8>,
     open: MVec<'b, Open>,
@@ -165,6 +167,7 @@ impl<'b> Vars<'b> {
             decls: MVec::new(budget),
             refs: MVec::new(budget),
             seen: Memo::new(budget),
+            registered: MVec::new(budget),
             name: MVec::new(budget),
             open: MVec::new(budget),
         }
@@ -195,6 +198,19 @@ impl<'b> Vars<'b> {
             self.name.append_slice(utf8.get(..n).unwrap_or(&[]))?;
         }
         Ok(if dashed(self.name.as_slice()) { Some(self.names.number(self.name.as_slice())?.0) } else { None })
+    }
+
+    /// `@property` で登録した名前 `name` に印を付ける。
+    pub(crate) fn register(&mut self, s: &[u8], name: Span, escaped: bool) -> Result<(), Error> {
+        let Some(no) = self.custom_name(s, name, escaped)? else { return Ok(()) };
+        let need = (no as usize).saturating_add(1);
+        if self.registered.len() < need {
+            self.registered.resize_to(need, 0)?;
+        }
+        if let Some(x) = self.registered.get_mut(no as usize) {
+            *x = UNSURE_REGISTERED;
+        }
+        Ok(())
     }
 
     /// カスタムプロパティ `name`（番号）の宣言。
@@ -979,6 +995,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             self.budget.spend(cost::OP_STEP)?;
             if s.prop != DEAD {
                 let spec = Specified { node: i, ..*s };
+                out.registered |= spec.pad[1] & UNSURE_REGISTERED != 0;
                 marks.add(self.board.shorthands(), &spec, &mut out.unsure, &mut out.nested);
                 out.specs.push(spec)?;
             }
@@ -997,7 +1014,7 @@ impl<'a, 'b> Expander<'a, 'b> {
         let attrs = self.source.attrs;
         for a in attrs.of(i) {
             self.budget.spend(cost::OP_STEP)?;
-            let mut unsure = 0u32;
+            let mut unsure = 0u8;
             let (value, src, wide) = match self.length(a.decl, &mut unsure)? {
                 AttrLength::Value(v) => (v.span, v.src, WIDE_NONE),
                 AttrLength::Broken => (Span { start: 0, end: 0 }, SRC_INPUT, WIDE_UNSET),
@@ -1005,18 +1022,19 @@ impl<'a, 'b> Expander<'a, 'b> {
             };
             if unsure != 0 {
                 out.unsure = first_node(out.unsure, i);
+                out.registered |= unsure & UNSURE_REGISTERED != 0;
             }
-            let pad = [0, if unsure != 0 { DECL_UNSURE } else { 0 }, EXPANDED];
+            let pad = [0, unsure, EXPANDED];
             out.specs.push(Specified { node: i, value, prop: a.id as u16, src, origin: ORIGIN_ATTR, wide, pad })?;
         }
         Ok(())
     }
 
     /// 長さの属性の宣言 `no` の、今の値での値。値の分からない条件に依れば `unsure` に印を足す。
-    fn length(&mut self, no: u32, unsure: &mut u32) -> Result<AttrLength, Error> {
-        let mut f = self.frame(no, NONE, false);
+    fn length(&mut self, no: u32, unsure: &mut u8) -> Result<AttrLength, Error> {
+        let mut f = self.frame(no, NONE, 0);
         self.walk(&mut f)?;
-        *unsure |= u32::from(f.unsure);
+        *unsure |= f.unsure;
         let val = if f.broken == 0 { self.glue(f.parts as usize)? } else { None };
         self.parts.truncate(f.parts as usize);
         let Some(v) = val else { return Ok(AttrLength::Broken) };
@@ -1079,7 +1097,7 @@ impl<'a, 'b> Expander<'a, 'b> {
     }
 
     /// 宣言 `no` を頭から読む所。
-    fn frame(&self, no: u32, local: u32, unsure: bool) -> Frame {
+    fn frame(&self, no: u32, local: u32, unsure: u8) -> Frame {
         let parts = self.parts.len() as u32;
         let outer = self.outer.len() as u32;
         let mut f = Frame {
@@ -1093,7 +1111,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             src: SRC_INPUT,
             broken: 0,
             looped: 0,
-            unsure: u8::from(unsure),
+            unsure,
         };
         if let Some(d) = self.vars.decls.get(no as usize).filter(|d| d.wide == WIDE_NONE) {
             f = Frame { pos: d.value.start, end: d.value.end, next: d.refs.start, last: d.refs.end, src: d.src, ..f };
@@ -1129,7 +1147,7 @@ impl<'a, 'b> Expander<'a, 'b> {
                         {
                             // 戻った先の宣言を、同じ名前の値として読み直す
                             self.parts.truncate(f.parts as usize);
-                            let next = self.frame(c.decl, f.local, f.unsure != 0 || c.unsure != 0);
+                            let next = self.frame(c.decl, f.local, f.unsure | c.unsure as u8);
                             if let Some(l) = self.locals.get_mut(f.local as usize) {
                                 l.at = at;
                             }
@@ -1196,7 +1214,7 @@ impl<'a, 'b> Expander<'a, 'b> {
         l.state = IS_OPEN;
         l.order = *order;
         l.low = *order;
-        let (decl, unsure) = list.get(l.at as usize).map_or((NONE, false), |c| (c.decl, c.unsure != 0));
+        let (decl, unsure) = list.get(l.at as usize).map_or((NONE, 0), |c| (c.decl, c.unsure as u8));
         self.pending.push(k)?;
         let f = self.frame(decl, k, unsure);
         self.frames.push(f)
@@ -1244,6 +1262,8 @@ impl<'a, 'b> Expander<'a, 'b> {
                 continue;
             };
             self.part(f, r.at.start)?;
+            // 登録した名前の値（型・初期の値・受け継がない）は求めない
+            f.unsure |= self.vars.registered.get(r.name as usize).copied().unwrap_or(0);
             let local = self.local_of.get(r.name as usize).copied().unwrap_or(0).checked_sub(1);
             let val = match local.and_then(|j| self.locals.get(j as usize).map(|l| (j, *l))) {
                 Some((j, l)) if l.state == IS_NEW => return Ok(Step::Need(j)),
@@ -1480,13 +1500,13 @@ impl<'a, 'b> Expander<'a, 'b> {
     // ---- ふつうの宣言 ----
 
     /// 出どころ `origin` の宣言 `no` を、今の値で展開して確かめる。値の分からない条件に依れば `unsure` に印を足す。
-    fn outcome(&mut self, no: u32, origin: u8, unsure: &mut u32) -> Result<Outcome, Error> {
+    fn outcome(&mut self, no: u32, origin: u8, unsure: &mut u8) -> Result<Outcome, Error> {
         let id = self.vars.decls.get(no as usize).and_then(|d| PropertyId::try_from(d.id).ok()).unwrap_or(DEAD);
         // 展開したあとは、属性の値も規則の値と同じに読む（単位のない長さを受けない。Chrome と同じ）
         let origin = if origin == ORIGIN_ATTR { ORIGIN_RULE } else { origin };
-        let mut f = self.frame(no, NONE, false);
+        let mut f = self.frame(no, NONE, 0);
         self.walk(&mut f)?;
-        *unsure |= u32::from(f.unsure);
+        *unsure |= f.unsure;
         let val = if f.broken == 0 { self.glue(f.parts as usize)? } else { None };
         self.parts.truncate(f.parts as usize);
         let spec =
@@ -1555,7 +1575,7 @@ impl<'a, 'b> Expander<'a, 'b> {
                 for j in k..end {
                     self.budget.spend(cost::OP_STEP)?;
                     let Some(&w) = self.waits.get(j) else { continue };
-                    let w = Wait { unsure: w.unsure | unsure, ..w };
+                    let w = Wait { unsure: w.unsure | u32::from(unsure), ..w };
                     match &outcome {
                         Outcome::Spec(spec, _) => self.settle(w, spec.prop, specs),
                         Outcome::RevertLayer => self.fall(w, specs, levels, true)?,
@@ -1579,7 +1599,7 @@ impl<'a, 'b> Expander<'a, 'b> {
         let row = match placed {
             Some(p) => {
                 let [a, _, c] = p.pad;
-                let unsure = if w.unsure != 0 { DECL_UNSURE } else { 0 };
+                let unsure = w.unsure as u8;
                 Specified { prop: s.prop, pad: [a, s.pad[1] | unsure, c | EXPANDED | vertical], ..p }
             }
             None => Specified { prop: DEAD, ..s },
@@ -1605,7 +1625,7 @@ impl<'a, 'b> Expander<'a, 'b> {
             *r = match next {
                 Some(s) => {
                     let [a, b, c] = s.pad;
-                    let unsure = if w.unsure != 0 { DECL_UNSURE } else { 0 };
+                    let unsure = w.unsure as u8;
                     Specified { pad: [a, b | unsure, c], ..s }
                 }
                 None => Specified { prop: DEAD, ..*r },
