@@ -508,9 +508,10 @@ pub(super) fn plan_features(
     for &tag in ALWAYS_ON.iter().chain(&ways.direction()).chain(more).chain(ways.joining_tags()) {
         out.push(feature(tag, u32::from(!ways.splits(tag)), false))?;
     }
-    // 手間：同じ
+    // 手間：同じ。0 と書いたものは、字ごとの値も 0 なので、計画に入れない（入れると、同じ lookup を指すほかの feature が、ZWJ を飛ばさなくなる）
     for f in asked {
-        out.push(feature(f.tag, f.value, false))?;
+        let one = feature(f.tag, f.value, false);
+        out.push(FontFeature { ranged: one.ranged && f.value != 0, ..one })?;
     }
     let mut before = None;
     for r in ranges {

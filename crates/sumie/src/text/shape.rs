@@ -941,10 +941,13 @@ impl<'a, 'b> Shaper<'a, 'b> {
             }
         }
         if way.hides_line {
-            for (g, p) in glyphs.iter().zip(pos.as_mut_slice()) {
+            // 線の字形は幅を持たないので、`trak` も数えない
+            let (owns, extra) = (owns.as_mut_slice(), extra.as_mut_slice());
+            for (k, (g, p)) in glyphs.iter().zip(pos.as_mut_slice()).enumerate() {
                 budget.spend(1)?;
                 if is_line(g, room.norm.as_slice()) {
                     p.x_advance = 0;
+                    forget(owns, extra, false, k);
                 }
             }
         }

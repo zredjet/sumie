@@ -229,6 +229,8 @@ fn cases() -> Vec<Case> {
     languages(&mut out);
     hebrew_marks(&mut out);
     contexts(&mut out);
+    parted(&mut out);
+    selectors(&mut out);
     out
 }
 
@@ -987,6 +989,66 @@ fn syllable_tracks(out: &mut Vec<Case>) {
     }
 }
 
+/// 分けた字・合字のあとの記号・並べ替える記号。
+fn parted(out: &mut Vec<Case>) {
+    // 合字（クラス 2）のあとの記号は、付く部分の中に箱から置く
+    let gsub = Some(layout(&[b"arab"], &[(b"rlig", &[0])], vec![Lookup { flag: 8, ..ligature(&[1, 2], 5) }]));
+    let gdef = classes(&[(1, 1), (2, 1), (3, 3), (4, 3), (5, 2)]);
+    let font = Spec { gdef, gsub, ..Spec::default() }.tables(letters("لا\u{64e}\u{650}", 4));
+    for text in ["لا\u{64e}", "ل\u{64e}ا", "ل\u{64e}ا\u{650}\u{64e}", "الا\u{650}ل"] {
+        out.push(Case::new("合字のあとの箱の記号", &font, b"Arab", true, text));
+    }
+    // 分けて出た記号は、もとの字の形を持つ
+    let forms: [(&[u8; 4], &[u16]); 4] = [(b"isol", &[0]), (b"init", &[1]), (b"medi", &[2]), (b"fina", &[3])];
+    let gsub = Some(layout(&[b"arab"], &forms, (0..4).map(|k| singles(&[(4, 6 + k)])).collect()));
+    let font = Spec { gsub, ..Spec::default() }.tables(letters("ابو\u{654}ي", 6));
+    for text in ["\u{623}", "ب\u{623}", "ب\u{624}ب", "\u{626}", "ب\u{626}ب", "\u{626}ب"] {
+        out.push(Case::new("分けた記号の形", &font, b"Arab", true, text));
+    }
+    // 鏡の字のない不等号は、分けたあとの字を裏返す
+    let gsub = Some(layout(&[b"hebr"], &[(b"rtlm", &[0])], vec![singles(&[(1, 5), (2, 6)])]));
+    let font = Spec { gsub, ..Spec::default() }.tables(letters("<>\u{338}א", 4));
+    for text in ["א\u{226f}", "\u{226e}א", "א>\u{338}<"] {
+        out.push(Case::new("分けた不等号の rtlm", &font, b"Hebr", true, text));
+    }
+    // 位置の表のない書体：送りのある記号の先の記号と、ふつうの字に分けた記号
+    let font = letters("ب\u{903}\u{64e}\u{650}", 0);
+    for text in ["ب\u{903}\u{64e}", "ب\u{64e}\u{903}\u{650}ب"] {
+        out.push(Case::new("送りのある記号", &font, b"Arab", true, text));
+    }
+    let gdef = classes(&[(1, 1), (2, 1), (3, 1)]);
+    let font = Spec { gdef, ..Spec::default() }.tables(letters("ب\u{64e}\u{650}", 0));
+    for text in ["\u{64e}ب", "ب\u{64e}ب\u{650}", "\u{64e}\u{650}"] {
+        out.push(Case::new("ふつうの字に分けた記号", &font, b"Arab", true, text));
+    }
+    // 略の印を、`stch` でない feature が分ける書体では、ふつうの字形
+    let split = Lookup::new(2, vec![Sub::Lists(vec![(3, vec![4, 5, 6])])]);
+    let gsub = Some(layout(&[b"syrc"], &[(b"ccmp", &[0])], vec![split]));
+    let font = Spec { gsub, ..Spec::default() }.tables(letters("ܒܠ\u{70f}", 5));
+    out.push(Case::new("ccmp で分けた略の印", &font, b"Syrc", true, "ܒ\u{70f}ܠܒ"));
+}
+
+/// シリア文字の記号の順（`GSUB` のどの文字の種類の組を使うか）と、モンゴル文字でない字の異体字セレクタ。
+fn selectors(out: &mut Vec<Case>) {
+    for tag in [None, Some(b"latn"), Some(b"DFLT"), Some(b"syrc")] {
+        let gsub = tag.map(|tag| layout(&[tag], &[(b"liga", &[0])], vec![singles(&[(1, 1)])]));
+        let font = Spec { gsub, ..Spec::default() }.tables(letters("ܒ\u{651}\u{64e}\u{654}\u{655}", 0));
+        let name = format!("シリア文字の記号の順 {}", tag.map_or("GSUB なし", |t| str::from_utf8(t).unwrap()));
+        for text in ["ܒ\u{651}\u{64e}\u{654}", "ܒ\u{64e}\u{655}\u{651}ܒ"] {
+            out.push(Case::new(&name, &font, b"Syrc", true, text));
+        }
+    }
+    for (script, tag, a) in [(b"Arab", b"arab", 'ب'), (b"Mong", b"mong", 'ᠠ')] {
+        let gsub = Some(layout(
+            &[tag],
+            &[(b"init", &[0]), (b"fina", &[1])],
+            vec![singles(&[(1, 4), (2, 5)]), singles(&[(1, 6), (2, 7)])],
+        ));
+        let font = Spec { gsub, ..Spec::default() }.tables(letters(&format!("{a}\u{180b}"), 6));
+        out.push(Case::new("異体字セレクタの形", &font, script, natural(script), &format!("{a}\u{180b}{a}")));
+    }
+}
+
 /// 書いた値。
 fn asked(out: &mut Vec<Case>) {
     // 選び替え：つなぎの形と `rtlm` は、書いた値に 1 の桁を足す
@@ -1003,6 +1065,32 @@ fn asked(out: &mut Vec<Case>) {
     }
     let both = [(*b"init", 2), (*b"fina", 3)];
     out.push(Case::new("書いた値を 2 つ", &font, b"Arab", true, "ببب(ب").asks(&both));
+    // つなぎの形と、ほかの feature が、同じ `GPOS` の lookup を指す：形を 0 と書けば、ZWJ を飛ばす
+    for tag in [b"isol", b"init", b"medi", b"fina", b"fin2", b"rtlm", b"rlig"] {
+        for other in [b"kern", b"ss01"] {
+            let gpos = Some(layout(&[b"arab"], &[(tag, &[0]), (other, &[0])], vec![pairs(&[(1, 2, -70), (2, 1, 30)])]));
+            let font = Spec { gpos, ..Spec::default() }.tables(letters("بل\u{200d}", 0));
+            let name = [tag, other].map(|t| str::from_utf8(t).unwrap()).join("・");
+            for asks in [vec![], vec![(*tag, 0)], vec![(*tag, 0), (*other, 1)], vec![(*tag, 2), (*other, 1)]] {
+                let c = Case::new(&format!("同じ lookup の {name}"), &font, b"Arab", true, "ب\u{200d}لب\u{200d}ل");
+                out.push(c.asks(&asks));
+            }
+        }
+    }
+    // 言語の系がいつも当てる feature が、つなぎの形：0 と書いても当てる
+    for tag in [b"init", b"rtlm", b"rlig", b"kern"] {
+        let mut gsub =
+            layout(&[b"arab"], &[(tag, &[0]), (b"ccmp", &[1])], vec![singles(&[(1, 4)]), singles(&[(4, 5)])]);
+        let k = gsub.features.iter().position(|f| f.0 == *tag).unwrap();
+        for s in &mut gsub.scripts {
+            s.default.as_mut().unwrap().required = Some(u16::try_from(k).unwrap());
+        }
+        let font = Spec { gsub: Some(gsub), ..Spec::default() }.tables(letters("بل(", 4));
+        for value in [None, Some(0), Some(1)] {
+            let c = Case::new(&format!("いつも当てる {}", str::from_utf8(tag).unwrap()), &font, b"Arab", true, "ب(ل");
+            out.push(c.asks(&value.map(|v| (*tag, v)).into_iter().collect::<Vec<_>>()));
+        }
+    }
 }
 
 /// 言語の系：feature の組が違う（`rclt` があるかも、`GPOS` を当てるかも、選ばれた系で決まる）。
@@ -1198,7 +1286,7 @@ fn write_answers_of_harfbuzz() {
     std::fs::write(answers(), out).unwrap();
 }
 
-/// 字の並びを裏返して組む区切りは、断る（単位 B2 がつなぐ）。裏返さないものは組む。
+/// 字の並びを裏返して組む区切りは、断る（単位 Y がつなぐ）。裏返さないものは組む。
 #[test]
 fn refuses_only_items_to_be_turned() {
     let font = letters("אבa1٣\u{1f1ee}\u{1f1f1}\u{301}.ᠠ", 0);
@@ -1256,4 +1344,11 @@ fn abbreviation_lines_take_no_room() {
     assert_eq!(shape(&font(vec![4, 5, 6], b"stch")), "[1=3+307|2=2+314|9=1+0|9=1+0|9=1+0|1=0+307]");
     assert_eq!(shape(&font(vec![4], b"stch")), "[1=3+307|2=2+314|4=1+328|1=0+307]");
     assert_eq!(shape(&letters("ܒܠ\u{70f}", 5)), "[1=3+307|2=2+314|3=1+321|1=0+307]");
+    // 字の間（24 の大きさで 80）も、線の分は足さない
+    let spaced = |parts| {
+        let font = spaced(font(parts, b"stch"));
+        Case::new("", &font, b"Syrc", true, "ܒ\u{70f}ܠܒ").sized(24).shape().unwrap()
+    };
+    assert_eq!(spaced(vec![4, 5, 6]), "[1=3+387|2=2+394|9=1+0|9=1+0|9=1+0|1=0+387]");
+    assert_eq!(spaced(vec![4]), "[1=3+387|2=2+394|4=1+408|1=0+387]");
 }
