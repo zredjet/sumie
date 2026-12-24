@@ -285,7 +285,7 @@ fn pieces_closed(pts: &[(f64, f64)], closed: bool, dashes: &[f64], offset: f64) 
     let mut buf = PolyBuf::new(&budget);
     let mut head = PolyBuf::new(&budget);
     let v: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
-    let d = Dashes::new(dashes, offset, &budget).unwrap().unwrap();
+    let d = Dashes::new(dashes, offset, 0.0, &budget).unwrap().unwrap();
     let mut out = Vec::new();
     dash_polyline(Poly::corners(&v), closed, false, &d, &mut buf, &mut head, &budget, None, &mut |s, c| {
         out.push((s.pts.to_vec(), c));
@@ -362,7 +362,7 @@ fn dots(pts: &[(f64, f64)], closed: bool, dashes: &[f64], offset: f64, lone: boo
     let budget = nb();
     let (mut buf, mut head) = (PolyBuf::new(&budget), PolyBuf::new(&budget));
     let v: Vec<Point> = pts.iter().map(|&(x, y)| Point::new(x, y)).collect();
-    let d = Dashes::new(dashes, offset, &budget).unwrap().unwrap().with_lone(lone);
+    let d = Dashes::new(dashes, offset, 0.0, &budget).unwrap().unwrap().with_lone(lone);
     let mut n = 0;
     dash_polyline(Poly::corners(&v), closed, false, &d, &mut buf, &mut head, &budget, None, &mut |s, c| {
         assert!(!c && s.pts == [v[0], v[0]], "点は開いた長さ 0 の線：{:?}", s.pts);
@@ -411,13 +411,41 @@ fn dashed_zero_length_subpaths() {
 
 #[test]
 fn bad_dash_lists_are_solid() {
-    assert!(Dashes::new(&[], 0.0, &nb()).unwrap().is_none());
-    assert!(Dashes::new(&[1.0, 2.0, 3.0], 0.0, &nb()).unwrap().is_none());
-    assert!(Dashes::new(&[1.0, -2.0], 0.0, &nb()).unwrap().is_none());
-    assert!(Dashes::new(&[0.0, 0.0], 0.0, &nb()).unwrap().is_none());
-    assert!(Dashes::new(&[f64::NAN, 1.0], 0.0, &nb()).unwrap().is_none());
-    let d = Dashes::new(&[2.0, 3.0], 12.0, &nb()).unwrap().unwrap();
+    assert!(Dashes::new(&[], 0.0, 0.0, &nb()).unwrap().is_none());
+    assert!(Dashes::new(&[1.0, 2.0, 3.0], 0.0, 0.0, &nb()).unwrap().is_none());
+    assert!(Dashes::new(&[1.0, -2.0], 0.0, 0.0, &nb()).unwrap().is_none());
+    assert!(Dashes::new(&[0.0, 0.0], 0.0, 0.0, &nb()).unwrap().is_none());
+    assert!(Dashes::new(&[f64::NAN, 1.0], 0.0, 0.0, &nb()).unwrap().is_none());
+    let d = Dashes::new(&[2.0, 3.0], 12.0, 0.0, &nb()).unwrap().unwrap();
     assert_eq!(d.phase, 2.0);
+}
+
+/// 位相が並びの境に丸めの分だけ届かない・越えるときは、`snap` があれば境に寄せる（なければそのまま。境から離れた位相は、どちら
+/// でも動かない）。
+#[test]
+fn the_phase_snaps_to_a_boundary() {
+    let of = |dashes: &[f64], offset: f64, snap: f64| {
+        let d = Dashes::new(dashes, offset, snap, &nb()).unwrap().unwrap();
+        (d.start, d.start_left)
+    };
+    let e = 25.0 * f64::EPSILON;
+    for off in [25.0 - e, 25.0, 25.0 + e, 75.0 - 2.0 * e, 75.0, 75.0 + 2.0 * e, -25.0] {
+        assert_eq!(of(&[25.0, 25.0], off, PHASE_SNAP), (1, 0.0), "{off}");
+    }
+    for off in [-e, 0.0, e, 50.0 - 2.0 * e, 50.0 + 2.0 * e, 100.0] {
+        assert_eq!(of(&[25.0, 25.0], off, PHASE_SNAP), (0, 0.0), "{off}");
+        assert_eq!(of(&[0.0, 50.0], off, PHASE_SNAP), (0, 0.0), "{off}");
+    }
+    // 途中の長さ 0 の線の頭
+    for off in [5.0 - e, 5.0, 5.0 + e] {
+        assert_eq!(of(&[5.0, 0.0, 0.0, 5.0], off, PHASE_SNAP), (1, 0.0), "{off}");
+    }
+    assert_eq!(of(&[25.0, 25.0], 25.0 - e, 0.0).0, 0);
+    assert!(of(&[25.0, 25.0], 25.0 + e, 0.0).1 > 0.0);
+    for snap in [0.0, PHASE_SNAP] {
+        assert_eq!(of(&[25.0, 25.0], 24.999_999, snap), (0, 24.999_999));
+        assert_eq!(of(&[25.0, 25.0], 35.0, snap), (1, 10.0));
+    }
 }
 
 /// 長い隙間の下の折れ線・同じ点の続き・有限でない向きの頂点も、点ごとに払う（単位の 1 回目のレビュー）。
@@ -428,7 +456,7 @@ fn every_point_is_paid() {
     let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let mut buf = PolyBuf::new(&budget);
     let mut head = PolyBuf::new(&budget);
-    let d = Dashes::new(&[1.0, 1e30], 0.0, &budget).unwrap().unwrap();
+    let d = Dashes::new(&[1.0, 1e30], 0.0, 0.0, &budget).unwrap().unwrap();
     dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
     assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
     assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
@@ -437,7 +465,7 @@ fn every_point_is_paid() {
     let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let mut buf = PolyBuf::new(&budget);
     let mut head = PolyBuf::new(&budget);
-    let d = Dashes::new(&[20.0, 18.0], 0.0, &budget).unwrap().unwrap();
+    let d = Dashes::new(&[20.0, 18.0], 0.0, 0.0, &budget).unwrap().unwrap();
     dash_polyline(Poly::corners(&same), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(()))
         .unwrap();
     assert!(budget.work() >= n as u64 * crate::cost::OP_STEP, "{}", budget.work());
@@ -483,11 +511,11 @@ fn huge_differences() {
     let mut buf = PolyBuf::new(&budget);
     let mut head = PolyBuf::new(&budget);
     let v: Vec<Point> = far.iter().map(|&(x, y)| Point::new(x, y)).collect();
-    let d = Dashes::new(&[1.0, 1.0], 0.0, &budget).unwrap().unwrap();
+    let d = Dashes::new(&[1.0, 1.0], 0.0, 0.0, &budget).unwrap().unwrap();
     dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(())).unwrap();
     // 区間に比べて細かすぎる破線は境が多すぎるので、手間の上限で止まる（見積もりが先に断る）
     let v = [Point::new(1e17, 0.0), Point::new(2e17, 0.0)];
-    let d = Dashes::new(&[1.0, 1.0], 0.0, &budget).unwrap().unwrap();
+    let d = Dashes::new(&[1.0, 1.0], 0.0, 0.0, &budget).unwrap().unwrap();
     let budget = Budget::new(Stage::Plan, 1 << 24, u64::MAX, &Never);
     let r = dash_polyline(Poly::corners(&v), false, false, &d, &mut buf, &mut head, &budget, None, &mut |_, _| Ok(()));
     assert!(matches!(r, Err(Error::Limit(_))));

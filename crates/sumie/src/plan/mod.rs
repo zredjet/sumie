@@ -31,8 +31,8 @@ use crate::geom::hairline::{
 };
 use crate::geom::measure::scale_ratio;
 use crate::geom::stroke::{
-    Cap, Dashes, Join, LoopSink, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext, hair_polyline,
-    stroke_polyline,
+    Cap, Dashes, Join, LoopSink, PHASE_SNAP, Pen, Poly, PolyBuf, dash_polyline, dash_seg_len, hair_cap_ext,
+    hair_polyline, stroke_polyline,
 };
 use crate::geom::{PathRef, PathSeg, Point, Rect, Transform};
 use crate::limits::RenderLimits;
@@ -4524,10 +4524,14 @@ pub(crate) fn subpaths(
                     {
                         poly.set_first_smooth(true);
                     }
-                    // 開いた線にするときの両端の向き：曲線は本当の接線（弦 1 本になる小さな曲線の弦の向きを使わない）
-                    let tip = |s: Option<PathSeg>| s.filter(|s| !crate::geom::nearly_line(s, &js));
-                    poly.start_dir = tip(head).and(first).map(|(d, _)| d);
-                    poly.end_dir = tip(tail).and(start_from).map(|(d, _)| d);
+                    // 開いた線にするときの両端の向き：曲線は本当の接線（弦 1 本になる小さな曲線の弦の向きを使わない）、線とみなす
+                    // ほど平らな曲線は弦
+                    let tip = |s: Option<PathSeg>, d: Option<(Point, bool)>| {
+                        let s = s?;
+                        crate::geom::line_like(&s, &js).or(d.map(|(d, _)| d))
+                    };
+                    poly.start_dir = tip(head, first);
+                    poly.end_dir = tip(tail, start_from);
                     // 終わりの点が始めの点と同じ（か、見分けられないほど近い）なら除く（輪の始めの点の印を残す。破線の閉じの
                     // つなぎで角に戻らない）
                     if near || (poly.len() > 1 && poly.pts.last() == poly.pts.as_slice().first()) {
@@ -4767,7 +4771,8 @@ fn stroke_edges(
             dash_scaled.push(v)?;
         }
     }
-    let dashes = match Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, budget)? {
+    let snap = if n.path_length > 0.0 { PHASE_SNAP } else { 0.0 };
+    let dashes = match Dashes::new(dash_scaled.as_slice(), n.dash_offset * dash_scale, snap, budget)? {
         Some(d) => Some(d.with_metric(mode.dash_metric).with_lone(is_lone_line(path, budget)?)),
         None => None,
     };

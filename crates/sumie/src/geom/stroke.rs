@@ -840,9 +840,20 @@ pub(crate) struct Dashes<'a> {
     lone: bool,
 }
 
+/// `pathLength` のある破線で、位相が並びの境にあるとみなす近さ（合計に対する比）。並びと位相に倍を掛けて丸めた値どうしの
+/// 引き算で、境にちょうど当たる位相（`25 25` の 75 など）に 1e-16 ほどの線が残り、丸い端や四角い端の点になるのを防ぐ（Chrome は
+/// f32 の丸めしだいで、同じ指定でも倍により点を描いたり描かなかったりする。ADR-262）。
+pub(crate) const PHASE_SNAP: f64 = 1.0 / (1u64 << 40) as f64;
+
 impl<'a> Dashes<'a> {
     /// 並びと位相のずれから作る（偶数個・0 以上・合計 0 より大を確かめ、外れれば None で実線）。並びをなめる分を払う。
-    pub(crate) fn new(dashes: &'a [f64], offset: f64, budget: &Budget<'_>) -> Result<Option<Dashes<'a>>, Error> {
+    /// `snap` は、位相が境に届くとみなす近さ（合計に対する比。0 か [`PHASE_SNAP`]）。
+    pub(crate) fn new(
+        dashes: &'a [f64],
+        offset: f64,
+        snap: f64,
+        budget: &Budget<'_>,
+    ) -> Result<Option<Dashes<'a>>, Error> {
         if dashes.is_empty() || !dashes.len().is_multiple_of(2) {
             return Ok(None);
         }
@@ -863,14 +874,16 @@ impl<'a> Dashes<'a> {
         let phase = if phase.is_finite() && phase < total { phase } else { 0.0 };
         // 位相を並びの番号と、その中の残りに（位相がちょうど長さ 0 の部分の頭なら、そこから始める：頭の長さ 0 の線も端を描く）
         let n = dashes.len();
+        let near = total * snap;
         let mut idx = 0usize;
-        let mut left = phase;
+        let mut left = if phase <= near { 0.0 } else { phase };
         let mut steps = 0usize;
         while let Some(&d) = dashes.get(idx) {
-            if left < d || (d == 0.0 && left == 0.0) {
+            if left == 0.0 || left < d - near {
                 break;
             }
             left -= d;
+            left = if left <= near { 0.0 } else { left };
             idx = ring_next(idx, n);
             budget.spend(cost::OP_STEP)?;
             steps = steps.saturating_add(1);

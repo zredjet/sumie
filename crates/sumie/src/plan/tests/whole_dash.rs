@@ -413,8 +413,8 @@ fn the_moved_chords_are_counted() {
         ("M5 5h1M400 -3.000025V-50H0V-2.999975V-3.000025z", ""),
         // 変形のある細い線（閉じの始めの点・曲線の終わり・閉じの前）
         (
-            "M5 5h1M400 -2.500025V-50H0V-2.499975V-2.500025z",
-            "stroke-width=\".5\" transform=\"translate(0 -100) translate(0 100)\"",
+            "M5 -95h1M400 -102.500025V-150H0V-102.499975V-102.500025z",
+            "stroke-width=\".5\" transform=\"translate(0 100)\"",
         ),
     ] {
         for dash in ["stroke-dasharray=\".25\"", "stroke-dasharray=\"1 1\" pathLength=\"4000\"", ""] {
@@ -581,6 +581,34 @@ fn a_whole_dash_on_tiny_corners_starts_along_the_edge() {
             }
         }
     }
+    // 角の外側は、弦で切れずに、太さの半分の円弧まで塗る
+    let px = draw(
+        "<rect x=\"45\" y=\"40\" width=\"60\" height=\"45\" rx=\".3\" stroke-width=\"40\" stroke-dasharray=\"1000\"/>",
+    );
+    for (n, p) in px.chunks(4).enumerate() {
+        let (x, y) = ((n % 120) as f64 + 0.5 - 45.0, (n / 120) as f64 + 0.5 - 40.0);
+        if x < 0.0 && y < 0.0 && x.hypot(y) < 18.8 {
+            assert_eq!(p[3], 255, "{x} {y}");
+        }
+    }
+    // 終わりの小さな曲線も、弦でなく接線の向きで終わる（始めの点の左下が、終わりの線の角の外側）。線を描く座標系で作る
+    // `non-scaling-stroke` でも同じ
+    for (at, k) in [("stroke-width=\"16\"", 1.0), ("stroke-width=\"16\" vector-effect=\"non-scaling-stroke\"", 0.5)] {
+        let d = "M60 50V10H110V50.3H60.3A.3 .3 0 0 1 60 50z";
+        let d: String = if k == 1.0 { d.into() } else { "M120 100V20H220V100.6H120.6A.6 .6 0 0 1 120 100z".into() };
+        let px = draw(&path(&d, &format!("{at} stroke-dasharray=\"1000\""), &format!("transform=\"scale({k})\"")));
+        for (n, p) in px.chunks(4).enumerate() {
+            let (x, y) = ((n % 120) as f64 + 0.5 - 60.0, (n / 120) as f64 + 0.5 - 50.0);
+            if x < 0.0 && y > 0.0 && x.hypot(y) < 7.0 {
+                assert_eq!(p[3], 255, "{at} {x} {y}");
+            }
+        }
+    }
+    // 制御点が弦からほとんど離れない曲線（弦の長さの √1e-5 倍まで）は、端の向きも弦の向き：始めの点の外側（左上）を塗らない
+    for (d, bare) in [("C40 29.9 70 30 90 30", true), ("Q40 29.9 90 30", true), ("C40 29 70 30 90 30", false)] {
+        let px = draw(&path(&format!("M40 30{d}V80H40z"), "stroke-width=\"16\" stroke-dasharray=\"1000\"", ""));
+        assert_eq!(px[(26 * 120 + 37) * 4 + 3] == 0, bare, "{d}");
+    }
     // 両端の接線が弦から大きく離れる小さな曲線の多い道でも、見積もりと範囲の約束を守る
     for join in ["miter", "round", "bevel"] {
         let drops: String =
@@ -616,5 +644,54 @@ fn thin_and_non_scaling_lines_share_the_coarse_measure() {
             "transform=\"translate(60 50) scale(7)\"",
         );
         holds(&doc(&body), &body[..80]);
+    }
+    // 縮小した大きな曲線：倍率 1 の測りは、描く平坦化より細かく分ける
+    let big = "M0 0C1e6 1e6 -1e6 1e6 0 1".repeat(400);
+    for at in ["stroke-width=\"3000\"", "stroke-width=\"300\""] {
+        let body = path(&big, &format!("{at} pathLength=\"3\" stroke-dasharray=\"2 1\""), "transform=\"scale(.001)\"");
+        holds(&doc(&body), &body[..80]);
+    }
+    // 粗い測りの手間は、実際に払う分がそのまま見積もりに足される（ほかの所のゆとりに隠れないよう、`pathLength` の有無で比べる）
+    let work = |at: &str| {
+        let src = doc(&path(
+            &big,
+            &format!("stroke-width=\"3000\" stroke-dasharray=\"1e9\" {at}"),
+            "transform=\"scale(.001)\"",
+        ));
+        let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        let t = d.build(&crate::Resources::NONE, &Never).unwrap();
+        t.estimate(&RenderOptions::DEFAULT, &Never).unwrap().plan.work
+    };
+    let (with, without) = (work("pathLength=\"3\""), work(""));
+    assert!(with > without + 400 * 96 * 16 * crate::cost::OP_STEP, "{with} {without}");
+}
+
+/// `pathLength` のある破線で、位相が並びの境にちょうど当たるとき（75 = 25 ＋ 25 ＋ 25）、倍の丸めで残るごく短い線が端の点に
+/// ならない：倍率と道の長さがどれでも、始めの点のまわりに何も描かない。境が長さ 0 の線（`0 10` の 30 など）なら、いつも点を描く。
+#[test]
+fn a_phase_on_a_boundary_leaves_no_dot() {
+    for (dash, offset, len, want) in [
+        ("25 25", 75.0, 100.0, 0),
+        ("10 10", 90.0, 100.0, 0),
+        (".1 .1", 0.5, 1.0, 0),
+        ("20 5", 95.0, 100.0, 0),
+        ("0 10", 30.0, 100.0, 255),
+        ("0 25", 75.0, 100.0, 255),
+        ("0 .1", 0.7, 1.0, 255),
+        ("5 0 0 5", 35.0, 100.0, 255),
+    ] {
+        for k in 0..60 {
+            let (r, s) = (15.0 + f64::from(k) * 0.137, [1.0, 1.7, 0.31][k as usize % 3]);
+            let d = format!("M{} 0A{0} {0} 0 0 1 0 {0}L0 {}", r / s, -r * 1.3 / s);
+            let at = format!(
+                "pathLength=\"{len}\" stroke-dasharray=\"{dash}\" stroke-dashoffset=\"{offset}\" stroke-linecap=\"square\" stroke-width=\"{}\"",
+                6.0 / s
+            );
+            let body = path(&d, &at, &format!("transform=\"translate(60 50) scale({s})\""));
+            // 始めの点から外（隙間の側の逆）へ 2 画素の所
+            let px = draw(&body);
+            let (x, y) = ((60.0 + r + 1.0) as usize, 48);
+            assert_eq!(px[(y * 120 + x) * 4 + 3], want, "{body}");
+        }
     }
 }
