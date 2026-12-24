@@ -1526,6 +1526,15 @@ fn boxes_that_overflow_are_not_added() {
         assert!(boxes("").iter().all(Rect::is_empty), "{shape}");
         let near = boxes("<rect x='2' y='3' width='4' height='5'/>");
         assert_eq!(near[..], [Rect { x0: 2.0, y0: 3.0, x1: 6.0, y1: 8.0 }], "{shape}");
+        // 線の箱も同じ
+        let edges = |shapes: &str| {
+            let t = tree(&format!("<g stroke='red' style='clip-path:inset(0) stroke-box'>{shapes}</g>"));
+            let e = t.effects.as_slice().iter().find(|e| e.kind == crate::tree::TEMPLATE_SHAPE).unwrap();
+            t.nodes.as_slice()[e.template as usize].bounds
+        };
+        let small = "<rect x='2' y='3' width='4' height='5'/>";
+        assert_eq!(edges(&format!("{shape}{small}")), edges(small), "{shape}");
+        assert!(edges(small).has_area());
     }
 }
 

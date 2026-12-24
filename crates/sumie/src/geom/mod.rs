@@ -451,6 +451,11 @@ impl Rect {
         self.x0 < self.x1 && self.y0 < self.y1
     }
 
+    /// 4 辺がどれも有限か（空の箱は違う）。
+    pub(crate) fn is_finite(&self) -> bool {
+        [self.x0, self.y0, self.x1, self.y1].iter().all(|x| x.is_finite())
+    }
+
     /// 点を含むように広げる。
     pub(crate) fn add(&mut self, p: Point) {
         self.x0 = math::min(self.x0, p.x);

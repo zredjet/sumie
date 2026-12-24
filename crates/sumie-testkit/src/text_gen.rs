@@ -55,7 +55,9 @@ const FAMILIES: [&str; 4] = ["Alpha", "Beta", "Gamma", "Nowhere"];
 const HELD: &str = "ABCDEFGabcdefg i.é\u{301}漢字かな「」、\u{200d}\u{ad}\u{1f600}クス";
 
 /// 文に出す字と、書体のない字。
-const WORDS: [&str; 20] = [
+const WORDS: [&str; 22] = [
+    "ij",
+    "άυλος ή\u{301}",
     "Ab",
     "cafe\u{301}",
     " ",
@@ -143,7 +145,7 @@ fn varied(font: FontBuilder, d: &mut Dice<'_>, glyphs: usize) -> FontBuilder {
 }
 
 /// 文字の置き場（前に置くもの・後ろに置くもの。`#` は文書の中の番号）。
-const PLACES: [(&str, &str); 13] = [
+const PLACES: [(&str, &str); 14] = [
     ("", ""),
     ("<g opacity='.5' transform='rotate(20)' font-weight='bold'>", "</g>"),
     ("<g id='u#'>", "</g><use href='#u#' y='30' font-size='17' xml:lang='ja'/><use href='#u#' font-family='Beta'/>"),
@@ -169,6 +171,7 @@ const PLACES: [(&str, &str); 13] = [
     ("<defs>", "</defs>"),
     ("<switch><g systemLanguage='xx'><text>no</text></g><g>", "</g></switch>"),
     ("<g transform='scale(1e-9)'>", "</g>"),
+    ("<g stroke='red' style='clip-path:inset(0) stroke-box'>", "<rect width='5' height='5'/></g>"),
 ];
 
 /// 参照される効果。
@@ -179,7 +182,7 @@ const DEFS: &str = "<defs><clipPath id='ec' clipPathUnits='objectBoundingBox'><r
 <pattern id='ep' width='.1' height='.2'><rect width='4' height='4' fill='#808'/></pattern></defs>";
 
 /// 属性の候補（文字の要素に付ける）。
-const ATTRIBUTES: [&str; 58] = [
+const ATTRIBUTES: [&str; 61] = [
     "font-family='Alpha'",
     "font-family='Beta, Gamma'",
     "font-family='Nowhere, serif'",
@@ -220,7 +223,10 @@ const ATTRIBUTES: [&str; 58] = [
     "xml:lang='ja'",
     "xml:lang='zh-Hant'",
     "xml:space='preserve'",
+    "xml:lang='el'",
+    "xml:lang='nl'",
     "style='text-transform:uppercase'",
+    "style='text-transform:capitalize'",
     "style='white-space:pre-line'",
     "visibility='hidden'",
     "display='none'",
@@ -245,7 +251,7 @@ const LATER: [&str; 4] =
     ["baseline-shift='super'", "dominant-baseline='hanging'", "text-decoration='underline'", "direction='rtl'"];
 
 /// 群の変形。
-const TRANSFORMS: [&str; 8] = [
+const TRANSFORMS: [&str; 9] = [
     "scale(3)",
     "scale(.31 2)",
     "rotate(33) skewX(20)",
@@ -254,6 +260,7 @@ const TRANSFORMS: [&str; 8] = [
     "scale(-1 1)",
     "translate(9 9)",
     "scale(0)",
+    "scale(1e308 1)",
 ];
 
 /// 重ならない属性を `most` 個まで書く。

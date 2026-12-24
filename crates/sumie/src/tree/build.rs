@@ -1768,12 +1768,12 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             if boxes {
                 // 写した箱が有限でなければ足さない（NaN・±∞ を木に入れない。その子は、描いても画面に写せない大きさ）
                 let b = map(o.bbox);
-                if [b.x0, b.y0, b.x1, b.y1].iter().all(|x| x.is_finite()) {
+                if b.is_finite() {
                     p.bbox = p.bbox.union(&b);
                 }
-                // 線の箱は、写したあとに面積のある子の箱だけを足す（Chrome と同じ。塗りの箱は面積 0 も入れる。ADR-132）
+                // 線の箱は、写したあとに面積のある（有限の）子の箱だけを足す（Chrome と同じ。塗りの箱は面積 0 も入れる。ADR-132）
                 let s = map(o.sbox);
-                if s.x1 > s.x0 && s.y1 > s.y0 {
+                if s.has_area() && s.is_finite() {
                     p.sbox = p.sbox.union(&s);
                 }
             }
@@ -1781,7 +1781,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 // 写した箱が有限でなければ足せないので、型紙を見える矩形で切らない（1 回目のレビュー。変形が逆にできずに空に
                 // なった箱は、描くものがないので足さないだけ）
                 let v = map(o.vbox);
-                if [v.x0, v.y0, v.x1, v.y1].iter().all(|x| x.is_finite()) {
+                if v.is_finite() {
                     p.vbox = visible_union(p.vbox, v);
                 } else if !matches!(to, Some(None)) {
                     p.vall |= VALL_MARKER;
