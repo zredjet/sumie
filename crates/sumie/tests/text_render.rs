@@ -682,6 +682,9 @@ fn large_bold_strokes_follow_three_outlines() {
         row.iter().zip(row.iter().skip(1)).filter(|&(&a, &b)| a < 32 && b >= 32).count()
     };
     assert_eq!((runs(&of(250, 20, "")), runs(&of(300, 20, ""))), (2, 6));
+    // 長方形 1 つの字（「l」）は、外側の 1 本だけ（Chrome と同じ）
+    let bar = "<text x=\"20\" y=\"180\" font-size=\"300\" font-weight=\"bold\" fill=\"none\" stroke=\"#000\">l</text>";
+    assert_eq!(runs(&draw(&f, bar)), 2);
     assert_eq!(runs(&of(300, 20, "stroke-dasharray=\"400 1\"")), 6);
     // 元の輪郭がキャンバスの外でも、外側の輪郭の線は届く
     let whole = of(300, 60, "stroke-linejoin=\"round\"");

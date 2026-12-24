@@ -651,36 +651,143 @@ fn bold_corners_are_mitred_up_to_the_limit() {
     assert!((bold_area(&line, 0.02) - 0.04).abs() < 1e-3);
 }
 
-/// 合成の太字の縁の道：曲線は曲線のまま、輪郭ごとに外側と内側の閉じた輪 1 つずつ。`scale` を掛けた em の座標で、縁は太さの半分だけ離れる。
+/// `build` の輪郭の、合成の太字（幅の半分は em の 0.015）の線を引く道の輪ごとの、点と命令。
+fn bold_outline(build: &dyn Fn(&mut PathWriter<'_, '_>), s: Synth) -> Vec<(Vec<[f64; 2]>, Vec<u8>)> {
+    let b = budget();
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    build(&mut PathWriter::new(&mut verbs, &mut coords));
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let (mut v, mut c) = (MVec::new(&b), MVec::new(&b));
+    GlyphShape::outline(&b, path, s, &upright(300.0), 1000.0, &mut RingPath::new(&mut v, &mut c)).unwrap();
+    let mut points = c.as_slice().chunks(2).map(|p| [p[0], p[1]]);
+    let mut out: Vec<(Vec<[f64; 2]>, Vec<u8>)> = Vec::new();
+    for &verb in v.as_slice() {
+        if verb == MOVE {
+            out.push((Vec::new(), Vec::new()));
+        }
+        let ring = out.last_mut().unwrap();
+        ring.0.extend(points.by_ref().take(coords_of(verb) / 2));
+        ring.1.push(verb);
+    }
+    assert!(points.next().is_none());
+    out
+}
+
+/// 合成の太字の線を引く道：曲線は曲線のまま、輪郭ごとに、元の輪郭と、外と内の閉じた輪 1 つずつ。
 #[test]
 fn bold_outlines_keep_their_curves() {
-    let b = budget();
-    let of = |build: &dyn Fn(&mut PathWriter<'_, '_>), s: Synth| {
-        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
-        build(&mut PathWriter::new(&mut verbs, &mut coords));
-        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-        let (mut v, mut c) = (MVec::new(&b), MVec::new(&b));
-        GlyphShape::outline(&b, path, s, &upright(300.0), 10.0, &mut RingPath::new(&mut v, &mut c)).unwrap();
-        (v.as_slice().to_vec(), c.as_slice().to_vec())
-    };
     let round = |w: &mut PathWriter<'_, '_>| circle(w, (0.5, 0.5), 0.3, true);
-    let (verbs, coords) = of(&round, synth(0.0, 0.04));
-    let count = |v: u8| verbs.iter().filter(|&&x| x == v).count();
-    assert_eq!((count(MOVE), count(CLOSE)), (2, 2));
-    assert!(count(QUAD) >= 8 && count(CUBIC) == 0, "{verbs:?}");
-    // 輪の始めの点（輪郭の始めの点から、縁の分だけ離れる）
-    let half = f64::from(synth(0.0, 0.04).bold) / 65536.0 / 2.0;
-    let path = PathRef { verbs: &verbs, coords: &coords };
-    let far: Vec<f64> = path
-        .segments()
-        .filter_map(|seg| match seg {
-            PathSeg::Move(p) => Some((math::hypot(p.x - 5.0, p.y - 5.0) - 3.0) / 10.0),
-            _ => None,
-        })
-        .collect();
-    assert!((far[0] - half).abs() < 1e-3 && (far[1] + half).abs() < 1e-3, "{far:?} {half}");
-    // 太字でなければ、何も足さない
-    assert_eq!(of(&round, PLAIN), (Vec::new(), Vec::new()));
+    let rings = bold_outline(&round, synth(0.0, 0.03));
+    let half = 1000.0 * f64::from(synth(0.0, 0.03).bold) / 65536.0 / 2.0;
+    let mut far: Vec<f64> = Vec::new();
+    for (points, verbs) in &rings {
+        let curves = verbs.iter().filter(|&&v| v == QUAD || v == CUBIC).count();
+        assert!(curves >= 4 && verbs.last() == Some(&CLOSE), "{verbs:?}");
+        far.push(math::hypot(points[0][0] - 500.0, points[0][1] - 500.0) - 300.0);
+    }
+    far.sort_by(f64::total_cmp);
+    assert!(far.len() == 3 && far.iter().zip([-half, 0.0, half]).all(|(a, b)| (a - b).abs() < 0.1), "{far:?} {half}");
+}
+
+/// 線を引く道の本数と、輪ごとの始まりの点と次の点（破線の位相を決める。どれも Chrome 159 で測ったもの）。
+#[test]
+fn bold_outlines_start_where_chrome_does() {
+    type Ends = [[f64; 2]; 2];
+    let bold = synth(0.0, 0.03);
+    let ends = |p: &[(f64, f64)], s: Synth| -> Vec<Ends> {
+        let build = |w: &mut PathWriter<'_, '_>| {
+            polygon(w, &p.iter().map(|&(x, y)| (x / 1000.0, y / 1000.0)).collect::<Vec<_>>());
+        };
+        bold_outline(&build, s).iter().map(|(p, _)| [p[0], p[1]]).collect()
+    };
+    let same = |got: &[Ends], want: &[Ends], what: &str| {
+        let near =
+            got.iter().flatten().flatten().zip(want.iter().flatten().flatten()).all(|(a, b)| (a - b).abs() < 0.1);
+        assert!(got.len() == want.len() && near, "{what}：{got:?}");
+    };
+    let turned = |p: &[(f64, f64)], k: usize| [&p[k..], &p[..k]].concat();
+    let back = |p: &[(f64, f64)]| p.iter().rev().copied().collect::<Vec<_>>();
+
+    // 長方形 1 つは、外の 1 本だけを、いつも左上の角から（一直線の点や、始点によらない）
+    let rect = [(100.0, 100.0), (100.0, 600.0), (300.0, 600.0), (300.0, 100.0)];
+    for k in 0..4 {
+        same(&ends(&turned(&rect, k), bold), &[[[85.0, 615.0], [315.0, 615.0]]], "長方形");
+        same(&ends(&back(&turned(&rect, k)), bold), &[[[85.0, 615.0], [85.0, 85.0]]], "逆の長方形");
+    }
+    let five = [(100.0, 100.0), (100.0, 300.0), (100.0, 600.0), (300.0, 600.0), (300.0, 100.0)];
+    same(&ends(&five, bold), &[[[85.0, 615.0], [315.0, 615.0]]], "一直線の点");
+    // 傾けた長方形・三角は、外の 1 本だけを、始点から
+    let slanted = ends(&rect, synth(0.25, 0.03));
+    assert!(slanted.len() == 1 && slanted[0][0][0] < 125.0 && slanted[0][0][1] < 110.0, "{slanted:?}");
+    let triangle = [(100.0, 100.0), (300.0, 600.0), (500.0, 100.0)];
+    for t in [triangle.to_vec(), back(&triangle)] {
+        let got = ends(&t, bold);
+        assert!(got.len() == 1 && (got[0][0][0] - t[0].0).abs() < 15.1, "{got:?}");
+    }
+    // 2 周する星は、凸ではない
+    let star = [(0.0, 300.0), (500.0, 300.0), (100.0, 0.0), (250.0, 500.0), (400.0, 0.0)];
+    assert_eq!(ends(&star, bold).len(), 3);
+
+    // かぎ形：元・左・右（逆向きで、始点の角を初めに通る）
+    let hook = [(100.0, 100.0), (100.0, 600.0), (200.0, 600.0), (200.0, 200.0), (400.0, 200.0), (400.0, 100.0)];
+    let want = [[[100.0, 100.0], [100.0, 600.0]], [[85.0, 100.0], [85.0, 600.0]], [[115.0, 100.0], [100.0, 100.0]]];
+    same(&ends(&hook, bold), &want, "かぎ形");
+    // くぼんだ角から：右の輪は、尖りの先から
+    let want = [[[200.0, 200.0], [400.0, 200.0]], [[200.0, 215.0], [400.0, 215.0]], [[185.0, 185.0], [185.0, 585.0]]];
+    let got = ends(&turned(&hook, 3), bold);
+    same(&got.iter().map(|r| [r[0], r[0]]).collect::<Vec<_>>(), &want.map(|r| [r[0], r[0]]), "くぼみから");
+    // 反時計回り：元は、最後の点から逆向きに
+    let want = [[[100.0, 100.0], [100.0, 600.0]], [[385.0, 100.0], [400.0, 100.0]], [[415.0, 85.0], [85.0, 85.0]]];
+    let got = ends(&back(&hook), bold);
+    same(&got.iter().map(|r| [r[0], r[0]]).collect::<Vec<_>>(), &want.map(|r| [r[0], r[0]]), "反時計回り");
+}
+
+/// 線を引く道の元の輪郭の向きは、いちばん下まで届く輪郭で決まる（同じ低さなら後の方）。
+#[test]
+fn bold_outlines_follow_the_lowest_contour() {
+    let big = [(0.1, 0.1), (0.1, 0.6), (0.3, 0.6), (0.3, 0.1)];
+    for (y, swapped, forward) in [(0.05, false, false), (0.25, false, true), (0.1, false, false), (0.1, true, true)] {
+        let mut small = [(0.4, y), (0.4, y + 0.15), (0.5, y + 0.15), (0.5, y)];
+        small.reverse();
+        let build = |w: &mut PathWriter<'_, '_>| {
+            for one in if swapped { [&small, &big] } else { [&big, &small] } {
+                polygon(w, one);
+            }
+        };
+        let rings = bold_outline(&build, synth(0.0, 0.03));
+        assert_eq!(rings.len(), 6);
+        // 大きい輪郭の元の輪は、そのままなら (100, 100)、逆なら最後の点 (300, 100) から
+        let from = |x: f64| rings.iter().any(|(p, _)| (p[0][0] - x).abs() < 1e-6 && (p[0][1] - 100.0).abs() < 1e-6);
+        assert_eq!((from(100.0), from(300.0)), (forward, !forward), "{y} {swapped}");
+    }
+}
+
+/// 始点の片側が曲線の角：逆向きの初めの区間が曲線なら、尖りの先でなく、広げた端から始まる。
+#[test]
+fn bold_outlines_enter_curved_corners() {
+    let p = |x: f64, y: f64| Point::new(x / 1000.0, y / 1000.0);
+    let last_curved = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(500.0, 100.0)).unwrap();
+        w.line_to(p(500.0, 500.0)).unwrap();
+        w.line_to(p(100.0, 500.0)).unwrap();
+        w.line_to(p(100.0, 100.0)).unwrap();
+        w.quad_to(p(300.0, -60.0), p(500.0, 100.0)).unwrap();
+        w.close().unwrap();
+    };
+    let first_curved = |w: &mut PathWriter<'_, '_>| {
+        w.move_to(p(500.0, 100.0)).unwrap();
+        w.quad_to(p(660.0, 300.0), p(500.0, 500.0)).unwrap();
+        w.line_to(p(100.0, 500.0)).unwrap();
+        w.line_to(p(100.0, 100.0)).unwrap();
+        w.close().unwrap();
+    };
+    for (build, want) in
+        [(&last_curved as &dyn Fn(&mut PathWriter<'_, '_>), [515.0, 100.0]), (&first_curved, [507.2, 85.0])]
+    {
+        let rings = bold_outline(build, synth(0.0, 0.03));
+        let start = rings[2].0[0];
+        assert!((start[0] - want[0]).abs() < 0.2 && (start[1] - want[1]).abs() < 0.2, "{start:?} {want:?}");
+    }
 }
 
 #[test]

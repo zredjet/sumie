@@ -264,8 +264,13 @@ impl<'a> GlyphShape<'a> {
         GlyphShape { path, slant, half, join, limit, rings: [1, 1], left: true, l: *l }.turned(budget)
     }
 
-    /// 合成の太字の縁：輪郭ごとに、外側と内側へ太さの半分ずつ広げた輪を、曲線のままの道として `out` に足す（傾けたあとの em の座標に
-    /// `scale` を掛けたもの。どれも閉じる）。`l` は描く座標への線形の変形（広げた曲線のずれの許しだけに使う）。
+    /// 合成の太字の字の、線を引く道：輪郭ごとに、元の輪郭と、外と内へ太さの半分ずつ広げた輪の 3 本を、曲線のまま `out` に足す
+    /// （傾けたあとの em の座標に `scale` を掛けたもの。どれも閉じる）。`l` は描く座標への線形の変形（広げた曲線のずれの許しだけに使う）。
+    ///
+    /// 本数と、破線の位相を決める始まりの点と向きは、Chrome で測ったもの：
+    /// - 輪郭が 1 つで、線だけで、凸なら（「I」「一」）、外へ広げた 1 本だけ。軸に平行な長方形は、いつも左上の角から
+    /// - 元の輪郭は、字形の向き（[`GlyphShape::reversed`]）が時計回りならそのまま、逆なら最後の点から逆向きに
+    /// - 進む向きの左へ広げた輪はそのまま、右へ広げた輪は逆向きで、始点の角を初めに通る（[`Entry`]）
     pub(crate) fn outline(
         budget: &Budget<'_>,
         path: PathRef<'a>,
@@ -275,13 +280,154 @@ impl<'a> GlyphShape<'a> {
         out: &mut RingPath<'_, '_>,
     ) -> Result<(), Error> {
         let s = GlyphShape { rings: [1, 1], ..GlyphShape::new(budget, path, synth, l)? };
-        if s.half > 0.0 {
-            let l = Transform { a: scale, d: scale, ..Transform::IDENTITY };
-            let at = Point::new(0.0, 0.0);
-            s.draw_wide(budget, &mut Placed { l, at, quarter: false, budget, to: To::Path(out) })?;
-            out.end_ring()?;
+        let l = Transform { a: scale, d: scale, ..Transform::IDENTITY };
+        let mut to = Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget, to: To::Path(out) };
+        match s.convex_box(budget)? {
+            Some(Some(b)) => s.draw_box(&b, &mut to)?,
+            Some(None) => s.ring(budget, s.slanted(path.segments()), None, &mut to)?,
+            None => {
+                let back = s.reversed(budget)?;
+                let s = GlyphShape { left: false, ..s };
+                let mut rest = path;
+                while let Some(one) = first_contour(budget, &mut rest)? {
+                    s.copy_contour(budget, one, back, &mut to)?;
+                    s.ring(budget, s.slanted(one.segments()), None, &mut to)?;
+                    s.ring(budget, s.slanted(Backwards::of(one)), s.entry(budget, one)?, &mut to)?;
+                }
+            }
+        }
+        out.end_ring()
+    }
+
+    /// 輪郭が 1 つで、線だけで、凸なら `Some`。中身は、辺がどれも（傾けたあとで）軸に平行なときの箱。
+    fn convex_box(&self, budget: &Budget<'_>) -> Result<Option<Option<Rect>>, Error> {
+        let (mut head, mut last, mut bend): (Option<Point>, Option<Point>, f64) = (None, None, 0.0);
+        // 横の向きの、初めと今と、変わった数（1 周だけ回る凸の形なら 2 まで）
+        let (mut x_head, mut x_last, mut flips, mut moves) = (0.0, 0.0, 0u32, 0u32);
+        let (mut flat, mut span) = (self.slant == 0.0, Rect::EMPTY);
+        let mut follows = |d: Point| {
+            if let Some(p) = last {
+                let c = cross(p, d);
+                if c == 0.0 && dot(p, d) < 0.0 || c * bend < 0.0 {
+                    return false;
+                }
+                bend = if c == 0.0 { bend } else { c };
+            }
+            if d.x != 0.0 {
+                flips = flips.saturating_add(u32::from(d.x * x_last < 0.0));
+                x_last = d.x;
+                x_head = if x_head == 0.0 { d.x } else { x_head };
+            }
+            last = Some(d);
+            true
+        };
+        for seg in self.path.segments() {
+            budget.spend(cost::OP_STEP)?;
+            let (a, b) = match seg {
+                PathSeg::Move(_) => {
+                    moves = moves.saturating_add(1);
+                    continue;
+                }
+                PathSeg::Line(a, b) | PathSeg::Close(a, b) => (a, b),
+                _ => return Ok(None),
+            };
+            let d = Point::new(b.x - a.x, b.y - a.y);
+            if d.x == 0.0 && d.y == 0.0 {
+                continue;
+            }
+            head = head.or(Some(d));
+            flat &= d.x == 0.0 || d.y == 0.0;
+            span.add(b);
+            if !follows(d) {
+                return Ok(None);
+            }
+        }
+        let closed = head.is_some_and(&mut follows);
+        let round = closed && moves == 1 && bend != 0.0 && flips <= 2;
+        Ok(round.then_some(flat.then_some(span)))
+    }
+
+    /// 字形の向きが（em の座標で）反時計回りか：いちばん下まで届く輪郭の向き（同じ低さなら後の方）。
+    fn reversed(&self, budget: &Budget<'_>) -> Result<bool, Error> {
+        let (mut rest, mut low, mut back) = (self.path, f64::INFINITY, false);
+        while let Some(one) = first_contour(budget, &mut rest)? {
+            let (mut area, mut foot) = (0.0, f64::INFINITY);
+            for seg in one.segments() {
+                budget.spend(cost::GLYPH_AREA)?;
+                area += twice_area(&seg);
+            }
+            let mut it = one.coords.iter();
+            while let (Some(_), Some(&y)) = (it.next(), it.next()) {
+                foot = math::min(foot, y);
+            }
+            if foot <= low {
+                (low, back) = (foot, area > 0.0);
+            }
+        }
+        Ok(back)
+    }
+
+    /// 軸に平行な長方形の、外へ広げた輪：左上の角から、元の輪郭の向きに。
+    fn draw_box(&self, b: &Rect, out: &mut Placed<'_, '_>) -> Result<(), Error> {
+        let (x0, y0, x1, y1) = (b.x0 - self.half, b.y0 - self.half, b.x1 + self.half, b.y1 + self.half);
+        let (second, fourth) = if self.left { ((x0, y0), (x1, y1)) } else { ((x1, y1), (x0, y0)) };
+        out.begin_ring()?;
+        for (x, y) in [(x0, y1), second, (x1, y0), fourth] {
+            out.point(Point::new(x, y))?;
         }
         Ok(())
+    }
+
+    /// 元の輪郭 1 つ。`back` なら、最後の点から逆向きに（閉じる線は終わりに回る）。
+    fn copy_contour(
+        &self,
+        budget: &Budget<'_>,
+        one: PathRef<'_>,
+        back: bool,
+        out: &mut Placed<'_, '_>,
+    ) -> Result<(), Error> {
+        if !back {
+            return self.copy_segments(budget, self.slanted(one.segments()), out);
+        }
+        let mut segs = self.slanted(Backwards::of(one));
+        let Some(closing) = segs.next() else { return Ok(()) };
+        out.begin_ring()?;
+        out.point(end_point(&closing))?;
+        self.copy_segments(budget, segs, out)
+    }
+
+    fn copy_segments<I: Iterator<Item = PathSeg>>(
+        &self,
+        budget: &Budget<'_>,
+        segs: I,
+        out: &mut Placed<'_, '_>,
+    ) -> Result<(), Error> {
+        for seg in segs {
+            budget.spend(cost::OP_STEP)?;
+            match seg {
+                PathSeg::Move(p) => {
+                    out.begin_ring()?;
+                    out.point(p)?;
+                }
+                PathSeg::Close(..) => {}
+                PathSeg::Quad(..) | PathSeg::Cubic(..) => out.bend(&seg)?,
+                _ => out.point(end_point(&seg))?,
+            }
+        }
+        Ok(())
+    }
+
+    /// 輪郭 `one` を逆向きにたどる輪の、始点に入る向き（元の、初めの区間の逆）。
+    fn entry(&self, budget: &Budget<'_>, one: PathRef<'_>) -> Result<Option<Entry>, Error> {
+        let mut from = None;
+        for seg in self.slanted(one.segments()) {
+            budget.spend(cost::OP_STEP)?;
+            if let Some((u, _)) = seg_tangents(&seg) {
+                from = Some(Point::new(-u.x, -u.y));
+                break;
+            }
+        }
+        Ok(from.map(|d| Entry { from: unit(d) }))
     }
 
     /// 字形の向きを求める（広げるときだけ）。
@@ -349,39 +495,25 @@ impl<'a> GlyphShape<'a> {
     /// 以上が重なる所だけ（−2 に、3 つ目の外の縁の 2）。帯が裏返らないように、内側の角は頂点を通し、広げた曲線が元と逆に進む所は
     /// 弦ごとに広げる。
     fn draw_wide(&self, budget: &Budget<'_>, out: &mut Placed<'_, '_>) -> Result<(), Error> {
-        let (mut verbs, mut coords) = (self.path.verbs, self.path.coords);
-        while !verbs.is_empty() {
-            // 次の輪郭：移動から、次の移動の前まで
-            let (mut len, mut n) = (0usize, 0usize);
-            for &v in verbs {
-                if len > 0 && (v == MOVE || v == MOVE_IMPLICIT) {
-                    break;
-                }
-                budget.spend(cost::OP_STEP)?;
-                len = len.saturating_add(1);
-                n = n.saturating_add(coords_of(v));
-            }
-            let (Some((v, rest)), Some((c, after))) = (verbs.split_at_checked(len), coords.split_at_checked(n)) else {
-                return Ok(());
-            };
-            (verbs, coords) = (rest, after);
-            let one = PathRef { verbs: v, coords: c };
+        let mut rest = self.path;
+        while let Some(one) = first_contour(budget, &mut rest)? {
             let [outer, inner] = self.rings;
             for _ in 0..outer {
-                self.ring(budget, self.slanted(one.segments()), out)?;
+                self.ring(budget, self.slanted(one.segments()), None, out)?;
             }
             for _ in 0..inner {
-                self.ring(budget, self.slanted(Backwards::of(one)), out)?;
+                self.ring(budget, self.slanted(Backwards::of(one)), None, out)?;
             }
         }
         Ok(())
     }
 
-    /// 輪郭 1 つ（閉じている）を、字形全体の向きで外になる側へ広げた輪を渡す。
+    /// 輪郭 1 つ（閉じている）を、字形全体の向きで外になる側へ広げた輪を渡す。始点の角は終わりに通る（`entry` があれば初めに）。
     fn ring<I: Iterator<Item = PathSeg>>(
         &self,
         budget: &Budget<'_>,
         segs: I,
+        entry: Option<Entry>,
         out: &mut Placed<'_, '_>,
     ) -> Result<(), Error> {
         let h = if self.left { -self.half } else { self.half };
@@ -396,8 +528,13 @@ impl<'a> GlyphShape<'a> {
                 Some(last) => pen.turn(a, last, u, true, out)?,
                 None => {
                     out.begin_ring()?;
-                    out.point(pen.off(a, u))?;
-                    pen.first = Some((a, u));
+                    match entry {
+                        Some(e) => pen.enter(a, e.from, u, matches!(seg, PathSeg::Line(..)), out)?,
+                        None => {
+                            out.point(pen.off(a, u))?;
+                            pen.first = Some((a, u));
+                        }
+                    }
                 }
             }
             pen.last = Some(v);
@@ -521,6 +658,31 @@ pub(crate) fn frame_of(l: &Transform, bounds: &Rect, by: f64) -> Rect {
     Rect { x0: out.x0 - MARGIN, y0: out.y0 - MARGIN, x1: out.x1 + MARGIN, y1: out.y1 + MARGIN }
 }
 
+/// 初めの輪郭（移動から、次の移動の前まで）を `rest` から切り出す。
+fn first_contour<'a>(budget: &Budget<'_>, rest: &mut PathRef<'a>) -> Result<Option<PathRef<'a>>, Error> {
+    let (mut len, mut n) = (0usize, 0usize);
+    for &v in rest.verbs {
+        if len > 0 && (v == MOVE || v == MOVE_IMPLICIT) {
+            break;
+        }
+        budget.spend(cost::OP_STEP)?;
+        len = len.saturating_add(1);
+        n = n.saturating_add(coords_of(v));
+    }
+    let (Some((verbs, v)), Some((coords, c))) = (rest.verbs.split_at_checked(len), rest.coords.split_at_checked(n))
+    else {
+        return Ok(None);
+    };
+    *rest = PathRef { verbs: v, coords: c };
+    Ok((len > 0).then_some(PathRef { verbs, coords }))
+}
+
+/// 始点の角を初めに通る輪の、始点に入る向き。
+#[derive(Clone, Copy)]
+struct Entry {
+    from: Point,
+}
+
 /// 輪郭 1 つ（移動で始まり、閉じる）を終わりから逆にたどる歩き。移動は渡さない。
 struct Backwards<'a> {
     path: PathRef<'a>,
@@ -582,6 +744,7 @@ trait PathSink {
     fn start_ring(&mut self) -> Result<(), Error>;
     fn add_line(&mut self, p: Point) -> Result<(), Error>;
     fn add_quad(&mut self, c: Point, p: Point) -> Result<(), Error>;
+    fn add_cubic(&mut self, c: Point, d: Point, p: Point) -> Result<(), Error>;
 }
 
 /// 曲線のままの輪を足していく道（命令と座標）。
@@ -632,6 +795,10 @@ impl PathSink for RingPath<'_, '_> {
     fn add_quad(&mut self, c: Point, p: Point) -> Result<(), Error> {
         self.add(QUAD, &[c, p])
     }
+
+    fn add_cubic(&mut self, c: Point, d: Point, p: Point) -> Result<(), Error> {
+        self.add(CUBIC, &[c, d, p])
+    }
 }
 
 impl Placed<'_, '_> {
@@ -663,9 +830,14 @@ impl Placed<'_, '_> {
 
     /// 線か曲線の、始めの点を除く点を渡す。
     fn bend(&mut self, seg: &PathSeg) -> Result<(), Error> {
-        if let (To::Path(rings), &PathSeg::Quad(_, c, b)) = (&mut self.to, seg) {
+        if let To::Path(rings) = &mut self.to {
             self.budget.spend(cost::FLATTEN_CURVE)?;
-            return rings.add_quad(self.l.apply_vec(c), self.l.apply_vec(b));
+            let l = &self.l;
+            return match *seg {
+                PathSeg::Quad(_, c, b) => rings.add_quad(l.apply_vec(c), l.apply_vec(b)),
+                PathSeg::Cubic(_, c, d, b) => rings.add_cubic(l.apply_vec(c), l.apply_vec(d), l.apply_vec(b)),
+                _ => rings.add_line(l.apply_vec(end_point(seg))),
+            };
         }
         if let (true, &PathSeg::Quad(a, c, b)) = (self.quarter, seg) {
             self.budget.spend(cost::FLATTEN_CURVE)?;
@@ -821,10 +993,8 @@ impl Side {
             }
         } else if sharp && self.join == Join::Round {
             return self.arc(p, u, v, out);
-        } else if sharp && self.join == Join::Miter && (1.0 + along) * (self.limit * self.limit) >= 2.0 {
-            // 尖りの長さと太さの比の 2 乗は 2 / (1 + cos)
-            let k = self.h / (1.0 + along);
-            out.point(Point::new(p.x - (u.y + v.y) * k, p.y + (u.x + v.x) * k))?;
+        } else if let (true, Some(tip)) = (sharp, self.tip_of(p, u, v)) {
+            out.point(tip)?;
         } else if !sharp && along < ROUND {
             // きつく折り返す所：向きを 4 つに割った間の点を通す
             let mid = self.halfway(u, v);
@@ -833,6 +1003,27 @@ impl Side {
             }
         }
         out.point(self.off(p, v))
+    }
+
+    /// 広げる側と逆へ曲がる角の、尖りの先（限りを超えるか、尖らせないなら `None`）。
+    fn tip_of(&self, p: Point, u: Point, v: Point) -> Option<Point> {
+        let along = dot(u, v);
+        // 尖りの長さと太さの比の 2 乗は 2 / (1 + cos)
+        let fits = self.join == Join::Miter && (1.0 + along) * (self.limit * self.limit) >= 2.0;
+        let k = self.h / (1.0 + along);
+        fits.then_some(Point::new(p.x - (u.y + v.y) * k, p.y + (u.x + v.x) * k))
+    }
+
+    /// 輪の初めに、始点 `p` の角（向き `from` から `u`）を通る。初めの区間が線（`line`）なら、尖りの先から始める（Chrome と同じ）。
+    fn enter(&self, p: Point, from: Point, u: Point, line: bool, out: &mut Placed<'_, '_>) -> Result<(), Error> {
+        let (bend, along) = (cross(from, u), dot(from, u));
+        if bend.abs() <= STRAIGHT && along > 0.0 {
+            return out.point(self.off(p, u));
+        }
+        if !line || bend * self.h > 0.0 || self.tip_of(p, from, u).is_none() {
+            out.point(self.off(p, from))?;
+        }
+        self.turn(p, from, u, true, out)
     }
 
     /// 頂点 `p` のまわりの、向き `u` から `v` までの丸い角の、始めの点を除く点（45° 以下の弧ごとに 2 次 1 本で置く。弧からのずれは
