@@ -436,7 +436,7 @@ impl Emit<'_, '_> {
     /// 左の縁が外側になる回りのとき、点 `c` のまわりを、向き `from` の左の縁の点から向き `to` の左の縁の点（含む）まで円弧で
     /// 回る（`lead` なら始めの点も出す）。外側は端ごとに片側だけで、角は π まで。両端の点の和は 1 周の円の点 ＋ 3 までなので、
     /// 見積もりが部分ごとに数える長さ 0 の部分の円の分に収まる（点が 2 つ以上の部分は、その円を描かない）。
-    fn turn(&mut self, pen: &Pen, c: Point, from: Point, to: Point, lead: bool) -> Result<(), Error> {
+    fn round_end(&mut self, pen: &Pen, c: Point, from: Point, to: Point, lead: bool) -> Result<(), Error> {
         let (cross, dot) = (from.x * to.y - from.y * to.x, from.x * to.x + from.y * to.y);
         if cross >= 0.0 {
             return Ok(());
@@ -550,7 +550,7 @@ pub(crate) fn stroke_polyline(
     let c0 = bent(d0, first, second);
     e.point(add(first, normal(d0), pen.half))?;
     if let Some(c) = c0 {
-        e.turn(pen, first, d0, c, false)?;
+        e.round_end(pen, first, d0, c, false)?;
     }
     for i in 1..n.saturating_sub(1) {
         let (Some(&a), Some(&p), Some(&b)) = (v.get(ring_prev(i, n)), v.get(i), v.get(ring_next(i, n))) else {
@@ -565,11 +565,11 @@ pub(crate) fn stroke_polyline(
         .unwrap_or(d0);
     let cn = bent(dn, before_last, last);
     if let Some(c) = cn {
-        e.turn(pen, last, c, dn, true)?;
+        e.round_end(pen, last, c, dn, true)?;
     }
     cap(&mut e, pen, last, dn)?;
     if let Some(c) = cn {
-        e.turn(pen, last, neg(dn), neg(c), false)?;
+        e.round_end(pen, last, neg(dn), neg(c), false)?;
     }
     for i in (1..n.saturating_sub(1)).rev() {
         let (Some(&a), Some(&p), Some(&b)) = (v.get(ring_next(i, n)), v.get(i), v.get(ring_prev(i, n))) else {
@@ -579,7 +579,7 @@ pub(crate) fn stroke_polyline(
         vertex(&mut e, pen, a, p, b, false, view.smooth_at(i), tan)?;
     }
     if let Some(c) = c0 {
-        e.turn(pen, first, neg(c), neg(d0), true)?;
+        e.round_end(pen, first, neg(c), neg(d0), true)?;
     }
     cap(&mut e, pen, first, Point::new(-d0.x, -d0.y))?;
     Ok(())
