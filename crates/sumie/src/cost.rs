@@ -70,18 +70,21 @@ pub(crate) const RASTER_EDGE_ROW_WORK: u64 = RASTER_EDGE_ROW + OP_STEP;
 
 /// 重なりを確かめる副走査線の数（行の中の y は (2s + 1) / (2 · SUB_ROWS) の所。ADR-103）。
 pub(crate) const SUB_ROWS: usize = 4;
-/// 求め直す画素の、副走査線 1 本の交わりの数の上限（超えれば面積の被覆のまま。手間を交わりの数に比例させる）。
-pub(crate) const SUB_MAX_CROSS: usize = 8;
+/// 求め直す画素の、副走査線 1 本の交わりの数の上限（超えれば面積の被覆のまま）。
+pub(crate) const SUB_MAX_CROSS: usize = 128;
+/// 副走査線 1 本の交わりを差し込みで並べる数の上限（超えれば併合で並べる）。交わり m 個を並べる手間は、差し込みが m²、併合が
+/// m × ⌈log₂ m⌉（[`SUB_MAX_CROSS`] 個で 7 回）なので、どちらも交わり 1 つにつきこの数まで。
+pub(crate) const SUB_INSERT: usize = 8;
 
 /// 副走査線の重なりの確かめ（ADR-103・ADR-104）：交わり 1 つの手間。x を求めて列の欄に入れる分（[`SUB_CROSS`]。辺を積む
 /// ときに交わりの数だけ払う）、列の欄に入らない（欄ごとに 2 つを超える）交わりを並びに足す分（[`SUB_PUSH`]。足すときに
-/// 払う）、掃くときに集めて差し込み（[`SUB_MAX_CROSS`] まで）・巻き数の幅と被覆を求め・欄を空にする分と、交わりのある
+/// 払う）、掃くときに集めて並べ（1 つにつき [`SUB_INSERT`] まで）・巻き数の幅と被覆を求め・欄を空にする分と、交わりのある
 /// 列ごとの巻き数の足しと幅の確かめ（[`SUB_SWEEP`]。掃きながら塊ごとに払う）。見積もりは交わりの数 × [`SUB_CROSS_WORK`]
 /// （交わりの数は辺ごとに「4 × 縦の差 ＋ 1」と「4 × 行の数」の小さい方）。
 pub(crate) const SUB_CROSS: u64 = 8;
 pub(crate) const SUB_STEP: u64 = 1;
 pub(crate) const SUB_PUSH: u64 = OP_STEP + copy(16);
-pub(crate) const SUB_SWEEP: u64 = (SUB_MAX_CROSS as u64 + 3 + 4 * SUB_ROWS as u64) * SUB_STEP;
+pub(crate) const SUB_SWEEP: u64 = (SUB_INSERT as u64 + 3 + 4 * SUB_ROWS as u64) * SUB_STEP;
 pub(crate) const SUB_CROSS_WORK: u64 = SUB_CROSS + SUB_PUSH + SUB_SWEEP;
 
 /// 描く段の 1 行の手間（行の決まった分・掃く・セルを 0 に戻す・塗る。項目の矩形の幅 `width`。掃く範囲と戻す範囲は左の外の

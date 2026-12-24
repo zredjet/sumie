@@ -206,3 +206,129 @@ fn scanning_pays() {
 fn cost_row() -> u64 {
     crate::cost::RASTER_ROW
 }
+
+/// 副走査線ごとに交わりを並べて求めた被覆（どの画素も、副走査線 4 本の、中にある長さの和）。交わりのある列の答え合わせに使う。
+fn counted(edges: &[Edge], x: i64, y: i64, rule: FillRule) -> (i64, usize) {
+    let (left, right) = (x * ONE, (x + 1) * ONE);
+    let (mut total, mut most) = (0i64, 0usize);
+    for s in 0..SUB_ROWS {
+        let at = y * ONE + sub_y(s);
+        let mut hits: Vec<(i64, i64)> = edges
+            .iter()
+            .filter(|e| i64::from(e.y0) <= at && at < i64::from(e.y1))
+            .map(|e| (x_at(e, at), if e.dir > 0 { 1 } else { -1 }))
+            .collect();
+        hits.sort_unstable();
+        most = most.max(hits.iter().filter(|h| (left..right).contains(&h.0)).count());
+        let (mut w, mut from) = (0i64, left);
+        for (hx, d) in hits {
+            let hx = hx.clamp(from, right);
+            total += if inside(w, rule) { hx - from } else { 0 };
+            from = hx;
+            w += d;
+        }
+        total += if inside(w, rule) { right - from } else { 0 };
+    }
+    (total * FULL / (ONE * SUB_ROWS as i64), most)
+}
+
+/// 同じ所に重なる辺は、交わりが上限（[`SUB_MAX_CROSS`]）までなら、いくつ重なっても数え上げた被覆と同じ。超えれば面積の被覆。
+#[test]
+fn stacked_edges_keep_the_counted_coverage() {
+    let budget = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Rng(0x5eed_2a5e_0007);
+    let (mut few, mut many, mut over) = (0, 0, 0);
+    for n in [3usize, 7, 8, 9, 10, 17, 40, 63, 64, 65, 100, 127, 128, 129, 200] {
+        for case in 0..6 {
+            // 傾いた細い帯を、ぴったり同じ所か、少しずつずらして n 枚重ねる
+            let slack = [0.0, 0.0, 0.004, 0.3, 1.5, 6.0][case];
+            let base: Vec<(f64, f64)> = (0..4).map(|_| (r.f(2.0, 22.0), r.f(2.0, 22.0))).collect();
+            let polys: Vec<Vec<(f64, f64)>> = (0..n)
+                .map(|_| base.iter().map(|p| (p.0 + r.f(-slack, slack), p.1 + r.f(-slack, slack))).collect())
+                .collect();
+            let refs: Vec<&[(f64, f64)]> = polys.iter().map(|p| p.as_slice()).collect();
+            let e = edges_of(&refs, &budget);
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let g = grid(&e, rect_px(0, 0, 24, 24), rule, true);
+                for y in 0..24i64 {
+                    for x in 0..24i64 {
+                        let (want, most) = counted(&e, x, y, rule);
+                        let got = g[(y * 24 + x) as usize];
+                        // 交わりが 3 つ以上の列は、巻き数の幅が線形な区間に収まるとき（面積の被覆）を除いて数え上げと同じ
+                        if most > SUB_MAX_CROSS {
+                            over += 1;
+                        } else if most > SUB_INSERT {
+                            many += 1;
+                            assert!((got - want).abs() <= FULL / 8, "{n} 枚 {case} ({x}, {y}) {got} {want}");
+                            if slack == 0.0 {
+                                assert_eq!(got, want, "{n} 枚 {case} ({x}, {y})");
+                            }
+                        } else if most > 2 && slack == 0.0 {
+                            few += 1;
+                            assert_eq!(got, want, "{n} 枚 {case} ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(few > 200 && many > 1000 && over > 200, "{few} {many} {over}");
+}
+
+/// 交わりの多い列の道と少ない列の道は、同じ交わりから同じ被覆と巻き数の幅を求める。払う上限も、交わり 1 つにつき
+/// [`crate::cost::SUB_SWEEP`] の内。
+#[test]
+fn both_ways_of_sorting_agree() {
+    let budget = Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never);
+    let mut r = Rng(0x5eed_2a5e_0008);
+    for case in 0..400 {
+        let n = 1 + r.i(if case % 2 == 0 { 8 } else { 140 }) as usize;
+        let cells = {
+            let mut c = RowCells::new(0, 4, &budget).unwrap();
+            c.clear(&budget).unwrap();
+            c
+        };
+        let mut subs = SubRows::new(4, n, &budget).unwrap();
+        subs.start_row();
+        for _ in 0..n {
+            // 同じ x の交わりも作る
+            let x = 1.0 + (r.i(9) as f64) / 8.0 * 0.999;
+            let (a, b) = (Point::new(x, -1.0), Point::new(x, 2.0));
+            let mut out = MVec::new(&budget);
+            if r.i(2) == 0 {
+                push_segment(a, b, &mut out).unwrap()
+            } else {
+                push_segment(b, a, &mut out).unwrap()
+            };
+            subs.add_edge(&cells, &out.as_slice()[0], 0).unwrap();
+        }
+        for idx in 0..5usize {
+            let most = usize::from(subs.column_bound(idx).1);
+            let all: u64 = (0..SUB_ROWS).map(|s| u64::from(subs.cells.as_slice()[idx * SUB_ROWS + s].n)).sum();
+            assert!(all == 0 || subs.column_bound(idx).0 <= all * crate::cost::SUB_SWEEP);
+            if most == 0 || most > SUB_INSERT {
+                continue;
+            }
+            let w = [r.i(5) - 2, r.i(5) - 2, 0, 1];
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let left = (idx as i64 - 1) * ONE;
+                let (a, b) = (subs.sum_few(idx, left, &w, rule), subs.sum_many(idx, left, &w, rule));
+                assert_eq!((a.lo, a.hi, a.total), (b.lo, b.hi, b.total), "{case}");
+            }
+        }
+    }
+}
+
+/// 併合の並べ替えは、どの長さでも小さい順にし、後ろの値に触れない。
+#[test]
+fn merging_sorts_every_length() {
+    let mut r = Rng(0x5eed_2a5e_0009);
+    for n in 0..=SUB_MAX_CROSS {
+        let mut row = [0i64; SUB_MAX_CROSS];
+        row.iter_mut().for_each(|v| *v = r.i(40) - 20);
+        let mut want = row;
+        want[..n].sort_unstable();
+        merge_sort(&mut row, n);
+        assert_eq!(row, want, "{n}");
+    }
+}

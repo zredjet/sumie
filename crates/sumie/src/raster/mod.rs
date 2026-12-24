@@ -528,7 +528,7 @@ impl PixelBox {
     }
 }
 
-pub(crate) use crate::cost::{SUB_MAX_CROSS, SUB_ROWS};
+pub(crate) use crate::cost::{SUB_INSERT, SUB_MAX_CROSS, SUB_ROWS};
 
 /// 副走査線 s の行の頭からの y（固定小数）。
 const fn sub_y(s: usize) -> i64 {
@@ -690,26 +690,65 @@ impl<'b> SubRows<'b> {
     }
 
     /// 印の付いた列 `idx` を掃く手間の上限（[`SubRows::sweep_column`] の前に払う）：副走査線ごとに 1 と、交わり m 個
-    /// （SUB_MAX_CROSS まで）の集めと差し込み m ＋ m²、列の巻き数の足しと幅の確かめ。交わり 1 つにつき
-    /// [`crate::cost::SUB_SWEEP`] の内（列は交わりを 1 つ以上持つ）。
-    fn column_bound(&self, idx: usize) -> u64 {
+    /// （SUB_MAX_CROSS まで）の集めと並べ m ＋ m × min(m, [`SUB_INSERT`])、列の巻き数の足しと幅の確かめ。交わり 1 つにつき
+    /// [`crate::cost::SUB_SWEEP`] の内（列は交わりを 1 つ以上持つ）。あわせて、副走査線 1 本の交わりの数の最大も返す。
+    fn column_bound(&self, idx: usize) -> (u64, u8) {
         let base = idx.saturating_mul(SUB_ROWS);
-        (0..SUB_ROWS).fold(TWO_SUB_ROWS, |acc, s| {
-            let m = self.cells.get(base.saturating_add(s)).map_or(0, |c| u64::from(c.n).min(SUB_MAX_CROSS as u64));
-            acc.saturating_add(1).saturating_add(m).saturating_add(m.saturating_mul(m))
+        (0..SUB_ROWS).fold((TWO_SUB_ROWS, 0), |(acc, most), s| {
+            let n = self.cells.get(base.saturating_add(s)).map_or(0, |c| c.n);
+            let m = u64::from(n).min(SUB_MAX_CROSS as u64);
+            let sort = m.saturating_mul(m.min(SUB_INSERT as u64));
+            (acc.saturating_add(1).saturating_add(m).saturating_add(sort), most.max(n))
         })
     }
 
     /// 印の付いた列 `idx` を掃く：副走査線ごとの交わりを x の順に並べ、画素の中の巻き数の幅が規則の線形な区間の外なら、
-    /// 副走査線ごとに規則を当てた被覆（0〜`FULL`。列の左の境は `left`）。区間の内か、副走査線 1 本の交わりが
-    /// [`SUB_MAX_CROSS`] を超えれば None（呼び手は面積の被覆）。左の境の巻き数 `w` に列の向きを足し、欄を空にする。
-    fn sweep_column(&mut self, idx: usize, left: i64, w: &mut [i64; SUB_ROWS], rule: FillRule) -> Option<i64> {
-        let mut buf = [[(0i64, 0i8); SUB_MAX_CROSS]; SUB_ROWS];
+    /// 副走査線ごとに規則を当てた被覆（0〜`FULL`。列の左の境は `left`）。区間の内か、副走査線 1 本の交わり（最大 `most`。
+    /// [`SubRows::column_bound`]）が [`SUB_MAX_CROSS`] を超えれば None（呼び手は面積の被覆）。左の境の巻き数 `w` に列の
+    /// 向きを足し、欄を空にする。
+    fn sweep_column(
+        &mut self,
+        idx: usize,
+        most: u8,
+        left: i64,
+        w: &mut [i64; SUB_ROWS],
+        rule: FillRule,
+    ) -> Option<i64> {
+        let base = idx.saturating_mul(SUB_ROWS);
+        let sum = if most >= CELL_FULL {
+            None
+        } else if usize::from(most) > SUB_INSERT {
+            Some(self.sum_many(idx, left, w, rule))
+        } else {
+            Some(self.sum_few(idx, left, w, rule))
+        };
+        // 左の境の巻き数に列の向きを足し、欄を空にする
+        for (s, x) in w.iter_mut().enumerate() {
+            if let Some(c) = self.cells.get_mut(base.saturating_add(s)) {
+                *x = x.saturating_add(i64::from(c.delta));
+                *c = SubCell::default();
+            }
+        }
+        if let Some(m) = self.mark.get_mut(idx) {
+            *m = 0;
+        }
+        if let Some(h) = self.head.get_mut(idx) {
+            *h = NO_CROSS;
+        }
+        let sum = sum?;
+        if affine(sum.lo, sum.hi, rule) {
+            return None;
+        }
+        Some(sum.total.saturating_mul(FULL).checked_div(ONE.saturating_mul(SUB_ROWS as i64)).unwrap_or(0))
+    }
+
+    /// 列 `idx` の副走査線ごとの交わり（どの副走査線も [`SUB_INSERT`] 個まで）を差し込みで並べて、巻き数の幅と被覆を求める。
+    fn sum_few(&self, idx: usize, left: i64, w: &[i64; SUB_ROWS], rule: FillRule) -> ColumnSum {
+        let mut buf = [[(0i64, 0i8); SUB_INSERT]; SUB_ROWS];
         let mut cnt = [0usize; SUB_ROWS];
-        let mut full = false;
         let base = idx.saturating_mul(SUB_ROWS);
         // 差し込み（x の順。同じ x は向きの順）
-        let insert = |row: &mut [(i64, i8); SUB_MAX_CROSS], n: &mut usize, item: (i64, i8)| {
+        let insert = |row: &mut [(i64, i8); SUB_INSERT], n: &mut usize, item: (i64, i8)| {
             let mut j = *n;
             while let Some(before) = j.checked_sub(1)
                 && row.get(before).is_some_and(|p| *p > item)
@@ -727,9 +766,6 @@ impl<'b> SubRows<'b> {
         };
         for (s, (row, n)) in buf.iter_mut().zip(cnt.iter_mut()).enumerate() {
             let c = self.cells.get(base.saturating_add(s)).copied().unwrap_or_default();
-            if c.n >= CELL_FULL {
-                full = true;
-            }
             for k in 0..usize::from(c.n).min(INLINE) {
                 if let (Some(&x), Some(&d)) = (c.x.get(k), c.d.get(k)) {
                     insert(row, n, (i64::from(x), d));
@@ -740,48 +776,55 @@ impl<'b> SubRows<'b> {
         while let Some(c) = self.cross.get(k as usize) {
             let s = usize::from(c.s);
             if let (Some(row), Some(n)) = (buf.get_mut(s), cnt.get_mut(s))
-                && *n < SUB_MAX_CROSS
+                && *n < SUB_INSERT
             {
                 insert(row, n, (i64::from(c.x), c.dir));
             }
             k = c.next;
         }
-        // 巻き数の幅（左の境と、交わりごとの値）と、副走査線ごとに規則を当てた被覆
-        let inside = |w: i64| i64::from(inside(w, rule));
-        let right = left.saturating_add(ONE);
-        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-        let mut total = 0i64;
+        let mut sum = ColumnSum::new();
         for ((&ws, row), &n) in w.iter().zip(buf.iter()).zip(cnt.iter()) {
-            let (mut wc, mut xp) = (ws, left);
-            lo = lo.min(wc);
-            hi = hi.max(wc);
-            for &(x, d) in row.iter().take(n) {
-                let x = x.max(xp).min(right);
-                total = total.saturating_add(inside(wc).saturating_mul(x.saturating_sub(xp)));
-                xp = x;
-                wc = wc.saturating_add(i64::from(d));
-                lo = lo.min(wc);
-                hi = hi.max(wc);
+            sum.row(ws, left, rule, row.iter().take(n).copied());
+        }
+        sum
+    }
+
+    /// [`SubRows::sum_few`] と同じものを、副走査線 1 本に [`SUB_INSERT`] を超える交わりのある列で（併合で並べる）。
+    #[inline(never)]
+    fn sum_many(&self, idx: usize, left: i64, w: &[i64; SUB_ROWS], rule: FillRule) -> ColumnSum {
+        // 交わりは、x と向きを並べる順のまま 1 つの整数にする
+        let key = |x: i32, d: i8| i64::from(x).saturating_mul(4).saturating_add(i64::from(d).saturating_add(1));
+        let mut buf = [[0i64; SUB_MAX_CROSS]; SUB_ROWS];
+        let mut cnt = [0usize; SUB_ROWS];
+        let mut put = |s: usize, v: i64| {
+            if let (Some(row), Some(n)) = (buf.get_mut(s), cnt.get_mut(s))
+                && let Some(slot) = row.get_mut(*n)
+            {
+                *slot = v;
+                *n = n.saturating_add(1);
             }
-            total = total.saturating_add(inside(wc).saturating_mul(right.saturating_sub(xp)));
-        }
-        // 左の境の巻き数に列の向きを足し、欄を空にする
-        for (s, x) in w.iter_mut().enumerate() {
-            if let Some(c) = self.cells.get_mut(base.saturating_add(s)) {
-                *x = x.saturating_add(i64::from(c.delta));
-                *c = SubCell::default();
+        };
+        let base = idx.saturating_mul(SUB_ROWS);
+        for s in 0..SUB_ROWS {
+            let c = self.cells.get(base.saturating_add(s)).copied().unwrap_or_default();
+            for k in 0..usize::from(c.n).min(INLINE) {
+                if let (Some(&x), Some(&d)) = (c.x.get(k), c.d.get(k)) {
+                    put(s, key(x, d));
+                }
             }
         }
-        if let Some(m) = self.mark.get_mut(idx) {
-            *m = 0;
+        let mut k = self.head.get(idx).copied().unwrap_or(NO_CROSS);
+        while let Some(c) = self.cross.get(k as usize) {
+            put(usize::from(c.s), key(c.x, c.dir));
+            k = c.next;
         }
-        if let Some(h) = self.head.get_mut(idx) {
-            *h = NO_CROSS;
+        let mut sum = ColumnSum::new();
+        for ((&ws, row), &n) in w.iter().zip(buf.iter_mut()).zip(cnt.iter()) {
+            merge_sort(row, n);
+            let items = row.iter().take(n).map(|&v| (v >> 2, if v & 3 == 0 { -1i8 } else { 1 }));
+            sum.row(ws, left, rule, items);
         }
-        if full || affine(lo, hi, rule) {
-            return None;
-        }
-        Some(total.saturating_mul(FULL).checked_div(ONE.saturating_mul(SUB_ROWS as i64)).unwrap_or(0))
+        sum
     }
 
     /// 交わりのない画素が、左の境の巻き数 `w` だけで規則の線形な区間をまたぐなら、副走査線ごとに規則を当てた被覆。
@@ -792,6 +835,75 @@ impl<'b> SubRows<'b> {
         }
         let n = w.iter().fold(0i64, |n, &x| n.saturating_add(i64::from(inside(x, rule))));
         Some(n.saturating_mul(FULL).checked_div(SUB_ROWS as i64).unwrap_or(0))
+    }
+}
+
+/// 列 1 つの、画素の中の巻き数の幅（左の境と、交わりごとの値）と、副走査線ごとに規則を当てた被覆の和。
+struct ColumnSum {
+    lo: i64,
+    hi: i64,
+    total: i64,
+}
+
+impl ColumnSum {
+    fn new() -> ColumnSum {
+        ColumnSum { lo: i64::MAX, hi: i64::MIN, total: 0 }
+    }
+
+    /// 副走査線 1 本：左の境の巻き数 `ws` と、x の順に並んだ交わり（x と向き）。
+    fn row(&mut self, ws: i64, left: i64, rule: FillRule, items: impl Iterator<Item = (i64, i8)>) {
+        let inside = |w: i64| i64::from(inside(w, rule));
+        let right = left.saturating_add(ONE);
+        let (mut wc, mut xp) = (ws, left);
+        self.lo = self.lo.min(wc);
+        self.hi = self.hi.max(wc);
+        for (x, d) in items {
+            let x = x.max(xp).min(right);
+            self.total = self.total.saturating_add(inside(wc).saturating_mul(x.saturating_sub(xp)));
+            xp = x;
+            wc = wc.saturating_add(i64::from(d));
+            self.lo = self.lo.min(wc);
+            self.hi = self.hi.max(wc);
+        }
+        self.total = self.total.saturating_add(inside(wc).saturating_mul(right.saturating_sub(xp)));
+    }
+}
+
+/// 並び `row` の頭の `n` 個を小さい順に並べる（幅を倍にしていく併合。長さ m で m × ⌈log₂ m⌉ 回の比べと写し）。
+fn merge_sort(row: &mut [i64; SUB_MAX_CROSS], n: usize) {
+    let mut work = [0i64; SUB_MAX_CROSS];
+    let n = n.min(SUB_MAX_CROSS);
+    let mut width = 1usize;
+    while width < n {
+        let mut at = 0usize;
+        while at < n {
+            let mid = at.saturating_add(width).min(n);
+            let end = mid.saturating_add(width).min(n);
+            let (mut i, mut j) = (at, mid);
+            for slot in work.iter_mut().take(end).skip(at) {
+                let (a, b) = (row.get(i).filter(|_| i < mid), row.get(j).filter(|_| j < end));
+                *slot = match (a, b) {
+                    (Some(&a), Some(&b)) if b < a => {
+                        j = j.saturating_add(1);
+                        b
+                    }
+                    (Some(&a), _) => {
+                        i = i.saturating_add(1);
+                        a
+                    }
+                    (None, Some(&b)) => {
+                        j = j.saturating_add(1);
+                        b
+                    }
+                    (None, None) => 0,
+                };
+            }
+            at = end;
+        }
+        for (r, v) in row.iter_mut().zip(work.iter()).take(n) {
+            *r = *v;
+        }
+        width = width.saturating_mul(2);
     }
 }
 
@@ -950,8 +1062,9 @@ pub(crate) fn fill_region(
                 let col = x0.saturating_add(i64::try_from(idx).unwrap_or(0)).saturating_sub(1);
                 let cov = if marked {
                     // 回る前に上限を払う（後払いにしない。単位 2 の 7 回目のレビュー）
-                    spay.steps(scan.subs.column_bound(idx))?;
-                    let exact = scan.subs.sweep_column(idx, col.saturating_mul(ONE), &mut w, rule);
+                    let (bound, most) = scan.subs.column_bound(idx);
+                    spay.steps(bound)?;
+                    let exact = scan.subs.sweep_column(idx, most, col.saturating_mul(ONE), &mut w, rule);
                     uniform = SubRows::uniform(&w, rule);
                     if idx == 0 { 0 } else { exact.unwrap_or_else(|| value(acc, a)) }
                 } else if idx == 0 {

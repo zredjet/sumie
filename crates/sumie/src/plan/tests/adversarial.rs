@@ -950,8 +950,8 @@ fn draws_regions(t: &Tree, scale: f64) {
 }
 
 /// 単位 2 の 7 回目のレビュー：同じ矩形を何度も書いたパスと、細い縦線の密な格子を、見積もりを上限にして全体と範囲で描ける
-/// （欄に入らない副走査線の交わりの push を 2 度払い、5 度書いた矩形で断っていた）。2〜8 度書いた矩形の縦の縁は 1 度の
-/// ときと同じ濃さ（欄と並びを使う厳密な被覆）。9 度以上は面積の被覆に戻る（断らない）。
+/// （欄に入らない副走査線の交わりの push を 2 度払い、5 度書いた矩形で断っていた）。128 度まで書いた矩形の縦の縁は 1 度の
+/// ときと同じ濃さ（交わりを並べた被覆。ADR-262）。129 度からは面積の被覆に戻る（断らない）。
 #[test]
 fn many_crossings_stay_within_the_estimate() {
     let copies = |n: usize| {
@@ -974,10 +974,11 @@ fn many_crossings_stay_within_the_estimate() {
         (px[((50 * w + 10) * 4 + 3) as usize], px[((50 * w + 30) * 4 + 3) as usize])
     };
     let one = edges(&copies(1));
-    for n in [2, 4, 5, 6, 8] {
+    for n in [2, 4, 5, 6, 8, 9, 10, 17, 64, 127, 128] {
         assert_eq!(edges(&copies(n)), one, "{n} 度書いた矩形");
     }
-    for n in [5, 6, 9, 12] {
+    assert_eq!(edges(&copies(129)), (255, 255), "上限を超えて書いた矩形");
+    for n in [5, 6, 9, 12, 128, 129, 300] {
         let t = copies(n);
         let _ = edges(&t);
         for scale in [0.5, 1.0, 3.0] {
@@ -999,7 +1000,8 @@ fn many_crossings_stay_within_the_estimate() {
     );
     let hatch = b.tree(80.0, 100.0);
     let _ = draw(&hatch, 1.0);
-    for scale in [0.5, 1.0, 2.0] {
+    // 縮めると、1 画素に 8〜130 本が入る
+    for scale in [0.031, 0.06, 0.125, 0.25, 0.5, 1.0, 2.0] {
         draws_regions(&hatch, scale);
     }
 }
