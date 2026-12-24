@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="200" fill="none" stroke="#000" stroke-width="2.4">
+  <!-- pathLength の倍は倍率 1 の粗い測りの長さで決まる：拡大した曲線では、1 周で終わる並びのあとに短い破線が始まり、始めの角がつながる（Chrome と同じ） -->
+  <g transform="scale(3)">
+    <path d="M12 4C14 9 19 13 19 17A7 7 0 0 1 5 17C5 13 10 9 12 4z" pathLength="100" stroke-dasharray="100 0"/>
+    <path d="M30 22V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H34z" pathLength="100" stroke-dasharray="90 10"/>
+    <path d="M56 22V6A16 16 0 0 1 72 22z" pathLength="100" stroke-dasharray="10 10" stroke="#a04020"/>
+    <path d="M84 22V6A16 16 0 0 1 100 22z" pathLength="360" stroke-dasharray="180 0" stroke-linecap="square" stroke-linejoin="bevel" stroke="#2060a0"/>
+  </g>
+  <!-- 倍率 1 と縮小と、直線だけの形では、つながらない -->
+  <g stroke-width="8">
+    <path d="M20 140V90A50 50 0 0 1 70 140z" pathLength="100" stroke-dasharray="100 0"/>
+    <path d="M1000 1400V900A500 500 0 0 1 1500 1400z" pathLength="100" stroke-dasharray="90 10" stroke-width="80" transform="scale(.1)"/>
+    <path d="M60 50V30H80V50z" pathLength="100" stroke-dasharray="100 0" stroke-width="3" transform="translate(20 10) scale(2.6)"/>
+  </g>
+  <!-- 閉じの線分を落とす境は、回す前の x と y の差に、変形の列の長さの大きい方を掛けて見る -->
+  <g stroke="#208040" stroke-width="6">
+    <path d="M0 -20l17 34h-34L0 -19.999925z" transform="translate(270 120) rotate(45) scale(.8)"/>
+    <path d="M0 -20l17 34h-34L0 -19.9999z" transform="translate(320 120) rotate(45) scale(.8)"/>
+    <path d="M0 -20l17 34h-34L0 -19.99992z" transform="translate(270 170) scale(1 .4) rotate(45)"/>
+  </g>
+  <!-- 行って戻る線の始めの折り返しと、始め・途中の短い線分 -->
+  <path d="M4.3 11.2l10.3 -3.6l-10.3 3.6z" stroke-width="3" stroke-dasharray="12 3" transform="translate(300 150) scale(2.25)"/>
+  <path d="M20 160v.0000001L80 170h.00005L40 190z" stroke-width="5" stroke-linecap="square" stroke-dasharray="0 5 1000 7"/>
+</svg>
