@@ -88,6 +88,8 @@ pub struct TextCell {
     pub varied: bool,
     pub unit: f64,
     pub glyphs: u32,
+    /// 書体の持たない字の字形（`.notdef`）があるか
+    pub missing: bool,
     /// 使った画面への倍率（幅を切り上げる単位）
     pub scale: f64,
     /// 1 em の大きさ（ユーザー単位）と、画面の px のもの
@@ -350,7 +352,7 @@ fn show_cells(
             (tracks, within) = (0, c.run);
         }
         let (mut glyph, mut offset) = (None, [0.0; 2]);
-        let (before, mut count) = (tracks, 0u32);
+        let (before, mut count, mut missing) = (tracks, 0u32, false);
         let unit = look.size / f64::from(run.em);
         // まとまりの字形は、まとまりの順に続いて並ぶ
         while let Some(g) = glyphs.next_if(|g| {
@@ -364,6 +366,7 @@ fn show_cells(
             }
             tracks = tracks.saturating_add(u32::from(s.flags & glyph_flags::TRACKED != 0));
             count = count.saturating_add(1);
+            missing |= s.flags & (glyph_flags::MISSING | glyph_flags::BLANK) == glyph_flags::MISSING;
         }
         out(TextCell {
             chars: [c.chars.from, c.chars.to],
@@ -385,6 +388,7 @@ fn show_cells(
             varied: run.coords.0 != 0,
             unit,
             glyphs: count,
+            missing,
             scale: look.scale,
             size: look.size,
             px: look.px,

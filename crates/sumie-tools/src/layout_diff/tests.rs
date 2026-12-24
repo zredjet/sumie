@@ -2,8 +2,11 @@
 
 use super::*;
 
+/// 並べ方の曲げ方。
+type Bend = dyn Fn(&mut [TextCell], &Walked);
+
 /// DOM の答えの代わり：sumie の並べ方を `bend` で曲げ、Chrome と同じ丸めをしたもの。ハングルは、渡していない書体で描いたことにする。
-fn drawn(fonts: &Fonts, s: &Sample, bend: &dyn Fn(&mut [TextCell], &Walked)) -> DomText {
+fn drawn(fonts: &Fonts, s: &Sample, bend: &Bend) -> DomText {
     let w = s.walk().unwrap();
     let mut cells = lay(fonts, &w, s.matrix).unwrap();
     bend(&mut cells, &w);
@@ -47,33 +50,39 @@ fn read(matrix: [f64; 4], text: &str) -> Sample {
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><g transform=\"matrix({a} {b} {c} {d} 0 0)\">{text}</g></svg>"
     );
+    read_file(&svg).unwrap()
+}
+
+/// SVG を 1 つの `text` として読む。
+fn read_file(svg: &str) -> Result<Sample, String> {
     let dir = std::env::temp_dir().join(format!("sumie-layout-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let name = svg.bytes().fold(0u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     let file = dir.join(format!("{name:x}.svg"));
     std::fs::write(&file, svg).unwrap();
-    let mut all = read_svg(&file).unwrap();
+    let all = read_svg(&file);
     let _ = std::fs::remove_file(&file);
+    let mut all = all?;
     assert_eq!(all.len(), 1);
-    all.remove(0)
+    Ok(all.remove(0))
 }
 
-/// 答え合わせの理由と、測り直しまで済ませたあとに残った文の数・[`Dug::bare`]。
-fn settle(fonts: &Fonts, s: &Sample, bend: &dyn Fn(&mut [TextCell], &Walked)) -> (Option<Reason>, usize, usize) {
+/// 答え合わせの理由と、測り直しまで済ませたあとに残った文の数・[`Dug::fixed`]。
+fn settle(fonts: &Fonts, s: &Sample, bend: &Bend) -> (Option<Reason>, usize, usize) {
     let d = drawn(fonts, s, bend);
     let (reason, v) = match judge(fonts, s, &d).unwrap() {
         Verdict::Near(..) => return (None, 0, 0),
         Verdict::Bad(..) => return (None, 1, 0),
         Verdict::Known(reason, v) => (reason, v),
     };
-    let first = Retry { s: s.clone(), done: Vec::new(), bare: false };
+    let first = Retry::new(s);
     match step(fonts, &first, &d, reason, v).unwrap() {
         Next::Fine => (Some(reason), 0, 0),
         Next::Stuck => (Some(reason), 1, 0),
         Next::Again(next) => {
             let mut measure = |list: &[&Sample]| Ok(list.iter().map(|s| drawn(fonts, s, bend)).collect());
             let dug = dig(fonts, vec![*next], &mut measure).unwrap();
-            (Some(reason), dug.left.len(), dug.bare)
+            (Some(reason), dug.left.len(), dug.fixed)
         }
     }
 }
@@ -162,9 +171,152 @@ fn a_wide_difference_of_the_reason_itself_is_settled() {
             c.to += by;
         }
     };
-    let (reason, left, bare) = settle(&fonts, &s, &other);
-    assert_eq!((reason, left), (Some(Reason::Fallback), 0));
-    assert!(bare == 1, "抜く字が分からないので、字を n にして確かめる");
+    assert_eq!(settle(&fonts, &s, &other), (Some(Reason::Fallback), 0, 0));
+}
+
+/// 量で決めていない理由は、1 px 以上の違いを、そのまま通さない。決めた理由も、1 px からは測り直す。
+#[test]
+fn every_reason_is_followed_up() {
+    let fonts = Fonts::embedded().unwrap();
+    // 縦と横の伸びが違えば、大きい方で見る（平均の倍率では 11.3 倍）
+    for matrix in [ONE, [16.0, 0.0, 0.0, 0.1], [0.0, 16.0, 0.1, 0.0]] {
+        let s = read(matrix, "<text x=\"2\" y=\"20\" font-size=\"20\" font-family=\"'Noto Mono'\">n</text>");
+        let d = drawn(&fonts, &s, &as_is);
+        let px = on_screen(matrix);
+        let fine = |reason, v: f64| matches!(step(&fonts, &Retry::new(&s), &d, reason, v / px).unwrap(), Next::Fine);
+        for reason in [Reason::Shifted, Reason::Pulled, Reason::Renumbered, Reason::Veiled, Reason::Foreign] {
+            assert!(!fine(reason, 0.5) && !fine(reason, 1.01), "{reason:?}");
+        }
+        for reason in [Reason::Varied, Reason::Halved, Reason::Fallback, Reason::Colored, Reason::Adjusted] {
+            assert!(fine(reason, 0.99) && !fine(reason, 1.01), "{reason:?}");
+        }
+    }
+    assert!((on_screen([16.0, 0.0, 0.0, 0.1]) - 16.0).abs() < 1e-9);
+    assert!((on_screen([3.0, 4.0, -8.0, 6.0]) - 10.0).abs() < 1e-9);
+    // 斜めの変形：黄金比
+    assert!((on_screen([1.0, 0.0, 1.0, 1.0]) - (1.0 + 5.0f64.sqrt()) / 2.0).abs() < 1e-9);
+}
+
+/// 理由の元を抜いても、記号・合字・見えない字・縮めた大文字・`font-size-adjust`・節の境の決まりは残り、その間違いが見つかる。
+#[test]
+fn the_rules_survive_the_retest() {
+    let fonts = Fonts::embedded().unwrap();
+    // 字 `of` より後ろの字を、ずらす
+    fn after(of: char, by: f64) -> Box<Bend> {
+        Box::new(move |cells, w| {
+            let from = w.chars.iter().position(|&c| c == of).map_or(u32::MAX, |i| i as u32);
+            cells.iter_mut().filter(|c| c.chars[0] > from).for_each(|c| c.origin[0] += by);
+        })
+    }
+    let each_cell = |change: fn(&TextCell) -> f64| -> Box<Bend> {
+        Box::new(move |cells, _| {
+            let mut by = 0.0;
+            for c in cells {
+                c.origin[0] += by;
+                by += change(c);
+            }
+        })
+    };
+    let latin = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\"";
+    let list = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono','Noto Sans','Mplus 1p'\"";
+    let liga = "style=\"font-family:'Mplus 1p';font-variant-ligatures:common-ligatures\"";
+    let caps = "style=\"font-variant-caps:small-caps\" letter-spacing=\"6\"";
+    let adjust = "style=\"font-size-adjust:0.6\" letter-spacing=\"6\"";
+    let cases = [
+        (Reason::Fallback, format!("{latin}>AV\u{d55c}a\u{a0}b c</text>"), after('\u{a0}', 9.0)),
+        (Reason::Fallback, format!("{latin}>\u{d55c}\u{ae00}n\u{200b}nn</text>"), after('\u{200b}', 6.0)),
+        (Reason::Fallback, format!("{latin}>AV\u{d55c}<tspan {liga}>fixyz</tspan></text>"), after('x', 9.0)),
+        (
+            Reason::Fallback,
+            format!("{latin} {caps}>AV\u{d55c}ab</text>"),
+            each_cell(|c| f64::from(u8::from(c.small)) * 6.0),
+        ),
+        (Reason::Adjusted, format!("{list} {adjust}>AV\u{3042}Toabcde</text>"), each_cell(|c| (c.grow - 1.0) * 6.0)),
+        (Reason::Veiled, format!("{latin} {caps}>a\u{200c}bn\u{200b}nn</text>"), after('\u{200b}', 6.0)),
+        (Reason::Foreign, format!("{list}>a\u{3099}be\u{323}cd</text>"), after('\u{323}', 12.0)),
+    ];
+    for (reason, text, bend) in cases {
+        let s = read(ONE, &text);
+        let (found, left, _) = settle(&fonts, &s, &bend);
+        assert_eq!((found, left), (Some(reason), 1), "{text}");
+    }
+}
+
+/// 送りの丸め方の違いを許す理由は、どれも、縦のずれを許さない。横に大きく伸ばした文でも。
+#[test]
+fn no_allowance_covers_a_shift_across_the_line() {
+    let mut fonts = Fonts::embedded().unwrap();
+    fonts.paired.fill(true);
+    let big = [16.0, 0.0, 0.0, 16.0];
+    let cases = [
+        // カーニングの半単位（200 px の字で 0.1）
+        (big, "font-size=\"200\" font-family=\"'Noto Sans'\">nnnnn".to_string(), 0.05),
+        // 2 つ目からの書体の倍率（量に上限がない）
+        (
+            ONE,
+            "font-size=\"20\" font-family=\"'Noto Mono','Mplus 1p'\" style=\"font-size-adjust:0.6\">AV\u{3042}".into(),
+            0.5,
+        ),
+        // 横の伸びで広がる、単精度の誤差（300 倍で 0.08）
+        (
+            big,
+            "font-size=\"6\" font-family=\"'Noto Sans'\" textLength=\"500\" lengthAdjust=\"spacingAndGlyphs\">i".into(),
+            1.05 / 16.0,
+        ),
+    ];
+    for (matrix, text, by) in cases {
+        let s = read(matrix, &format!("<text x=\"2\" y=\"20\" {text}</text>"));
+        assert_eq!(settle(&fonts, &s, &as_is), (None, 0, 0), "{text}");
+        let down = move |cells: &mut [TextCell], _: &Walked| cells.iter_mut().for_each(|c| c.origin[1] += by);
+        assert_eq!(settle(&fonts, &s, &down), (None, 1, 0), "{text}");
+    }
+}
+
+/// 回した文の、見えない U+200C を、Chrome の DOM が回さずに次のかけらの頭に置くのは、違いに数えない。縦に離れていれば数える。
+#[test]
+fn an_upright_joiner_in_a_turned_text_is_the_same() {
+    let fonts = Fonts::embedded().unwrap();
+    let head = "<text x=\"9\" y=\"40\" rotate=\"30\" font-size=\"20\" font-family=\"'Noto Mono'\"";
+    let s = read(ONE, &format!("{head}>ab\u{200c}cd</text>"));
+    let mut d = drawn(&fonts, &s, &as_is);
+    let next = d.chars[3].start;
+    (d.chars[2].start, d.chars[2].end, d.chars[2].rotation) = (next, next, 0.0);
+    assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Near(..)));
+    (d.chars[2].start[1], d.chars[2].end[1]) = (next[1] + 0.05, next[1] + 0.05);
+    assert!(matches!(judge(&fonts, &s, &d).unwrap(), Verdict::Bad(..)));
+}
+
+/// `text` にかかる変形は、先祖のものも `viewBox` の倍率も、全部読む。
+#[test]
+fn every_transform_above_the_text_is_read() {
+    let svg =
+        |head: &str, body: &str| read_file(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\" {head}>{body}</svg>"));
+    let text = "<text font-size=\"20\">A</text>";
+    let nested = format!("<g transform=\"scale(2)\"><g><g transform=\"translate(3 4) scale(3 1)\">{text}</g></g></g>");
+    let sized = "width=\"2000\" height=\"1000\" viewBox=\"0 0 125 125\"";
+    let cases = [
+        (svg("", text), ONE),
+        (svg("", &nested), [6.0, 0.0, 0.0, 2.0]),
+        (svg("", "<text transform=\"scale(16)\">A</text>"), [16.0, 0.0, 0.0, 16.0]),
+        (svg(sized, &nested), [48.0, 0.0, 0.0, 16.0]),
+        (svg(&format!("{sized} preserveAspectRatio=\"none\""), text), [16.0, 0.0, 0.0, 8.0]),
+        (svg(&format!("{sized} preserveAspectRatio=\"xMinYMin slice\""), text), [16.0, 0.0, 0.0, 16.0]),
+        (svg("viewBox=\"0 0 125 125\"", text), ONE),
+    ];
+    for (s, matrix) in cases {
+        let s = s.unwrap();
+        assert_eq!(s.matrix, matrix, "{}", s.svg());
+        // 印字した文も、同じ変形で読める
+        let again = read_file(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", s.svg())).unwrap();
+        assert_eq!((again.matrix, again.svg()), (matrix, s.svg()));
+    }
+    let refused = [
+        svg("width=\"50%\" viewBox=\"0 0 9 9\"", text),
+        svg("", "<text style=\"transform:scale(2)\">A</text>"),
+        svg("", &format!("<g text-rendering=\"optimizeSpeed\">{text}</g>")),
+        svg("xml:lang=\"ja\"", text),
+    ];
+    assert!(refused.iter().all(Result::is_err), "{refused:?}");
 }
 
 /// 数でない位置と `textLength` は、書いてあるまま写り、並べ方も同じ。
