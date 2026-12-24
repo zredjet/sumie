@@ -1160,14 +1160,14 @@ pub(crate) fn dash_polyline(
                 (a, b)
             }
         };
-        let seg = if skip.is_some() {
-            walked = Some(b);
-            dash_seg_len(dashes.metric, a, b)
+        // 弦の本当の終わり：閉じの弦のあとに落とした線分があれば、その始めの点
+        let to = if skip.is_none() && k.saturating_add(1) == np {
+            skips.peek().filter(|s| s.at == np as u64).map_or(b, |s| s.a)
         } else {
-            // 閉じの弦のあとに落とした線分があれば、その始めの点まで
-            let to = skips.peek().filter(|s| k.saturating_add(1) == np && s.at == np as u64).map_or(b, |s| s.a);
-            dash_seg_len(dashes.metric, walked.take().unwrap_or(a), to)
+            b
         };
+        let seg = dash_seg_len(dashes.metric, if skip.is_some() { a } else { walked.unwrap_or(a) }, to);
+        walked = skip.map(|_| b);
         if !seg.is_finite() {
             break;
         }
@@ -1337,7 +1337,7 @@ pub(crate) fn dash_polyline(
             match (from, direction(a, b)) {
                 // 角のすぐ手前で始まった部分は、次の弦から始め直す（部分パスの頭からの弦が短いのは、ごく小さい曲線だけで、
                 // 落とさない）
-                (Some(p), Some(d)) if !curved && line.wide && (k > 0 || p != first) && dashes.is_near(p, b) => {
+                (Some(p), Some(d)) if !curved && line.wide && (k > 0 || p != first) && dashes.is_near(p, to) => {
                     loose = Some((d, b))
                 }
                 _ => buf.push_flag(b, line.flag_at(ring_next(k, np)))?,

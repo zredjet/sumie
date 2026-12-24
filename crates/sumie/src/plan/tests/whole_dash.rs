@@ -459,6 +459,12 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     let (d, plain) = ("M14 14h24v32l-24 0l.00004 -32z", "M14 14h24v32h-24z");
     assert!(furthest(&of(d, "5"), &of(plain, "5.00004")) <= 4);
     assert!(furthest(&of(d, "5"), &of(plain, "5")) > 200);
+    // 閉じの弦の長さは、落とした閉じの線分の始めまで：周が 11 周期 ＋ 2 のまま変わらず、終わりに点が出ない（行き過ぎて戻る
+    // 閉じの線分では、周が伸びて出る）
+    let end = |d: &str| path(d, &format!("{} stroke-dashoffset=\"8\"", caps("square", "7 3")), "");
+    let [same, over, whole] =
+        ["M14 14h24v32h-24v-31.99995z", "M14 14h24v32h-24v-32.00005z", "M14 14h24v32h-24z"].map(end);
+    assert!(furthest(&same, &whole) <= 4 && furthest(&over, &whole) > 200);
     // 落とした閉じの線分の手前で終わる破線でも、始めと終わりの端は 1 本の破線に入る形と同じ
     let ring = "M60 30a.05 .05 0 0 1 .05 .05V70H30L59.99996 30z";
     let long = |dash: &str| path(ring, &format!("stroke-width=\"20\" stroke-dasharray=\"{dash}\""), "");
