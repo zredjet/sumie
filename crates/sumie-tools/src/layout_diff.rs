@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use resvg::usvg::roxmltree::{Document, Node};
-use sumie::fuzzing::{TextCell, font_face_info, font_names, unicode_clusters};
+use sumie::fuzzing::{TextCell, font_face_info, font_names, unicode_clusters, unicode_describe};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, GenericFamilies, StyleDefaults};
 use sumie_testkit::chacha::ChaCha;
 
@@ -1026,6 +1026,9 @@ enum Reason {
     /// 見えない字（U+200B・U+200C）だけを、Chrome は別の区切りにするので、前後のカーニングと合字が切れる：縮めた大文字の小文字の後ろ（縮めない）と、
     /// 主な書体が持たない字の後ろ（主な書体で描く）。どちらも既知の差（ADR-249）
     Veiled,
+    /// 前の字と文字の種類が違う、前の字に付く字（ラテンの字の後ろの、タイ文字やミャンマー文字の記号）：Chrome はその前で組みを切り、sumie は切らない
+    /// （既知の差。ADR-249 (4)）
+    Foreign,
     /// 並びの書体が持たない字（プロポーショナルにした全角空白も）を、違う書体で補った（システムの書体だけ。選び方の照らしは `font-pick`・`shape-diff`）
     Fallback,
     /// 色の表（`COLR`）を持つウェブの書体は、Chrome が文字の大きさ（画面の px）を 1/64 px に切り捨てて送りを決める（システムの書体では起きない）
@@ -1319,6 +1322,11 @@ fn relieve(fonts: &Fonts, mut s: Sample) -> Result<Sample, String> {
 
 /// 文から、まとまり `cells` の字（空白のほか）を抜く。
 fn drop_cells(root: &mut Elem, w: &Walked, cells: &[TextCell]) {
+    drop_chars(root, w, cells.iter().flat_map(|c| c.chars[0]..c.chars[1]));
+}
+
+/// 文から、番号 `chars` の字（空白のほか）を抜く。
+fn drop_chars(root: &mut Elem, w: &Walked, chars: impl Iterator<Item = u32>) {
     /// 空白でない字を頭から数えて、`gone` にある番号の字を抜く。
     fn go(e: &mut Elem, gone: &[usize], at: &mut usize) {
         for k in &mut e.kids {
@@ -1332,8 +1340,34 @@ fn drop_cells(root: &mut Elem, w: &Walked, cells: &[TextCell]) {
         }
     }
     let count = |i: u32| w.chars[..=i as usize].iter().filter(|&&c| c != ' ').count();
-    let gone: Vec<usize> = cells.iter().flat_map(|c| c.chars[0]..c.chars[1]).map(count).collect();
+    let gone: Vec<usize> = chars.map(count).collect();
     go(root, &gone, &mut 0);
+}
+
+/// 字の文字の種類（Script_Extensions）。決まった種類のない字（共通・受け継ぐ）では空。
+fn scripts(c: char) -> Vec<[u8; 4]> {
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    unicode_describe(c, &mut |bytes| out.push(bytes.to_vec()));
+    // 分類・結合の順・種類・種類の数・種類の並び
+    let count = usize::from(out[3][0]);
+    let tags = out[4..4 + count].iter().filter_map(|t| t.as_slice().try_into().ok());
+    tags.filter(|t| !matches!(t, b"Zyyy" | b"Zinh")).collect()
+}
+
+/// 前の字に付くのに、その前の（種類の決まった）字と文字の種類が違う字。
+fn foreign(w: &Walked) -> Vec<bool> {
+    let mut out = vec![true; w.chars.len()];
+    // 数えない口なので、誤りにはならない
+    let _ = unicode_clusters(&w.chars, &mut |at, _| out[at as usize] = false);
+    let mut last: Vec<[u8; 4]> = Vec::new();
+    for (i, on) in out.iter_mut().enumerate() {
+        let own = scripts(w.chars[i]);
+        *on = *on && !own.is_empty() && !last.is_empty() && !own.iter().any(|t| last.contains(t));
+        if !own.is_empty() && !*on {
+            last = own;
+        }
+    }
+    out
 }
 
 /// 要素とその中の要素の全部に、`change` をかける。
@@ -1366,6 +1400,11 @@ fn without(fonts: &Fonts, s: &Sample, d: &DomText, reason: Reason, v: f64) -> Re
                     }
                 }
             });
+        }
+        Reason::Foreign => {
+            let w = s.walk()?;
+            let marks = foreign(&w);
+            drop_chars(&mut out.root, &w, (0..w.chars.len() as u32).filter(|&i| marks[i as usize]));
         }
         Reason::Adjusted if wide => each(&mut out.root, &|e| e.css.retain(|c| c.0 != "font-size-adjust")),
         // 許す量は、`textLength` の長さの比と伸びで広がる
@@ -1582,6 +1621,9 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     let small = (1..w.chars.len()).any(|i| hidden(w.chars[i]) && lower(i - 1));
     if small || (more > 0 && more <= count) {
         return Ok(Verdict::Known(Reason::Veiled, v));
+    }
+    if foreign(w).contains(&true) {
+        return Ok(Verdict::Known(Reason::Foreign, v));
     }
     // 全角空白をプロポーショナルにする値：Chrome は、替わった字形を使わず、主な書体に戻って 1 em で描く（`system-ui` なら `trak` も付く）。使った書体の
     // 集まりは、ほかの字があると同じになる
@@ -1933,6 +1975,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         todo.push((next, done));
                         continue;
                     }
+                    // 長さの指定がなければ、許す量は広がらない
+                    None if matches!(r, Reason::Halved | Reason::Varied | Reason::Colored) => continue,
                     None if !done.contains(&r) || v * matrix_scale(s.matrix) < WIDE => continue,
                     _ => (v, 0),
                 },
