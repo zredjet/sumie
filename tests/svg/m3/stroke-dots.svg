@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="336" height="240" fill="none" stroke="#000" stroke-width="16">
+  <!-- 長さ 0 の点の端が、同じパスのほかの線と重なる所も塗る（点の輪は線の外形と同じ向き。逆なら重なりが白く抜ける） -->
+  <g stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 20H80M50 20h0"/>
+    <path d="M80 50H20M50 50z"/>
+    <path d="M20 80H80V110H20ZM50 84h0M80 95h0"/>
+    <path d="M20 160L50 130L80 160M50 134h0M35 145h0M42 138h0"/>
+    <path d="M20 200C40 170 60 230 80 200M50 200c0 0 0 0 0 0"/>
+  </g>
+  <g stroke-linecap="square" transform="translate(80 0)">
+    <path d="M20 20H80M50 20h0"/>
+    <path d="M80 50H20M50 50z"/>
+    <path d="M20 80H80V110H20ZM50 84h0M80 95h0" stroke-linejoin="bevel"/>
+    <path d="M20 160L50 130L80 160M50 134h0M35 145h0M42 138h0"/>
+    <path d="M20 200C40 170 60 230 80 200M50 200c0 0 0 0 0 0"/>
+  </g>
+  <!-- 長さ 0 の線の部分のある破線 -->
+  <g transform="translate(160 0)" stroke="#2060a0">
+    <path d="M20 20H80" stroke-linecap="round" stroke-dasharray="4 0 0 8"/>
+    <path d="M20 50H80" stroke-linecap="square" stroke-dasharray="0 6 6 0"/>
+    <path d="M20 80H80V110H20Z" stroke-linecap="round" stroke-dasharray="12 6 0 6"/>
+    <path d="M20 160L50 130L80 160" stroke-linecap="round" stroke-dasharray="0 5"/>
+    <path d="M20 200H80" stroke-linecap="square" stroke-dasharray="0 10"/>
+  </g>
+  <!-- 裏返し・縦横の違う倍率・non-scaling-stroke・点どうし・塗りつき -->
+  <g stroke="#a04020" stroke-linecap="round" transform="translate(14 0)">
+    <path d="M20 20H80M50 20h0" transform="translate(320 0) scale(-1 1)"/>
+    <path d="M10 25H40M25 25h0" transform="translate(240 0) scale(1.5 2)" stroke-width="6"/>
+    <path d="M10 45H40M25 45h0" transform="translate(240 0) scale(-1.5 2) translate(-50 0)" vector-effect="non-scaling-stroke"/>
+    <path d="M285 130h0M292 130h0M285 130h0"/>
+    <path d="M260 160H300V200ZM280 162h0M300 180h0" fill="#f0c040"/>
+  </g>
+</svg>
