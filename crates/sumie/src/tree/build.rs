@@ -942,6 +942,13 @@ const VALL_REL: u8 = 2;
 /// [`Open::vall`] の印：部分木（自分は除く）に filter か mask を掛けた要素がある（Chrome の見える矩形は filter で広がり、mask で
 /// 丸めの段が増える。照明の中身の箱を決められないものにする。feImage の型紙は読まない。M4 の単位 E2d）。
 const VALL_LAYER: u8 = 4;
+/// [`Open::vall`] の印（外接矩形の要る所だけ。親へ伝えるかは [`pass_box`] が決める）：箱のある子がある・箱を計算し直すきっかけの子が
+/// ある・箱を持たない要素（`display: contents`）。
+const VALL_BOXED: u8 = 8;
+const VALL_TOUCHED: u8 = 16;
+const VALL_THROUGH: u8 = 32;
+/// 上の 3 つ。
+const VALL_BOX: u8 = VALL_BOXED | VALL_TOUCHED | VALL_THROUGH;
 
 impl Open {
     fn new(item: &WalkItem, group: u32, owner: u32, kind: u8) -> Open {
@@ -965,7 +972,7 @@ impl Open {
             vsupp: 0,
             held: 0,
             filt: 0,
-            vall: 0,
+            vall: if item.contents { VALL_THROUGH } else { 0 },
             filters: [0; 2],
             ctm: item.ctm,
             ctm_children: item.ctm_children,
@@ -1359,6 +1366,44 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
 fn open_apart(out: &mut Out<'_>, o: Open) -> Result<(), Error> {
     out.open.push(o)?;
     if out.lit.need > 0 { lit::apart(out) } else { Ok(()) }
+}
+
+/// 閉じた要素 `o` に外接矩形があるか（親の箱に足すか）。親 `p` に印を付ける。
+///
+/// Chrome は入れ物の箱を、きっかけになる子があるときだけ計算する：描く要素（形のないものも）・変形のある入れ物・箱が原点の点でない
+/// 入れ物。きっかけのない入れ物（原点の点だけの入れ物しかないもの）は、箱がないとみる。計算するときは、箱のある子を全部足す。
+fn pass_box(d: &Document<'_>, o: &Open, p: &mut Open) -> bool {
+    // 表示の領域の切り取りの群と、箱を持たない要素は、中の様子をそのまま伝える
+    if o.node == p.node || o.vall & VALL_THROUGH != 0 {
+        p.vall |= o.vall & (VALL_BOXED | VALL_TOUCHED);
+        return o.vall & VALL_BOXED != 0;
+    }
+    let drawn = d.xml.node(o.node).is_some_and(|n| {
+        n.ns == NS_SVG
+            && matches!(
+                n.local.of(d.input),
+                b"rect"
+                    | b"circle"
+                    | b"ellipse"
+                    | b"line"
+                    | b"polyline"
+                    | b"polygon"
+                    | b"path"
+                    | b"image"
+                    | b"text"
+                    | b"foreignObject"
+            )
+    });
+    let b = &o.bbox;
+    let origin = b.x0 == 0.0 && b.y0 == 0.0 && b.x1 == 0.0 && b.y1 == 0.0;
+    let boxed = o.vall & VALL_BOXED != 0 && (drawn || o.vall & VALL_TOUCHED != 0);
+    if drawn || o.ctm_children != p.ctm_children || boxed && !origin {
+        p.vall |= VALL_TOUCHED;
+    }
+    if boxed {
+        p.vall |= VALL_BOXED;
+    }
+    boxed
 }
 
 /// 開いた要素を 1 つ下ろす。群なら閉じる：中身のない群は消し、Chrome が畳む形（根の要素でなく、混ぜ方がなく、中身が塗りか
@@ -1756,7 +1801,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     if let Some(p) = out.open.last_mut() {
         // 外接矩形を親の子の座標系へ写して足す（型紙への道は伝えない。Chrome と同じく子の箱を写した和）。feImage の参照先の
         // 型紙の中は、見える矩形も同じに写して足す（M4 の単位 E1c）
-        let boxes = out.bbox_need > 0 && !o.bbox.is_empty();
+        let boxes = out.bbox_need > 0 && o.kind == 0 && pass_box(d, &o, p) && !o.bbox.is_empty();
         let visible = out.vbox_need > 0 && !o.vbox.is_empty();
         if o.kind == 0 && (boxes || visible) {
             budget.spend(cost::OP_STEP.saturating_mul(8))?;
@@ -1768,12 +1813,12 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
             if boxes {
                 // 写した箱が有限でなければ足さない（NaN・±∞ を木に入れない。その子は、描いても画面に写せない大きさ）
                 let b = map(o.bbox);
-                if b.is_finite() {
+                if b.all_finite() {
                     p.bbox = p.bbox.union(&b);
                 }
                 // 線の箱は、写したあとに面積のある（有限の）子の箱だけを足す（Chrome と同じ。塗りの箱は面積 0 も入れる。ADR-132）
                 let s = map(o.sbox);
-                if s.has_area() && s.is_finite() {
+                if s.has_area() && s.all_finite() {
                     p.sbox = p.sbox.union(&s);
                 }
             }
@@ -1781,7 +1826,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
                 // 写した箱が有限でなければ足せないので、型紙を見える矩形で切らない（1 回目のレビュー。変形が逆にできずに空に
                 // なった箱は、描くものがないので足さないだけ）
                 let v = map(o.vbox);
-                if v.is_finite() {
+                if v.all_finite() {
                     p.vbox = visible_union(p.vbox, v);
                 } else if !matches!(to, Some(None)) {
                     p.vall |= VALL_MARKER;
@@ -1800,7 +1845,7 @@ fn close_open(d: &Document<'_>, out: &mut Out<'_>, budget: &Budget<'_>) -> Resul
     if let Some(p) = out.open.last_mut() {
         // marker を付けた図形・% の長さがあることを、型紙の根まで伝える（M4 の単位 E1c）
         if o.kind == 0 {
-            p.vall |= o.vall;
+            p.vall |= o.vall & !VALL_BOX;
             if has_filter || (o.fx[1] != crate::xml::NONE && o.fx[1] != FX_DEAD) {
                 p.vall |= VALL_LAYER;
             }
@@ -3420,6 +3465,7 @@ fn image_bbox(out: &mut Out<'_>, view: Rect) {
     {
         if boxes {
             o.bbox = o.bbox.union(&view);
+            o.vall |= VALL_BOXED;
             o.sbox = o.sbox.union(&view);
         }
         // feImage の参照先の型紙の中の画像は、表示の領域が見える矩形（Chrome と同じ。M4 の単位 E1c）
@@ -3809,6 +3855,7 @@ fn shape_geometry(
             && [local_b.x0, local_b.y0, local_b.x1, local_b.y1].iter().all(|v| v.is_finite())
         {
             o.bbox = o.bbox.union(&local_b);
+            o.vall |= VALL_BOXED;
             if [sbox.x0, sbox.y0, sbox.x1, sbox.y1].iter().all(|v| v.is_finite()) {
                 o.sbox = o.sbox.union(&sbox);
             }

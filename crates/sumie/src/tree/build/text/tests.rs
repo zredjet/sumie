@@ -876,10 +876,34 @@ fn texts_without_area_reach_the_boxes_outside() {
             "<text x='30' y='20' font-size='0'>a</text><text x='120' y='95' font-size='0'>b</text>",
             [30.0, 20.0, 120.0, 95.0],
         ),
+        // 入れ物の箱は、描く要素・変形のある入れ物・箱が原点の点でない入れ物が直の子にあるときだけできる（Chrome 159 の絵から）
+        ("<g><text><tspan/></text></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g transform='translate(9)'><text><tspan/></text></g>", [9.0, 0.0, 100.0, 80.0]),
+        ("<g><g><text><tspan/></text></g></g>", alone),
+        ("<g><g><g><text><tspan/></text></g></g></g>", alone),
+        ("<g transform='scale(2)'><g><text><tspan/></text></g></g>", alone),
+        ("<g><g transform='scale(2)'><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g transform='scale(1)'><text><tspan/></text></g></g>", alone),
+        ("<g><svg width='70' height='70'><text><tspan/></text></svg></g>", alone),
+        ("<g><svg width='70' height='70' viewBox='0 0 35 35'><text><tspan/></text></svg></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><text><tspan/></text></g><rect x='70' y='60' width='9' height='9'/></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><text><tspan/></text></g><g/></g>", alone),
+        ("<g><g><text><tspan/></text></g><defs><path/></defs></g>", alone),
+        ("<g><g><text><tspan/></text></g><path/></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><text/><g><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g transform='scale(2)'/><g><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><text><tspan/></text></g><g><path/></g></g>", alone),
+        ("<g><g><text><tspan/></text></g><g display='contents'><path/></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><text><tspan/></text></g><g display='contents'/></g>", alone),
+        ("<g><g display='contents'><text><tspan/></text></g></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M0 0z'/></g></g>", alone),
+        ("<g><path d='M0 0z'/></g>", [0.0, 0.0, 100.0, 80.0]),
+        ("<g><g><path d='M30 30z'/></g></g>", [30.0, 30.0, 100.0, 80.0]),
     ] {
         assert_eq!(of(body, false), want, "{body}");
         let lined = body.replacen("<text", "<text stroke='red' stroke-width='9'", 1);
-        if !body.contains(">a\u{ad}") && !body.contains("\u{ad}a<") {
+        // 線の箱には、表示の領域の切り取りと、面積のある図形・字が入る
+        if !body.contains("<svg") && !body.contains(">a\u{ad}") && !body.contains("\u{ad}a<") {
             assert_eq!(of(&lined, true), alone, "{lined}");
         }
     }

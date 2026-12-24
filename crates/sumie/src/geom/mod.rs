@@ -452,7 +452,7 @@ impl Rect {
     }
 
     /// 4 辺がどれも有限か（空の箱は違う）。
-    pub(crate) fn is_finite(&self) -> bool {
+    pub(crate) fn all_finite(&self) -> bool {
         [self.x0, self.y0, self.x1, self.y1].iter().all(|x| x.is_finite())
     }
 

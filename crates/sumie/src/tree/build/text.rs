@@ -407,6 +407,7 @@ fn add_boxes(out: &mut Out<'_>, whole: &Rect, reach: f64) {
     let grown = Rect { x0: whole.x0 - reach, y0: whole.y0 - reach, x1: whole.x1 + reach, y1: whole.y1 + reach };
     if boxes {
         o.bbox = o.bbox.union(whole);
+        o.vall |= super::VALL_BOXED;
         if whole.has_area() && usable(&grown) {
             o.sbox = o.sbox.union(&grown);
         }
