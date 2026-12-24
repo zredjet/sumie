@@ -96,7 +96,7 @@ fn noto() -> FontSet {
 const STYLE: StyleDefaults<'static> = StyleDefaults {
     font_family: "Noto Sans",
     font_size: 10.0,
-    fallback: &["M PLUS 1p", "Noto Serif"],
+    fallback: &["Mplus 1p", "Noto Serif"],
     ..StyleDefaults::USVG
 };
 

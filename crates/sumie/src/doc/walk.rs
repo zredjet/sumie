@@ -280,11 +280,11 @@ pub(crate) fn walk_text(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, WalkOptions { build: true }, goals, budget, f)? else { return Ok(()) };
+    let mut w = Walker::start(d, WalkOptions { build: true }, goals, budget, f);
+    let Some(w) = w.as_mut().map_err(|e| *e)? else { return Ok(()) };
     let ids = TextIds::new();
     w.text = Some(TextStack { ids: &ids, levels: MVec::new(budget), out });
-    while w.step(f)? {}
-    Ok(())
+    w.go_through(f)
 }
 
 /// 文字の値の 1 段。
@@ -313,9 +313,9 @@ pub(crate) fn walk_with(
     f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let budget = budget_ref(budget);
-    let Some(mut w) = Walker::start(d, opts, &Goals::NONE, budget, f)? else { return Ok(()) };
-    while w.step(f)? {}
-    Ok(())
+    let mut w = Walker::start(d, opts, &Goals::NONE, budget, f);
+    let Some(w) = w.as_mut().map_err(|e| *e)? else { return Ok(()) };
+    w.go_through(f)
 }
 
 /// たどる途中の状態。
@@ -479,8 +479,29 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         }
     }
 
-    /// 次の要素を 1 つ見る（積み上げが空なら偽）。
-    fn step(&mut self, f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>) -> Result<bool, Error> {
+    /// 積み上げが空になるまで見る。
+    #[inline(never)]
+    fn go_through(&mut self, f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>) -> Result<(), Error> {
+        let mut late = None;
+        while self.step(f, &mut late)? {
+            if let Some((item, base)) = &late {
+                self.deliver(item, base, f)?;
+                if item.image_target {
+                    self.push_image(item.node)?;
+                }
+                late = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// 次の要素を 1 つ見る（積み上げが空なら偽）。木を作るときの `text` は `f` に渡さず、`late` に入れて返す：文字を組む段は深く積む
+    /// ので、この大きな枠の外で渡す（NFR-03）。中には降りないので、渡したあとにここですることは残っていない。
+    fn step(
+        &mut self,
+        f: &mut dyn FnMut(&WalkItem) -> Result<(), Error>,
+        late: &mut Option<(WalkItem, Base)>,
+    ) -> Result<bool, Error> {
         let budget = self.budget;
         let d = self.d;
         let doc = &d.xml;
@@ -539,7 +560,9 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let removed_in_use = in_use && !crate::css::matcher::kept_in_use_shadow(n, input);
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
-        let comp = self.computed_of(&top, next, &b)?;
+        // 大きな値は写さずに借りる（積み上げの枠を小さくする）
+        let comp = self.computed_of(&top, next, &b);
+        let comp = comp.as_ref().map_err(|e| *e)?;
         let local = n.local.of(input);
         let svg_ns = n.ns == NS_SVG;
         // use の参照先の symbol は表示の領域として描く（SVG 2 §5.5）
@@ -609,7 +632,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut rel_vp = false;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
         let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-            Ok(match attr_len(doc, input, n, name, &comp, &b, axis, budget)? {
+            Ok(match attr_len(doc, input, n, name, comp, &b, axis, budget)? {
                 Some(Some(v)) => v,
                 Some(None) => {
                     known_ctm = false;
@@ -637,14 +660,14 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             // 属性の % は CSS の x・y が上書きしても数える。置き場は上の計算した値のまま。E1c の 4 回目のレビュー。引くのは
             // 見積もりが use に数える x・y の 2 回）
             if self.opts.build && top.mode == MODE_IMAGE {
-                rel_vp = use_attr_relative(doc, input, n, &comp, &b, budget)?;
+                rel_vp = use_attr_relative(doc, input, n, comp, &b, budget)?;
             }
             ctm = ctm.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
             child_ctm = ctm;
         } else if svg_ns && (local == b"svg" || symbol_instance) {
             // 入れ子の svg：x・y・width・height（既定 100%）と viewBox。use の中の symbol は use の width・height が勝つ
             let use_node = if use_single { nodes.get(top.node as usize) } else { None };
-            let v = viewport_of(doc, input, n, use_node, &comp, &b, &ctm, clips, budget)?;
+            let v = viewport_of(doc, input, n, use_node, comp, &b, &ctm, clips, budget)?;
             child_ctm = v.child_ctm;
             if v.sized {
                 child_vp = v.child_vp;
@@ -796,7 +819,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut item = WalkItem {
             node: next,
             parent: top.node,
-            computed: comp,
+            computed: *comp,
             ctm,
             ctm_children: child_ctm,
             ctm_known: known_ctm,
@@ -828,15 +851,20 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             own.clip_url = crate::style::computed::CPaint::NONE;
             own.mask_url = crate::style::computed::CPaint::NONE;
         }
+        // `text` の中には降りない：中の要素は `doc::textflow` が見て、中に置いた型紙は使えず、中の要素を指す feImage は何も描かない
+        // （Chrome と同じ。M5 の単位 T）
+        if self.opts.build && svg_ns && local == b"text" {
+            *late = Some((item, b));
+            return Ok(true);
+        }
         self.deliver(&item, &b, f)?;
         // feImage の参照先：自分の部分木の段の下に、型紙の根としてもう 1 度見る段を積む（部分木を見終えてから見る。計算した値は
         // 文書の親の値を受け継ぎ、表示の領域も文書の位置のもの。変形は恒等から：祖先の変形は効かない。Chrome と同じ。M4 の単位 C2）
         if image_target {
-            self.push_image(&top, next)?;
+            self.push_image(next)?;
         }
-        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）。`text` の中にも降りない：中の要素は
-        // `doc::textflow` が見て、中に置いた型紙は使えず、中の要素を指す feImage は何も描かない（Chrome と同じ。M5 の単位 T）
-        if !descends || (self.opts.build && svg_ns && local == b"text") {
+        // 木を作るたどり方は、描く木に入らない要素の部分木に降りない（型紙とそこへの道を除く）
+        if !descends {
             return Ok(true);
         }
         // 型紙の根：中身は clipPath・mask の要素の座標系（clipPath の変形は objectBoundingBox の箱の外で、参照ごとに平らにする
@@ -886,7 +914,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             clips: if overflow_unsure { CLIPS_UNSURE } else { u8::from(clips) },
         };
         let expand = self.opts.build && rendered && svg_ns && local == b"use";
-        self.push_frame(&top, next, n.first_child, &comp, child, expand.then_some((context, cv_hidden)))?;
+        self.push_frame(&top, next, n.first_child, comp, child, expand.then_some((context, cv_hidden)))?;
         Ok(true)
     }
 
@@ -895,17 +923,21 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     fn computed_of(&self, top: &Frame, next: u32, base: &Base) -> Result<Computed, Error> {
         // use の中身は影の木の指定の値（ADR-114 (8)）
         let specs = self.d.styles.of_in(top.shadow, next);
-        let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, base, self.budget)?;
-        if self.opts.build && comp.filter.set != 0 {
-            filter_links(self.d, next, top.single == SINGLE_USE, &mut comp.filter, self.budget)?;
+        let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, base, self.budget);
+        if let Ok(c) = &mut comp
+            && self.opts.build
+            && c.filter.set != 0
+        {
+            filter_links(self.d, next, top.single == SINGLE_USE, &mut c.filter, self.budget)?;
         }
-        Ok(comp)
+        comp
     }
 
-    /// feImage の参照先 `next`（親の段は `top`）をもう 1 度見る段を積む（`step` の積み上げの大きさを抑えるために分けた。M4 の
+    /// feImage の参照先 `next`（親の段はいちばん上）をもう 1 度見る段を積む（`step` の積み上げの大きさを抑えるために分けた。M4 の
     /// 単位 C2 の 1 回目のレビュー）。
     #[inline(never)]
-    fn push_image(&mut self, top: &Frame, next: u32) -> Result<(), Error> {
+    fn push_image(&mut self, next: u32) -> Result<(), Error> {
+        let Some(top) = self.stack.last().copied() else { return Ok(()) };
         self.stack.push(Frame {
             computed: top.computed,
             ctm_children: Transform::IDENTITY,
@@ -926,7 +958,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         })
     }
 
-    /// 要素を `f` に渡す（描く `text` なら文字の値を先に求める。`step` の積み上げの大きさを抑えるために分けた）。
+    /// 要素を `f` に渡す（描く `text` なら文字の値を先に求める）。
     #[inline(never)]
     fn deliver(
         &mut self,

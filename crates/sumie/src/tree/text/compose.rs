@@ -14,7 +14,7 @@ use super::{GlyphPiece, LinearRec, TextParts, outlines::OutlineTable};
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
-use crate::doc::textflow::{FlowIds, TextFlow, text_flow};
+use crate::doc::textflow::{FlowIds, TextFlow};
 use crate::doc::walk::{TextStart, WalkItem};
 use crate::error::{Error, Later};
 use crate::font::OutlineKey;
@@ -29,7 +29,7 @@ use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
 use crate::text::layout::{
-    TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
+    CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
 };
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::{GlyphItem, LinearNo};
@@ -294,8 +294,8 @@ fn empty_maker<'t, 'a, 'b>(
 }
 
 /// 組んだ `text`：字のたどりの結果（写しごとの値）と、組んだ形（写しで分け合う）。
-pub(in crate::tree) struct Composed<'b> {
-    pub(in crate::tree) flow: TextFlow<'b>,
+pub(in crate::tree) struct Composed<'r, 'b> {
+    pub(in crate::tree) flow: &'r TextFlow<'b>,
     pub(in crate::tree) block: TextBlock,
     /// まだ描かない機能と、使う要素の節
     pub(in crate::tree) later: Option<(Later, u32)>,
@@ -317,15 +317,21 @@ const EMPTY_BLOCK: TextBlock = TextBlock {
 };
 
 impl<'b> TextMaker<'_, '_, 'b> {
-    /// 描く `text`（`item`）を組む。
-    pub(in crate::tree) fn compose_text(
+    /// 字のたどりが読むプロパティの番号。
+    pub(in crate::tree) fn ids(&self) -> &FlowIds {
+        &self.ids
+    }
+
+    /// 描く `text`（`item`。字のたどりの結果は `flow`）を組む。
+    #[inline(never)]
+    pub(in crate::tree) fn compose_text<'r>(
         &mut self,
         d: &Document<'_>,
         item: &WalkItem,
         start: &TextStart,
-    ) -> Result<Composed<'b>, Error> {
+        flow: &'r TextFlow<'b>,
+    ) -> Result<Composed<'r, 'b>, Error> {
         let budget = self.budget;
-        let flow = text_flow(d, item, start, &self.ids, budget)?;
         if flow.later.is_some() || flow.chars.is_empty() {
             let later = flow.later;
             return Ok(Composed { flow, block: EMPTY_BLOCK, later });
@@ -333,12 +339,13 @@ impl<'b> TextMaker<'_, '_, 'b> {
         // `text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）
         let ctm = start.place.then(&item.ctm);
         let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
-        let mut rows = self.values.copy_text(d, &flow, scale)?;
-        self.write_key(&flow, &rows, scale)?;
+        let mut rows = self.values.copy_text(d, flow, scale);
+        let rows = rows.as_mut().map_err(|e| *e)?;
+        self.write_key(flow, rows, scale)?;
         let block = match self.blocks.get(self.key.as_slice())? {
             Some(known) => known,
             None => {
-                let block = self.build_block(&flow, &mut rows, scale)?;
+                let block = self.build_block(flow, rows, scale)?;
                 self.blocks.put(block)?;
                 block
             }
@@ -453,9 +460,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(())
     }
 
-    /// 字を組む（同じ字と値の組は、文書で 1 度だけ）。
-    fn shape_once(&mut self, rows: &TextRows<'_>) -> Result<ShapedText<'b>, Error> {
-        let budget = self.budget;
+    /// 組版の結果を決めるもの（字・印・値の組）の全部を、語の並びにする。
+    #[inline(never)]
+    fn write_shape_key(&mut self, rows: &TextRows<'_>) -> Result<(), Error> {
         let counts = [self.index(rows.chars.len())?, self.index(rows.styles().len())?];
         let key = &mut self.key;
         key.clear();
@@ -471,30 +478,45 @@ impl<'b> TextMaker<'_, '_, 'b> {
             let marks = if c.placed { TOP_BIT } else { 0 } | if c.apart { TOP_BIT >> 1 } else { 0 };
             key.push(u32::from(c.c) | marks)?;
         }
-        key.append_slice(&[style, same])?;
+        key.append_slice(&[style, same])
+    }
+
+    /// 字を組む（同じ字と値の組は、文書で 1 度だけ）。
+    #[inline(never)]
+    fn shape_once(&mut self, rows: &TextRows<'_>) -> Result<ShapedText<'b>, Error> {
+        self.write_shape_key(rows)?;
         if let Some(known) = self.shapes.get(self.key.as_slice())? {
-            let runs = super::part(self.shaped_runs.as_slice(), known.runs);
-            let glyphs = super::part(self.shaped_glyphs.as_slice(), known.glyphs);
-            let mut out = ShapedText {
-                runs: MVec::with_capacity(budget, runs.len())?,
-                glyphs: MVec::with_capacity(budget, glyphs.len())?,
-            };
-            out.runs.append_slice(runs)?;
-            out.glyphs.append_slice(glyphs)?;
-            return Ok(out);
+            return self.known_shape(known);
         }
-        let out = {
-            let input = self.values.input(rows);
-            self.shaper.shape_text(&mut self.fonts.docs(), &input)?
+        let out = self.shaper.shape_text(&mut self.fonts.docs(), &self.values.input(rows))?;
+        self.keep_shape(&out)?;
+        Ok(out)
+    }
+
+    /// 覚えた組版の結果の写し。
+    #[inline(never)]
+    fn known_shape(&self, known: KnownShape) -> Result<ShapedText<'b>, Error> {
+        let runs = super::part(self.shaped_runs.as_slice(), known.runs);
+        let glyphs = super::part(self.shaped_glyphs.as_slice(), known.glyphs);
+        let mut out = ShapedText {
+            runs: MVec::with_capacity(self.budget, runs.len())?,
+            glyphs: MVec::with_capacity(self.budget, glyphs.len())?,
         };
+        out.runs.append_slice(runs)?;
+        out.glyphs.append_slice(glyphs)?;
+        Ok(out)
+    }
+
+    /// 組版の結果を、いまの鍵で覚える。
+    #[inline(never)]
+    fn keep_shape(&mut self, out: &ShapedText<'_>) -> Result<(), Error> {
         let known = KnownShape {
             runs: [self.index(self.shaped_runs.len())?, self.index(out.runs.len())?],
             glyphs: [self.index(self.shaped_glyphs.len())?, self.index(out.glyphs.len())?],
         };
         self.shaped_runs.append_slice(out.runs.as_slice())?;
         self.shaped_glyphs.append_slice(out.glyphs.as_slice())?;
-        self.shapes.put(known)?;
-        Ok(out)
+        self.shapes.put(known)
     }
 
     /// 祖先が書いた `font-size-adjust: from-font` を、書いた要素の書体の計量の数に直す。
@@ -517,11 +539,22 @@ impl<'b> TextMaker<'_, '_, 'b> {
     fn build_block(&mut self, flow: &TextFlow<'_>, rows: &mut TextRows<'b>, scale: f64) -> Result<TextBlock, Error> {
         let budget = self.budget;
         self.settle_adjust(rows)?;
-        // 字の印を書くので、字だけを取り出して渡す
-        let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
-        let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice())?;
-        rows.chars = chars;
+        let places = settle_places(budget, flow, rows, scale)?;
         let shaped = self.shape_once(rows)?;
+        self.join_block(flow, rows, &shaped, places.as_slice(), scale)
+    }
+
+    /// 組んだ字を並べて、表に入れる。
+    #[inline(never)]
+    fn join_block(
+        &mut self,
+        flow: &TextFlow<'_>,
+        rows: &TextRows<'_>,
+        shaped: &ShapedText<'_>,
+        places: &[CharPlace],
+        scale: f64,
+    ) -> Result<TextBlock, Error> {
+        let budget = self.budget;
         let mut found = 0u32;
         for run in shaped.runs.as_slice() {
             budget.spend(cost::OP_STEP)?;
@@ -537,15 +570,14 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 *u = true;
             }
         }
-        let layout =
-            arrange_text(budget, &self.values.input(rows), &shaped, &rows.place(flow, scale), places.as_slice())?;
-        let lost = self.lost_chars(&shaped, rows)?;
+        let layout = arrange_text(budget, &self.values.input(rows), shaped, &rows.place(flow, scale), places)?;
+        let lost = self.lost_chars(shaped, rows)?;
         let from = self.index(self.parts.len())?;
         let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };
         if found & (marks::WARN_COMPLEX | marks::WARN_EMOJI) != 0 {
             block.warn |= warn::SCRIPT;
         }
-        self.place_pieces(flow, rows, (&shaped, &layout), scale, &mut block)?;
+        self.place_pieces(flow, rows, (shaped, &layout), scale, &mut block)?;
         block.parts = [from, self.index(self.parts.len())?.saturating_sub(from)];
         Ok(block)
     }
@@ -739,6 +771,20 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let start = self.index(from)?;
         Ok([start, self.index(self.lost.len())?.saturating_sub(start)])
     }
+}
+
+/// 位置の割り当て（字に印を書くので、字だけを取り出して渡す）。
+#[inline(never)]
+fn settle_places<'b>(
+    budget: &'b Budget<'b>,
+    flow: &TextFlow<'_>,
+    rows: &mut TextRows<'b>,
+    scale: f64,
+) -> Result<MVec<'b, CharPlace>, Error> {
+    let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
+    let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice());
+    rows.chars = chars;
+    places
 }
 
 /// 使った長さに詰めて写し、元を捨てる（木が持ち続ける量を、実際の量にする）。

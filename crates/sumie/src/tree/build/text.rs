@@ -13,7 +13,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
 use crate::doc::refs::{EDGE_USE, Edge};
-use crate::doc::textflow::{FlowElem, TextFlow};
+use crate::doc::textflow::{FlowElem, TextFlow, text_flow};
 use crate::doc::walk::{Goals, MODE_CLIP, MODE_MAIN, TextStart, WANT_IMAGE, WalkItem, walk_text};
 use crate::error::{Error, Later};
 use crate::font::set::FontSet;
@@ -25,6 +25,7 @@ use crate::tree::text::compose::{BlockPart, Composed, TextMaker, TextOut, with_m
 use crate::tree::{PathNode, SHAPE_GLYPHS, per_unit};
 use crate::values::Color;
 use crate::xml::{KIND_ELEMENT, NS_SVG};
+use core::cell::Cell;
 
 /// 節を作るのに要る、文書と置き場。
 pub(super) struct TextPlace<'r, 'b> {
@@ -38,23 +39,42 @@ fn usable(r: &Rect) -> bool {
     !r.is_empty() && [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
 }
 
-/// `text`（`item`）を組んで節にする。`text` の群は開いてある（開いた要素の積み上げのいちばん上）。
+/// `item` が描く `text`（`start` に値がある）なら、組んで節にして真を返す。`text` の群は開いてある（開いた要素の積み上げのいちばん上）。
 #[inline(never)]
 pub(super) fn visit_text<'b>(
     d: &Document<'_>,
     item: &WalkItem,
-    start: &TextStart,
+    start: &Cell<Option<TextStart>>,
+    maker: &mut TextMaker<'_, '_, 'b>,
+    to: &mut TextPlace<'_, 'b>,
+    budget: &'b Budget<'b>,
+) -> Result<bool, Error> {
+    let start = start.take();
+    let Some(start) = &start else { return Ok(false) };
+    // 組む段は深いので、字のたどりの結果はここに 1 つだけ置いて貸す
+    let flow = text_flow(d, item, start, maker.ids(), budget);
+    let flow = flow.as_ref().map_err(|e| *e)?;
+    let made = maker.compose_text(d, item, start, flow)?;
+    place_text(d, item, &made, maker, to, budget)?;
+    Ok(true)
+}
+
+/// 組んだ `text` を節にする。
+#[inline(never)]
+fn place_text<'b>(
+    d: &Document<'_>,
+    item: &WalkItem,
+    made: &Composed<'_, 'b>,
     maker: &mut TextMaker<'_, '_, 'b>,
     to: &mut TextPlace<'_, 'b>,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let made = maker.compose_text(d, item, start)?;
-    if let Some((l, node)) = refused(item, &made) {
+    if let Some((l, node)) = refused(item, made) {
         let t = if in_template(item.mode) { to.out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
         let pos = d.xml.node(node).map_or(0, |n| n.pos);
         return later_in(to.out.templates.as_mut_slice(), t, l, pos);
     }
-    let Composed { flow, block, .. } = &made;
+    let Composed { flow, block, .. } = made;
     if flow.chars.is_empty() {
         // 描く字がない（畳まれて消える空白だけのものも）：filter も描かない
         mark_empty(to.out, item.node);
@@ -143,7 +163,7 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
         placed = placed.saturating_add(steps).saturating_add(placing);
         // 塗りと線は続きごとに解く（id の長さ・escape・参照の辺の数だけ手間が掛かる）ので、同じに解いて払う
         for part in parts {
-            if let Some(inner) = drawn_part(item, &made.flow, part) {
+            if let Some(inner) = drawn_part(item, made.flow, part) {
                 part_paints(d, &inner, budget)?;
             }
         }
@@ -158,7 +178,7 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
 }
 
 /// 組んだ `text` 1 つを受け取る（たどった要素・組んだ結果・部分）。
-type OnText<'f, 'b> = &'f mut dyn FnMut(&WalkItem, &Composed<'b>, &[BlockPart]) -> Result<(), Error>;
+type OnText<'f, 'b> = &'f mut dyn FnMut(&WalkItem, &Composed<'_, 'b>, &[BlockPart]) -> Result<(), Error>;
 
 /// 木を作る段と同じ順に、文字のある部分木と `use` だけをたどって（大きな図に題字が 1 つあるだけで、図の全部をたどらない）、`text` を組んで
 /// `f` に渡す。返すのは、木の表と報告の中身と、組み始める前の手間と確保。
@@ -179,11 +199,14 @@ fn compose_all<'b>(
     let targets = if image { image_targets(d, budget)? } else { MVec::new(budget) };
     let before = [budget.work(), budget.bytes()];
     let goals = Goals { wants, images: targets.as_slice(), only: holds.as_slice() };
-    let start = core::cell::Cell::new(None);
+    let start = Cell::new(None);
     let out = with_maker(d, set, budget, &mut |maker| {
         walk_text(d, &goals, budget, &start, &mut |item| {
-            let Some(start) = start.take().filter(|_| item.ctm_known) else { return Ok(()) };
-            let made = maker.compose_text(d, item, &start)?;
+            let start = start.take();
+            let Some(start) = start.as_ref().filter(|_| item.ctm_known) else { return Ok(()) };
+            let flow = text_flow(d, item, start, maker.ids(), budget);
+            let flow = flow.as_ref().map_err(|e| *e)?;
+            let made = maker.compose_text(d, item, start, flow)?;
             f(item, &made, maker.parts_of(&made.block))
         })?;
         maker.finish()
@@ -211,7 +234,7 @@ impl Document<'_> {
 }
 
 /// 組んでわかった、まだ描かない機能と、使う要素。
-fn refused(item: &WalkItem, made: &Composed<'_>) -> Option<(Later, u32)> {
+fn refused(item: &WalkItem, made: &Composed<'_, '_>) -> Option<(Later, u32)> {
     // 解けない長さ（表示の領域の決まらない単位）は、変形の解けない要素と同じに断る
     made.later.or(made.flow.unsure.then_some((Later::TransformBox, item.node)))
 }

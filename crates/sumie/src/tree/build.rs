@@ -287,66 +287,46 @@ impl<'s> Document<'s> {
 const BUILD_FIXED: u64 = 64 * cost::ALLOC_STEP;
 const BUILD_FIXED_BYTES: u64 = 4096;
 
-/// 木を作る（`budget` は見積もりの値を上限にしたもの）。
+/// 木を作る（`budget` は見積もりの値を上限にしたもの）。文字を組む段は深く積むので（NFR-03 の 128 KiB）、置き場を作る・先に読む・たどって
+/// 入れる・閉じるを別の関数に分け、大きな値はここに 1 つだけ置いて貸す（最適化しないビルドは、値を受けて渡すたびに写しの分も枠に取る）。
+/// 文字を組む道具も大きいので、たどる間だけ持つ。
 pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
-    match res.fonts {
-        // 文字を組む道具は、文字のある文書でだけ作る
-        Some(set) if d.needs.text => {
-            // 大きな木を、道具を作る関数の枠に通さない
-            let mut made = None;
-            with_maker(d, set, budget, &mut |maker| {
-                made = Some(build_with(d, res, Some(maker), budget)?);
-                Ok(())
-            })?;
-            made.ok_or_else(too_big)
-        }
-        _ => build_with(d, res, None, budget),
-    }
-}
-
-/// [`build_tree`] の本体。
-#[inline(never)]
-fn build_with<'b>(
-    d: &Document<'_>,
-    res: &Resources<'_>,
-    mut maker: Option<&mut TextMaker<'_, '_, 'b>>,
-    budget: &'b Budget<'b>,
-) -> Result<Tree, Error> {
     // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
     let unsure = d.styles.unsure;
     if unsure != crate::xml::NONE {
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
         return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
     }
-    // 積み上げの枠を小さくするため、置き場を作る・たどって入れる・閉じるを別の関数に分ける（文字の要素の計算は深い。NFR-03 の 128 KiB）
     let mut out = empty_out(d, budget);
-    let paint_background = fill_out(d, res, &mut out, maker.as_deref_mut(), budget)?;
-    finish_tree(d, res, out, maker, paint_background, budget)
+    gather_refs(d, res, &mut out, budget)?;
+    let mut text = match res.fonts {
+        // 文字を組む道具は、文字のある文書でだけ作る
+        Some(set) if d.needs.text => with_maker(d, set, budget, &mut |maker| {
+            fill_out(d, &mut out, Some(&mut *maker), budget)?;
+            maker.finish()
+        })?,
+        _ => {
+            fill_out(d, &mut out, None, budget)?;
+            TextOut::none(budget)
+        }
+    };
+    finish_tree(d, res, &mut out, &mut text, budget)
 }
 
-/// 文書をたどって、木の節・群・型紙を置き場に入れる。返すのは、根の背景を塗るか。
+/// 文書をたどって、木の節・群・型紙を置き場に入れる。
 #[inline(never)]
 fn fill_out<'b>(
     d: &Document<'_>,
-    res: &Resources<'_>,
     out: &mut Out<'b>,
     mut maker: Option<&mut TextMaker<'_, '_, 'b>>,
     budget: &'b Budget<'b>,
-) -> Result<bool, Error> {
-    // 画像を読む（描く木に入りうる data: のラスターの画像。feImage のものも。同じ値は 1 度だけ。C7。ADR-172。壊れた画像は
-    // 描かずに警告：ADR-180）
-    out.images = crate::tree::image::decode_all(d, res.images, budget)?;
-    // 参照される filter の要素を型紙にする（参照がなければ文書をたどらない。feImage は読んだ画像の番号を持つ。M4 の単位 C）
-    out.fset = crate::tree::filter::gather(d, &out.images, budget)?;
+) -> Result<(), Error> {
     let keys = collect_keys(d, budget)?;
     let mut slots: MVec<'_, DeclSlot> = MVec::with_capacity(budget, keys.len())?;
     slots.resize_to(keys.len(), SLOT_EMPTY)?;
     reserve(out, &d.refs.weights, budget)?;
 
-    // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
-    // 描かない根も。Chrome と同じ。ADR-101 (8)・ADR-102）
-    let mut paint_background = false;
     // feImage の参照先のうち描くもの（節の昇順）と、その型紙の番号（参照先を文書の位置で見たときに場所を取る：型紙の表は節の
     // 昇順のまま。M4 の単位 C2）
     let targets = core::mem::replace(&mut out.fset.targets, MVec::new(budget));
@@ -356,109 +336,17 @@ fn fill_out<'b>(
     // 描く `text` に着いたときの、文字の値の始まり
     let start = core::cell::Cell::new(None);
     walk_build(d, d.refs.wants.as_slice(), targets.as_slice(), budget, &start, &mut |item| {
-        let text_start = start.take();
-        if item.node == 0 {
-            out.root = Some(item.computed);
-            paint_background = d
-                .xml
-                .nodes
-                .as_slice()
-                .first()
-                .is_some_and(|n| n.ns == crate::xml::NS_SVG && n.local.of(d.input) == b"svg");
-        }
-        // switch の子の display: contents（Chrome は contents の子孫をそれぞれ switch の選び方に入れる。選ばれなかった子も
-        // 見る。単位 B の 3 回目のレビュー）
-        if item.computed.fx & crate::style::computed::FX_CONTENTS != 0
-            && d.xml.node(item.parent).is_some_and(|p| p.ns == crate::xml::NS_SVG && p.local.of(d.input) == b"switch")
-        {
-            let pos = d.xml.node(item.node).map(|n| u64::from(n.pos));
-            later_or_refuse(out, item, Later::DisplayContents, pos)?;
-        }
-        // 親でなくなった開いた要素を下ろす（群を閉じる）
-        while out.open.last().is_some_and(|o| o.node != item.parent) {
-            budget.spend(cost::OP_STEP)?;
-            close_open(d, out, budget)?;
-        }
-        // feImage の参照先：文書の位置で型紙の場所を取り、もう 1 度見る段で中身を作る（M4 の単位 C2）
-        if item.image_target {
-            reserve_image(item, out, targets.as_slice(), &mut image_tmpl, budget)?;
-        }
-        if item.content_root == MODE_IMAGE {
-            start_image(item, out, targets.as_slice(), image_tmpl.as_slice(), budget)?;
-        }
-        // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
-        // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
-        // （Chrome と同じ。変形が逆にできない子も数えるので、降りるかを見る前に。ADR-124〜ADR-126）
-        if item.mode == MODE_CLIP && item.clip_counted && item.computed.visibility == VISIBLE {
-            count_clip_child(d, item, out);
-        }
-        // グラデーションの直下の stop を集める（C3）
-        if item.mode == MODE_GRADIENT
-            && d.xml.node(item.node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"stop")
-            && out.open.last().is_some_and(|o| o.node == item.parent)
-        {
-            crate::tree::paint::gradient_stop(d, item, out.grads.as_slice(), &mut out.gstops, budget)?;
-        }
-        if !item.descends {
+        let mut to = text::TextPlace { keys: keys.as_slice(), slots: &mut slots, out };
+        if !add_item(d, item, &mut to, targets.as_slice(), &mut image_tmpl, budget)? {
             return Ok(());
         }
-        let owner = out.open.last().map_or(0, |o| o.owner);
-        // グラデーションと pattern の要素
-        if item.content_root == MODE_GRADIENT || item.content_root == MODE_PATTERN {
-            return paint_server(d, item, out, owner, budget);
-        }
-        // marker の要素：表に集めて、中身の型紙を始め、marker の要素の不透明度・clip-path・mask の群を開く（中身の座標系。
-        // 箱の切り取りは平らにする段が型紙の並びを包む。C5）
-        if item.content_root == MODE_MARKER {
-            return marker_template(d, item, out, budget);
-        }
-        // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）。feImage の参照先は型紙を始めた（上）ので、自分を描く
-        if item.content_root != 0 && item.content_root != MODE_IMAGE {
-            return start_template(d, item, out, budget);
-        }
-        // 描かない入れ物の中の、型紙への道
-        if !item.rendered {
-            return pass_through(item, out, owner);
-        }
-        open_group(d, item, out, budget)?;
-        visit(d, item, keys.as_slice(), &mut slots, out, budget)?;
-        if let (Some(start), Some(maker)) = (&text_start, &mut maker)
+        if let Some(maker) = &mut maker
             && item.ctm_known
+            && text::visit_text(d, item, &start, maker, &mut to, budget)?
         {
-            let mut to = text::TextPlace { keys: keys.as_slice(), slots: &mut slots, out };
-            return text::visit_text(d, item, start, maker, &mut to, budget);
+            return Ok(());
         }
-        // 入れ子の svg・use の中の symbol の表示の領域で子を切る（自分の効果の群の内側）。自分に効く clip-path（url か基本の形）か
-        // mask があれば切らない（Chrome と同じ。引けない url・型紙にならない clipPath・mask は効かないので切る：参照先は木の終わりに
-        // 引くので、切り取りの群はいつも開き、自分の効果が生き残れば `resolve_effects` が切り取りを外す。C6・C6 の 3 回目のレビュー）
-        let own_fx = out.open.last().is_some_and(|o| {
-            o.node == item.node
-                && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
-        });
-        // 自分の filter の並びに、生きた url の filter か blur()・drop-shadow() があれば切らない（Chrome と同じ。色だけを変える
-        // 関数と、飛ばす url の filter（ADR-210 (3)）だけなら切る）。blur()・drop-shadow() とただ 1 つの url は群を開くときに決まる
-        // ので、切り取りを作らない（M4 の単位 C の 1 回目のレビュー）。2 つ以上の並びの url の filter が生きているかは閉じるときに
-        // 決まるので、譲る切り取りを作る（生きたものがあれば閉じるときに外す。M4 の単位 E1d）
-        let own_filt = out.open.last().filter(|o| o.node == item.node).map_or(0, |o| o.filt);
-        let own_moves = own_filt & FILT_MOVES != 0;
-        let own_may = !own_moves && own_filt & FILT_MAY_MOVE != 0;
-        // 自分の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫（不透明度 < 1・混ぜ方・clip-path・
-        // mask・表示の領域で切る入れ子の svg）：Chrome はそれを外の表示の領域で切るので、まだ描かない（G。型紙（clipPath・mask・
-        // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
-        refuse_unclipped(d, item, out)?;
-        if item.clips {
-            if !own_moves {
-                open_viewport(d, item, out, own_fx || own_may, budget)?;
-            }
-            // 自分の効果が生き残れば切らないので、中の効果を作る子孫はまだ描かない（G。ADR-167 (2)）
-            if (own_fx || own_moves || own_may)
-                && let Some(o) = out.open.as_mut_slice().last_mut()
-                && o.node == item.node
-            {
-                o.vsupp = 1;
-            }
-        }
-        Ok(())
+        clip_viewport(d, item, out, budget)
     })?;
     while !out.open.is_empty() {
         budget.spend(cost::OP_STEP)?;
@@ -475,7 +363,132 @@ fn fill_out<'b>(
             }
         }
     }
-    Ok(paint_background)
+    Ok(())
+}
+
+/// 木より先に読むもの：画像と filter の要素（たどる関数の積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn gather_refs<'b>(
+    d: &Document<'_>,
+    res: &Resources<'_>,
+    out: &mut Out<'b>,
+    budget: &'b Budget<'b>,
+) -> Result<(), Error> {
+    // 画像を読む（描く木に入りうる data: のラスターの画像。feImage のものも。同じ値は 1 度だけ。C7。ADR-172。壊れた画像は
+    // 描かずに警告：ADR-180）
+    out.images = crate::tree::image::decode_all(d, res.images, budget)?;
+    // 参照される filter の要素を型紙にする（参照がなければ文書をたどらない。feImage は読んだ画像の番号を持つ。M4 の単位 C）
+    out.fset = crate::tree::filter::gather(d, &out.images, budget)?;
+    Ok(())
+}
+
+/// たどった要素 1 つを、群を開いて置き場に入れる。返すのは、中身を続けて見る描く要素か（型紙の根・型紙への道・降りない要素は、ここで済む）。
+#[inline(never)]
+fn add_item(
+    d: &Document<'_>,
+    item: &WalkItem,
+    to: &mut text::TextPlace<'_, '_>,
+    targets: &[u32],
+    image_tmpl: &mut MVec<'_, u32>,
+    budget: &Budget<'_>,
+) -> Result<bool, Error> {
+    let out = &mut *to.out;
+    if item.node == 0 {
+        out.root = Some(item.computed);
+    }
+    // switch の子の display: contents（Chrome は contents の子孫をそれぞれ switch の選び方に入れる。選ばれなかった子も
+    // 見る。単位 B の 3 回目のレビュー）
+    if item.computed.fx & crate::style::computed::FX_CONTENTS != 0
+        && d.xml.node(item.parent).is_some_and(|p| p.ns == crate::xml::NS_SVG && p.local.of(d.input) == b"switch")
+    {
+        let pos = d.xml.node(item.node).map(|n| u64::from(n.pos));
+        later_or_refuse(out, item, Later::DisplayContents, pos)?;
+    }
+    // 親でなくなった開いた要素を下ろす（群を閉じる）
+    while out.open.last().is_some_and(|o| o.node != item.parent) {
+        budget.spend(cost::OP_STEP)?;
+        close_open(d, out, budget)?;
+    }
+    // feImage の参照先：文書の位置で型紙の場所を取り、もう 1 度見る段で中身を作る（M4 の単位 C2）
+    if item.image_target {
+        reserve_image(item, out, targets, image_tmpl, budget)?;
+    }
+    if item.content_root == MODE_IMAGE {
+        start_image(item, out, targets, image_tmpl.as_slice(), budget)?;
+    }
+    // clipPath の描く子の要素を数える（visibility が visible の図形と、参照先が visible の図形の use：use 自身の visibility
+    // は見ない。形が空でも）。描く子（use は use か参照先）に none でない clip-path があれば、引けるかに依らず子ごとの型
+    // （Chrome と同じ。変形が逆にできない子も数えるので、降りるかを見る前に。ADR-124〜ADR-126）
+    if item.mode == MODE_CLIP && item.clip_counted && item.computed.visibility == VISIBLE {
+        count_clip_child(d, item, out);
+    }
+    // グラデーションの直下の stop を集める（C3）
+    if item.mode == MODE_GRADIENT
+        && d.xml.node(item.node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"stop")
+        && out.open.last().is_some_and(|o| o.node == item.parent)
+    {
+        crate::tree::paint::gradient_stop(d, item, out.grads.as_slice(), &mut out.gstops, budget)?;
+    }
+    if !item.descends {
+        return Ok(false);
+    }
+    let owner = out.open.last().map_or(0, |o| o.owner);
+    // グラデーションと pattern の要素
+    if item.content_root == MODE_GRADIENT || item.content_root == MODE_PATTERN {
+        return paint_server(d, item, out, owner, budget).map(|()| false);
+    }
+    // marker の要素：表に集めて、中身の型紙を始め、marker の要素の不透明度・clip-path・mask の群を開く（中身の座標系。
+    // 箱の切り取りは平らにする段が型紙の並びを包む。C5）
+    if item.content_root == MODE_MARKER {
+        return marker_template(d, item, out, budget).map(|()| false);
+    }
+    // 型紙の根（参照される clipPath・mask）：型紙を始める（ADR-123）。feImage の参照先は型紙を始めた（上）ので、自分を描く
+    if item.content_root != 0 && item.content_root != MODE_IMAGE {
+        return start_template(d, item, out, budget).map(|()| false);
+    }
+    // 描かない入れ物の中の、型紙への道
+    if !item.rendered {
+        return pass_through(item, out, owner).map(|()| false);
+    }
+    open_group(d, item, out, budget)?;
+    visit(d, item, to.keys, to.slots, out, budget)?;
+    Ok(true)
+}
+
+/// 入れ子の svg・use の中の symbol の表示の領域で切る群を開く（たどる関数の積み上げの枠を小さくするため分ける）。
+#[inline(never)]
+fn clip_viewport(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Budget<'_>) -> Result<(), Error> {
+    // 入れ子の svg・use の中の symbol の表示の領域で子を切る（自分の効果の群の内側）。自分に効く clip-path（url か基本の形）か
+    // mask があれば切らない（Chrome と同じ。引けない url・型紙にならない clipPath・mask は効かないので切る：参照先は木の終わりに
+    // 引くので、切り取りの群はいつも開き、自分の効果が生き残れば `resolve_effects` が切り取りを外す。C6・C6 の 3 回目のレビュー）
+    let own_fx = out.open.last().is_some_and(|o| {
+        o.node == item.node
+            && (o.fx.iter().any(|&t| t != crate::xml::NONE && t != FX_DEAD) || o.shape != crate::xml::NONE)
+    });
+    // 自分の filter の並びに、生きた url の filter か blur()・drop-shadow() があれば切らない（Chrome と同じ。色だけを変える
+    // 関数と、飛ばす url の filter（ADR-210 (3)）だけなら切る）。blur()・drop-shadow() とただ 1 つの url は群を開くときに決まる
+    // ので、切り取りを作らない（M4 の単位 C の 1 回目のレビュー）。2 つ以上の並びの url の filter が生きているかは閉じるときに
+    // 決まるので、譲る切り取りを作る（生きたものがあれば閉じるときに外す。M4 の単位 E1d）
+    let own_filt = out.open.last().filter(|o| o.node == item.node).map_or(0, |o| o.filt);
+    let own_moves = own_filt & FILT_MOVES != 0;
+    let own_may = !own_moves && own_filt & FILT_MAY_MOVE != 0;
+    // 自分の clip-path・mask で表示の領域で切らない入れ子の svg・symbol の中の、効果を作る子孫（不透明度 < 1・混ぜ方・clip-path・
+    // mask・表示の領域で切る入れ子の svg）：Chrome はそれを外の表示の領域で切るので、まだ描かない（G。型紙（clipPath・mask・
+    // pattern・marker）の中身は使う所で描くので、型紙の根の外の svg は見ない。C6 の 1 回目のレビュー）
+    refuse_unclipped(d, item, out)?;
+    if item.clips {
+        if !own_moves {
+            open_viewport(d, item, out, own_fx || own_may, budget)?;
+        }
+        // 自分の効果が生き残れば切らないので、中の効果を作る子孫はまだ描かない（G。ADR-167 (2)）
+        if (own_fx || own_moves || own_may)
+            && let Some(o) = out.open.as_mut_slice().last_mut()
+            && o.node == item.node
+        {
+            o.vsupp = 1;
+        }
+    }
+    Ok(())
 }
 
 /// 空の置き場（組み立てる関数の積み上げの枠を小さくするため分ける）。
@@ -517,7 +530,7 @@ fn empty_out<'b>(d: &Document<'_>, budget: &'b Budget<'b>) -> Out<'b> {
     }
 }
 
-/// clipPath の描く子の要素を数える（[`build_with`] のたどりから、積み上げの枠を小さくするため分ける）。
+/// clipPath の描く子の要素を数える（[`fill_out`] のたどりから、積み上げの枠を小さくするため分ける）。
 #[inline(never)]
 fn count_clip_child(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>) {
     let is_use = |node: u32| d.xml.node(node).is_some_and(|x| x.ns == NS_SVG && x.local.of(d.input) == b"use");
@@ -605,16 +618,10 @@ fn reserve<'b>(out: &mut Out<'b>, w: &crate::doc::weights::BuildWeights, budget:
 fn finish_tree<'b>(
     d: &Document<'_>,
     res: &Resources<'_>,
-    mut out: Out<'b>,
-    maker: Option<&mut TextMaker<'_, '_, 'b>>,
-    paint_background: bool,
+    out: &mut Out<'b>,
+    text: &mut TextOut<'b>,
     budget: &'b Budget<'b>,
 ) -> Result<Tree, Error> {
-    let mut text = match maker {
-        Some(m) => m.finish()?,
-        None => TextOut::none(budget),
-    };
-    // Out を分解しない（分解すると積み上げの枠に Out が 2 度入る）
     // 効果の参照先を型紙に引き、引けない効果を群と型紙から外す（参照がないのと同じ。ADR-123）
     resolve_effects(&mut out.templates, &mut out.effects, &mut out.groups, budget)?;
     // グラデーションの塗りを解く（型紙の写しの前に。写しは節の塗りの番号を写す。C3）
@@ -631,8 +638,8 @@ fn finish_tree<'b>(
     let (mut paints, stops) = crate::tree::paint::finish(
         &mut out.nodes,
         servers,
-        out.gstops,
-        out.pending,
+        taken(&mut out.gstops),
+        taken(&mut out.pending),
         out.img_paints.len(),
         &base,
         budget,
@@ -649,10 +656,12 @@ fn finish_tree<'b>(
             n.paints[0] = at;
         }
     }
-    drop(out.img_paints);
-    drop(out.pats);
-    drop(out.grads);
-    drop((out.open, out.scratch, out.points));
+    drop(taken(&mut out.img_paints));
+    drop(taken(&mut out.pats));
+    drop(taken(&mut out.grads));
+    drop(taken(&mut out.open));
+    drop(taken(&mut out.scratch));
+    drop(taken(&mut out.points));
     // 付けた marker の参照先（XML の節）を marker の番号に引く（marker の表は文書の順。型紙にしなかった marker は付けない：
     // Chrome と同じ。C5）
     resolve_marker_uses(out.muses.as_mut_slice(), out.markers.as_slice(), budget)?;
@@ -702,37 +711,41 @@ fn finish_tree<'b>(
         Some(s) => s,
         None => content_size(&out.bbox),
     };
+    // 背景は、根が svg なら塗る（display: none・偽の条件の根も、viewBox の幅か高さが 0・変形が逆にできないなどで中身を
+    // 描かない根も。Chrome と同じ。ADR-101 (8)・ADR-102）
+    let first = d.xml.nodes.as_slice().first();
+    let paint_background =
+        out.root.is_some() && first.is_some_and(|n| n.ns == crate::xml::NS_SVG && n.local.of(d.input) == b"svg");
     let background = if paint_background { root_background(d, out.root.as_ref(), budget)? } else { [0.0; 4] };
     let (root_font, root_line) =
         out.root.as_ref().map_or_else(|| (d.font_size, initial_line(d.font_size)), |r| (r.font_size, r.line_height));
-    let report = report_of(d, res, &out.images, &mut text, budget)?;
-    let crate::tree::image::Images { recs: image_recs, px: image_px, .. } = out.images;
+    let report = report_of(d, res, &out.images, text, budget)?;
     Ok(Tree {
         size,
-        nodes: exact(out.nodes)?,
-        groups: exact(out.groups)?,
-        templates: exact(out.templates)?,
-        effects: exact(out.effects)?,
+        nodes: exact(taken(&mut out.nodes))?,
+        groups: exact(taken(&mut out.groups))?,
+        templates: exact(taken(&mut out.templates))?,
+        effects: exact(taken(&mut out.effects))?,
         ops: exact(flat.ops)?,
         main_ops: flat.main_ops,
         masks: exact(flat.masks)?,
         paints: exact(paints)?,
         stops: exact(stops)?,
-        markers: exact(out.markers)?,
-        marker_uses: exact(out.muses)?,
-        filters: exact(out.fset.defs)?,
-        prims: exact(out.fset.prims)?,
-        prim_inputs: exact(out.fset.inputs)?,
-        prim_nums: exact(out.fset.nums)?,
+        markers: exact(taken(&mut out.markers))?,
+        marker_uses: exact(taken(&mut out.muses))?,
+        filters: exact(taken(&mut out.fset.defs))?,
+        prims: exact(taken(&mut out.fset.prims))?,
+        prim_inputs: exact(taken(&mut out.fset.inputs))?,
+        prim_nums: exact(taken(&mut out.fset.nums))?,
         fuses: exact(flat.fuses)?,
-        images: exact(image_recs)?,
+        images: exact(taken(&mut out.images.recs))?,
         // 画素の置き場は読む前に大きさの和で 1 度だけ取った（詰めて写さない：写すと画素が 2 倍の山になる）
-        image_px: image_px.freeze(),
+        image_px: taken(&mut out.images.px).freeze(),
         text: core::mem::replace(&mut text.parts, TextParts::EMPTY),
         group_depth: flat.depth,
-        verbs: exact(out.verbs)?,
-        coords: exact(out.coords)?,
-        dashes: exact(out.dashes)?,
+        verbs: exact(taken(&mut out.verbs))?,
+        coords: exact(taken(&mut out.coords))?,
+        dashes: exact(taken(&mut out.dashes))?,
         root_font,
         root_line,
         doc_size: d.media_size,
@@ -825,6 +838,12 @@ fn content_size(bbox: &Rect) -> Size {
         return Size { width: 100.0, height: 100.0 };
     }
     Size { width: w, height: h }
+}
+
+/// 置き場から取り出す（残るのは空の置き場）。
+fn taken<'b, T: Plain>(v: &mut MVec<'b, T>) -> MVec<'b, T> {
+    let empty = MVec::new(v.budget());
+    core::mem::replace(v, empty)
 }
 
 /// 上限の容量で取った置き場を、使った長さに詰めて写す（木が持ち続ける量を実際の量にする）。

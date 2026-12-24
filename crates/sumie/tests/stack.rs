@@ -257,6 +257,62 @@ fn text_flow_on_a_small_stack() {
     }
 }
 
+/// 文字を組んで木を作る（公開の口で。計画の段はまだ文字を断る）：`text` の中の要素の値（変形・効果・塗りの計算は深い）・要素の深い
+/// 入れ子・型紙の中の文字。
+#[test]
+fn text_build_on_a_small_stack() {
+    let data =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/NotoSans-Regular.ttf")).unwrap();
+    let source = sumie::FontSource { key: sumie::FontKey([0; 32]), data: std::sync::Arc::new(data) };
+    let fonts = sumie::FontSet::new(&[source], &sumie::FontLimits::DEFAULT, &sumie::Never).unwrap();
+    let fonts = std::sync::Arc::new(fonts);
+    // 計算の深い値を 1 つずつ（まだ描かないものは断るが、断るまでの深さは同じ）
+    let values = [
+        "transform:rotate(calc(10deg + 5deg)) translate(calc(1px + 5%), 2em) skewX(9deg)",
+        "transform-origin:calc(5% + 1px) 3px;translate:calc(1px + 5%) 2px;rotate:calc(9deg * 2);scale:2 calc(1 + 2)",
+        "clip-path:polygon(0 0, 50% 0, 0 100%)",
+        "clip-path:inset(calc(1px + 1em) round 3px)",
+        "filter:drop-shadow(1px calc(2px + 1em) 3px red) blur(1px)",
+        "mask:url(#m)",
+        "fill:url(#p) rgb(calc(1 + 2) 3 4)",
+        "stroke:hsl(calc(10deg + 5deg) 50% 50%);stroke-dasharray:calc(1px + 1em) 5%",
+        "font:italic 700 calc(9px + 1em)/calc(1 + 2) 'Noto Sans', serif;font-variation-settings:'wght' calc(100 + 200)",
+        "letter-spacing:calc(1px + 1em);word-spacing:5%;font-size-adjust:from-font",
+    ];
+    let n = 20_000;
+    let mut cases = vec![
+        format!("<text>{}b{}</text>", "<tspan opacity=\".5\">a<a>".repeat(n), "</a></tspan>".repeat(n)),
+        format!("{}<text>ab</text>{}", "<g font-size=\"90%\">".repeat(n), "</g>".repeat(n)),
+    ];
+    for v in values {
+        let own = format!("style=\"{v}\" transform=\"rotate(10) matrix(1 0 0 1 5 6)\" rotate=\"4 5 6\"");
+        let text = format!("<text y=\"5\" {own}>a<tspan {own}>b<a {own}>c</a></tspan></text>");
+        cases.push(format!(
+            "<mask id=\"m\"><text>m</text></mask><pattern id=\"p\" width=\"5\" height=\"5\"><text>p</text></pattern>\
+             <mask id=\"n\"><g {own}>{text}</g></mask><g {own}>{text}</g><rect width=\"9\" height=\"9\" mask=\"url(#n)\"/>"
+        ));
+    }
+    let all = cases.len();
+    let mut built = 0;
+    for body in cases {
+        let src = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"99\" height=\"99\">{body}</svg>");
+        let fonts = std::sync::Arc::clone(&fonts);
+        let faces = on_small_stack(move || {
+            let limits = Limits { depth: 200_000, nodes: 400_000, ..Limits::DEFAULT };
+            let opts = sumie::ParseOptions { limits, ..sumie::ParseOptions::DEFAULT };
+            let res = sumie::Resources::with_fonts(&fonts);
+            let d = sumie::parse(src.as_bytes(), &opts, &sumie::Never).unwrap();
+            d.estimate_build(&res, &sumie::Never)?;
+            d.build(&res, &sumie::Never).map(|t| t.report().fonts().len())
+        });
+        match faces {
+            Ok(n) => built += n,
+            Err(e) => assert!(matches!(e, sumie::Error::Unsupported(_)), "{e:?}"),
+        }
+    }
+    assert!(built + 2 >= all, "{built} {all}");
+}
+
 /// 読む段から全体を描くまでを 128 KiB のスタックで通し、各段の結果と描いた画素に色が付いたか（不透明の画素の数）を返す。
 fn render_small(src: String, limits: Limits) -> Result<usize, sumie::Error> {
     let opts = sumie::ParseOptions { limits, ..sumie::ParseOptions::DEFAULT };
