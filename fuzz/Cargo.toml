@@ -244,3 +244,11 @@ path = "fuzz_targets/subst.rs"
 test = false
 doc = false
 bench = false
+
+# K（数学の関数の計算を、素朴な評価と照らす）
+[[bin]]
+name = "calc"
+path = "fuzz_targets/calc.rs"
+test = false
+doc = false
+bench = false
