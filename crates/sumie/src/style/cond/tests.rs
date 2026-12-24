@@ -158,6 +158,78 @@ fn supports_selector_and_custom_properties() {
     assert_eq!(tri("foo(bar)"), Tri::False);
 }
 
+/// Chrome だけが知るプロパティの名前（[`crate::style::chrome_props`]）。答えは Chrome 159 の `CSS.supports` と同じ。
+#[test]
+fn supports_names_known_to_chrome() {
+    const TRUE: &[&str] = &[
+        "(gap: 1px)",
+        "(GAP: 1px)",
+        "(g\\61p: 1px)",
+        "(g\\61 p: 1px)",
+        "(\\67\\61\\70: 1px)",
+        "(gap: 1px !important)",
+        "(gap: 1px 2px)",
+        "(gap: inherit)",
+        "(gap: revert-layer)",
+        "(gap: var(--x))",
+        "(gap: calc(1px + 1px))",
+        "(gap: attr(x px))",
+        "(gap: env(x, 1px))",
+        "(aspect-ratio: 1/2)",
+        "(backdrop-filter: blur(1px))",
+        "(-webkit-appearance: none)",
+        "(grid-template-columns: subgrid)",
+        "(size: a4)",
+        "(-epub-word-break: break-all)",
+        "(anchor-name: --a)",
+        "(gap: 1px) and (fill: red)",
+        "((gap: 1px))",
+        "not (foo: bar)",
+    ];
+    const FALSE: &[&str] = &[
+        "(gap:)",
+        "(gap: )",
+        "(gap: /**/)",
+        "(gap: 1px;)",
+        "(gap: !important)",
+        "(gap: 1px !foo)",
+        "(gap: ])",
+        "(gap: var(x))",
+        "(gap: env())",
+        "(gap:url(a b))",
+        "(gap: \"a\nb)",
+        "(gap 1px)",
+        "not (gap: 1px)",
+        "(-webkit-backdrop-filter: blur(1px))",
+        "(-webkit-gap: 1px)",
+        "(foo: bar)",
+        "(-moz-appearance: none)",
+        "(src: url(x))",
+        "(font-display: swap)",
+        "(css-float: left)",
+        "(-internal-visited-color: red)",
+        "(kerning: 1)",
+        "(enable-background: new)",
+        "(solid-color: red)",
+        // どの名前よりも長い名前
+        "(gapgapgapgapgapgapgapgapgapgapgapgapgapgapgap: 1px)",
+        "(\\67 apgapgapgapgapgapgapgapgapgapgapgapgapgapgap: 1px)",
+        "(g\\e9 p: 1px)",
+    ];
+    let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let ns = crate::css::select::NsTable::EMPTY;
+    for (list, want) in [(TRUE, Tri::True), (FALSE, Tri::False)] {
+        for q in list {
+            assert_eq!(supports(q.as_bytes(), Span::new(0, q.len()), ns, &budget).unwrap(), want, "{q}");
+        }
+    }
+    // 既知の差：値の文法は見ない（Chrome では偽）
+    let q = "(gap: red)";
+    assert_eq!(supports(q.as_bytes(), Span::new(0, q.len()), ns, &budget).unwrap(), Tri::True);
+    let q = "gap: 1px";
+    assert_eq!(supports_import(q.as_bytes(), Span::new(0, q.len()), ns, &budget).unwrap(), Tri::True);
+}
+
 /// かっこの中が条件として読めなければ、そのかっこは知らない形として続ける（Media Queries 4・CSS Conditional 3）。言葉の
 /// 特徴の知らない値は分からない。長さの単位は初期の文字の大きさと表示の領域で解く。
 #[test]

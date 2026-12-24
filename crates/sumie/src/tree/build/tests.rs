@@ -1403,7 +1403,7 @@ fn unit3_round9() {
             "{cond}"
         );
     }
-    // 知らないプロパティの名前は偽（Chrome の知る `aspect-ratio` でも。既知の差）
+    // 知らないプロパティの名前は偽
     for cond in [
         "(fill: banana)",
         "(stroke-width: 5deg)",
@@ -1413,11 +1413,13 @@ fn unit3_round9() {
         "(filter: drop-shadow(banana))",
         "(filter: blur(-1px))",
         "(d: none none)",
-        "(aspect-ratio: 1)",
         "(foo: bar)",
+        "not (aspect-ratio: 1)",
     ] {
         assert_eq!(red_if(cond), green, "{cond}");
     }
+    // Chrome の知る名前は、sumie が読まなくても真（M7）
+    assert_ne!(red_if("(aspect-ratio: 1)"), green);
     assert_ne!(red_if("(filter: url(#f))"), green);
     // @import の supports(…)：宣言の形の誤りと閉じないかっこで文書ごと断らない
     for c in ["fill: banana", "foo: bar", "(fill: red", "fill: red"] {

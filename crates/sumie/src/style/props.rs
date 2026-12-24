@@ -6,6 +6,7 @@
 //! 確かめ方を足す。
 
 use crate::mem::lower_bound;
+use crate::style::chrome_props::NAMES;
 use crate::style::text::ByteRule;
 
 /// プロパティの番号（表の中の位置）。
@@ -641,6 +642,26 @@ pub(crate) fn lookup_css(name: &[u8]) -> Option<PropertyId> {
     lookup_in(name, true, true)
 }
 
+/// ASCII の大文字を小文字にする。
+fn lower_of(c: u8) -> u8 {
+    if c.is_ascii_uppercase() { c.saturating_add(32) } else { c }
+}
+
+/// sumie の表にあって、Chrome はもう知らない名前（属性としては読み飛ばすもの）。
+pub(crate) const CHROME_DROPPED: [&[u8]; 4] =
+    [b"enable-background", b"glyph-orientation-horizontal", b"glyph-orientation-vertical", b"kerning"];
+
+/// Chrome が知る CSS のプロパティの名前か（sumie が読まないものも。大文字小文字を問わない）。`@supports` が使う。
+pub(crate) fn chrome_knows(name: &[u8]) -> bool {
+    let mut buf = [0u8; NAME_MAX];
+    let Some(key) = buf.get_mut(..name.len()) else { return false };
+    for (d, &s) in key.iter_mut().zip(name) {
+        *d = lower_of(s);
+    }
+    let key: &[u8] = key;
+    NAMES.get(lower_bound(NAMES, |n| *n < key)) == Some(&key)
+}
+
 fn lookup_in(name: &[u8], lower: bool, aliases: bool) -> Option<PropertyId> {
     if name.len() > NAME_MAX || !name.is_ascii() {
         return None;
@@ -648,7 +669,7 @@ fn lookup_in(name: &[u8], lower: bool, aliases: bool) -> Option<PropertyId> {
     let mut buf = [0u8; NAME_MAX];
     let key = buf.get_mut(..name.len())?;
     for (d, &s) in key.iter_mut().zip(name) {
-        *d = if lower && s.is_ascii_uppercase() { s.saturating_add(32) } else { s };
+        *d = if lower { lower_of(s) } else { s };
     }
     let key: &[u8] = key;
     // Chrome の別名は元の名前と同じプロパティ（カスケードの勝ち負けも同じ。ADR-103）

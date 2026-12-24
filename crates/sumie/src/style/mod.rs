@@ -5,6 +5,7 @@
 #![allow(dead_code, reason = "M1 の style の単位で、カスケードからプロパティの表と値の確かめを使う")]
 
 pub(crate) mod cascade;
+mod chrome_props;
 pub(crate) mod computed;
 pub(crate) mod cond;
 pub(crate) mod props;

@@ -20,8 +20,8 @@ use crate::css::select::{NsTable, Tables, parse_selector_list};
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::ColorScheme;
-use crate::style::cascade::decl_prop;
-use crate::style::props::prop;
+use crate::style::cascade::{decl_known, decl_prop};
+use crate::style::props::{CHROME_DROPPED, prop};
 use crate::style::valid::{Check, Ctx, check, unread, wide};
 use crate::values::calc::{self, Percents, Read, Scene};
 use crate::values::{Unit, Values};
@@ -1005,9 +1005,15 @@ fn declaration_leaf(s: &[u8], inner: Span, budget: &Budget<'_>) -> Result<Tri, E
     if let Some(ok) = crate::style::subst::custom_well_formed(s, &d, budget)? {
         return Ok(if ok { Tri::True } else { Tri::False });
     }
-    // sumie の知らないプロパティは偽（Chrome の知る名前でも。名前の表を持たないので、分からないにすると `(foo: bar)` でも
-    // 断る。ADR-107 の既知の差）
-    let Some(p) = decl_prop(s, &d, budget)?.and_then(prop) else { return Ok(Tri::False) };
+    // Chrome の知らない名前は偽（sumie が古い書き方として読み飛ばす `enable-background` なども）
+    let p = decl_prop(s, &d, budget)?.and_then(prop);
+    let known = match p {
+        Some(p) => !CHROME_DROPPED.contains(&p.name),
+        None => decl_known(s, &d, budget)?,
+    };
+    if !known {
+        return Ok(Tri::False);
+    }
     // `var()` のある宣言は、書き方が正しければ受ける（値は使うときに決まる。Chrome と同じ。M7）
     if d.calls & CALL_SUBST != 0 {
         return Ok(if crate::style::subst::well_formed(s, d.value, budget)? { Tri::True } else { Tri::False });
@@ -1015,6 +1021,12 @@ fn declaration_leaf(s: &[u8], inner: Span, budget: &Budget<'_>) -> Result<Tri, E
     if wide(s, d.value, budget)?.is_some() {
         return Ok(Tri::True);
     }
+    // sumie が読まないプロパティは、値の文法を持たないので、書き方の正しい値をどれも受けるとみる（既知の差：`(gap: red)` は Chrome
+    // では偽）
+    let Some(p) = p else {
+        let ok = d.value.len() > 0 && crate::style::subst::well_formed(s, d.value, budget)?;
+        return Ok(Tri::of(ok));
+    };
     // 形だけを見る（表示の領域の単位も受ける）。確かめずに受ける値と、sumie が読まないので壊れた値にした形（関数・読まない
     // 単位）は分からない
     let cx = Ctx { attr: false, unitless: p.unitless, numbers: p.unitless, viewport: true };

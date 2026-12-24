@@ -38,6 +38,15 @@ fn table_is_sorted_and_lookup_works() {
     assert!(!prop(lookup(b"mix-blend-mode", false).unwrap()).unwrap().attr);
 }
 
+/// Chrome の名前の表は名前の順で、sumie の読むプロパティと別名を、Chrome がなくした 4 つのほかは全部含む。
+#[test]
+fn chrome_names_cover_the_table() {
+    assert!(NAMES.windows(2).all(|w| w[0] < w[1]));
+    assert!(NAMES.iter().all(|n| n.len() <= NAME_MAX && chrome_knows(n)));
+    let own = PROPS.iter().chain(TEXT_PROPS).map(|p| p.name).chain(ALIASES.iter().map(|a| a.0));
+    assert!(own.filter(|n| !chrome_knows(n)).eq(CHROME_DROPPED));
+}
+
 /// fuzz/seeds/values の種の頭のバイト（表の番号）が、種の名前の狙うプロパティを指す（表に項を足すと番号がずれる。単位 B の
 /// 5 回目のレビュー）。
 #[test]

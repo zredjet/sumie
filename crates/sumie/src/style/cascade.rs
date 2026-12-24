@@ -20,7 +20,8 @@ use crate::mem::{Frozen, MVec, Plain, stable_sort};
 use crate::report::WarningKind;
 use crate::style::cond::{Env, Tri, media, supports, supports_import};
 use crate::style::props::{
-    Kind, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, lookup, lookup_css, prop,
+    Kind, NAME_MAX, PROPS, PropertyId, SYNTHESIS_LONGHANDS, TEXT_PROPS, VARIANT_LONGHANDS, chrome_knows, lookup,
+    lookup_css, prop,
 };
 use crate::style::shadow::{Shadow, ShadowKey, ShadowRoot, UseRoot, subtree_end};
 use crate::style::subst::{ATTR_FIRST, Declared, Vars, attr_name};
@@ -955,19 +956,26 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
 /// 宣言の名前（escape を解く）でプロパティを引く。
 pub(crate) fn decl_prop(text: &[u8], d: &Decl, budget: &Budget<'_>) -> Result<Option<PropertyId>, Error> {
     budget.spend(cost::LOOKUP)?;
+    Ok(decl_name(text, d, &mut [0; NAME_MAX]).and_then(lookup_css))
+}
+
+/// 宣言の名前が、Chrome の知るプロパティか（sumie が読まないものも）。
+pub(crate) fn decl_known(text: &[u8], d: &Decl, budget: &Budget<'_>) -> Result<bool, Error> {
+    budget.spend(cost::LOOKUP)?;
+    Ok(decl_name(text, d, &mut [0; NAME_MAX]).is_some_and(chrome_knows))
+}
+
+/// 宣言の名前（escape があれば `buf` に解く）。解いた名前が ASCII でないか長すぎれば、表のどの名前でもないので None。
+fn decl_name<'t>(text: &'t [u8], d: &Decl, buf: &'t mut [u8; NAME_MAX]) -> Option<&'t [u8]> {
     if d.name_escaped == 0 {
-        return Ok(lookup_css(d.name.of(text)));
+        return Some(d.name.of(text));
     }
-    // 名前は NAME_MAX バイトの内の ASCII（表のどの名前もそう）
-    let mut buf = [0u8; crate::style::props::NAME_MAX];
     let mut n = 0usize;
     for c in decode(text, d.name) {
-        let Some(b) = u8::try_from(c).ok().filter(u8::is_ascii) else { return Ok(None) };
-        let Some(x) = buf.get_mut(n) else { return Ok(None) };
-        *x = b;
+        *buf.get_mut(n)? = u8::try_from(c).ok().filter(u8::is_ascii)?;
         n = n.saturating_add(1);
     }
-    Ok(lookup_css(buf.get(..n).unwrap_or(&[])))
+    buf.get(..n)
 }
 
 /// 出どころ `origin`（規則か `style` 属性）の宣言の名前と値を確かめる（知らない名前は prop が u16::MAX）。

@@ -288,7 +288,7 @@ textPath）をかならず描く／文字の `Later` 5 つ（`TextPath`・`TextD
   する。2026-11-23、ユーザーの判断。ADR-83 (3)）
 - [ ] `offset`（Motion Path）と CSS の画像の層（根の背景のグラデーションと data: の画像・`mask-image` のグラデーションと画像・mask の層の
   位置・大きさ・繰り返し・合成）を描く（M3 では NotYet。2026-11-27、ユーザーの判断。ADR-113 (1)）
-- [ ] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
+- [x] `@supports` の知らないプロパティの名前を、版を固定した Chrome のプロパティの名前の表で照らす（M2 は偽。ADR-107 (4)(b)）
 - [ ] M3 の単位 B で断ることにした CSS の互換：`-webkit-transform-origin-x`・`-y`・`-z`（M3 は直接書けば全体の言葉でも、変形を
   解けないとして断る。`all` が置いたものは transform-origin と同じ）、
   switch の子の `display: contents`（`NotYet(DisplayContents)`）、translate・rotate・scale の `calc()`（M3 は壊れた値）。

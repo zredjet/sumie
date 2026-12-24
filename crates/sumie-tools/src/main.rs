@@ -21,6 +21,7 @@ mod font_pick;
 mod font_rewrite;
 mod font_truth;
 mod gate_fonts;
+mod gen_chrome_props;
 mod gen_disallowed;
 mod gen_fonts;
 mod gen_heavy;
@@ -82,6 +83,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          小さい版だけ）
   kura-compat --kura <一覧> [--dir <SVG の根>]                           Kura の SvgCodec の結果と照らす（NFR-10）
   render <in.svg> <out.png> [--scale N]                                  sumie で描く（整数の倍率）
+  gen-chrome-props [--check]                                             照合用の Chrome が知る CSS のプロパティの名前の表を作る
   gen-disallowed [--check]                                               crates/sumie/clippy.toml を std の文書から作る
   check-aat [--fonts system|assets|none|<フォルダ>] [--filter 名の一部] [--texts N] [--sets N] [--random N] [--seed N] [--jobs N] [--out <file>]   AAT の組版を hb-shape と harfrust で照らす（M5 の単位 K と M6 の単位 M。assets は macOS があとから落とす書体。LC_ALL=en_US.UTF-8 が要る）
   check-fonts [--fonts <フォルダ>] [--out <file>] [--repeat N] [--ranges] [--against skrifa [--jobs N]] | --hostile [--repeat N]   書体の索引を JSON の行で書き出し、FontSet::new の時間と確保を測る（M5 の単位 F。既定は macOS のシステムの書体）。--against skrifa は、名前・値・全部の字の字形を skrifa と照らし、違いがあれば誤り。--hostile は、手間を使い切ろうとする自作の書体で、1 単位が 2 ns を超えないかを見る
@@ -129,6 +131,7 @@ fn main() {
         "kura-compat" => kura_compat::run(rest),
         "render" => render_cmd(rest),
         "golden" => Err(format!("{cmd} はゴールデンの試験（crates/sumie/tests/golden.rs）の regenerate_* を使う")),
+        "gen-chrome-props" => gen_chrome_props::run(rest),
         "gen-disallowed" => gen_disallowed::run(rest),
         "check-aat" => check_aat::run(rest),
         "check-fonts" => check_fonts::run(rest),
