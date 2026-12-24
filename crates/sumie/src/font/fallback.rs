@@ -435,6 +435,8 @@ pub(crate) struct FontSelector<'a, 'b> {
     turned: Memo<'b, u32>,
     /// [`FontSelector::pick_by`] の、2 つのまとまりの両方を持つ代わりの書体
     both: Memo<'b, u32>,
+    /// [`FontSelector::pick_listed`] の答え
+    rest: Memo<'b, u32>,
     /// [`FontSelector::listed`] の答え
     listed: Memo<'b, u32>,
 }
@@ -461,6 +463,7 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             matched: Memo::new(budget),
             turned: Memo::new(budget),
             both: Memo::new(budget),
+            rest: Memo::new(budget),
             listed: Memo::new(budget),
         }
     }
@@ -561,6 +564,42 @@ impl<'a, 'b> FontSelector<'a, 'b> {
             }
         }
         Ok(Pick { face: font.main, substitute: false, missing: Missing::Base })
+    }
+
+    /// `font-family` の並びの `from` 番目から `to` 番目の前までに当たった家で選ぶ書体のうち、まとまりの全部を持つ、最初のもの（主な書体が 0 番）。
+    /// 求めるまとまりは、`turns` が偽の書体では `plain`、真の書体では `cased` で、`None` の書体は見ない。`tag` は `turns` の答えを決めるもの。
+    /// まとまりの前の部分を描く書体が決まったあとの、残りの部分に使う。
+    pub(crate) fn pick_listed(
+        &mut self,
+        font: &Font,
+        [plain, cased]: [&[char]; 2],
+        (from, to): (u32, u32),
+        tag: [u32; 2],
+        mut turns: impl FnMut(FaceNo) -> Result<Option<bool>, Error>,
+    ) -> Result<Option<FaceNo>, Error> {
+        let [plain, cased] = [self.cluster(plain)?, self.cluster(cased)?];
+        let ([weight, stretch, lean], [a, b]) = (font.want.words(), tag);
+        let key = [plain.0, cased.0, font.list, font.main.0, weight, stretch, lean, a, b, from, to];
+        if let Some(face) = self.rest.get(&key)? {
+            return Ok((face != NONE).then_some(FaceNo(face)));
+        }
+        let mut found = NONE;
+        for (no, k) in (0u32..to).zip(0..self.listed_count(font)) {
+            self.budget.spend(cost::OP_STEP)?;
+            if no < from {
+                continue;
+            }
+            let Some(face) = self.listed_face(font, k)? else { continue };
+            let Some(turned) = turns(face)? else { continue };
+            if let Some(r) = self.set.record(face)
+                && self.holds(face, r, if turned { &cased.1 } else { &plain.1 }, Round::Whole)?
+            {
+                found = face.0;
+                break;
+            }
+        }
+        self.rest.put(found)?;
+        Ok((found != NONE).then_some(FaceNo(found)))
     }
 
     /// [`FontSelector::pick_by`] の 1 回り（書体と、[`Pick::substitute`]）。
