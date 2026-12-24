@@ -483,6 +483,17 @@ fn numbers_of_positions() {
         assert_eq!(numbers(text, PLAIN), open_type, "{text:?}");
         assert_eq!(numbers(text, aat), morx, "{text:?} AAT");
     }
+    // どの書体も持たないまとまり
+    for (text, ways, want) in [
+        ("क\u{94d}ष", PLAIN, [10, 10, 10]),
+        ("क\u{94d}ष", aat, [10, 10, 12]),
+        ("ก\u{e33}\u{e48}", aat, [10, 11, 11]),
+        ("\u{1112}\u{1161}\u{11ab}", PLAIN, [10, 10, 10]),
+        ("\u{1112}\u{1161}\u{11ab}", aat, [10, 11, 12]),
+    ] {
+        let out = parts_with(char_font("A", "Regular", 400, "a"), text, Missing::Base, ways);
+        assert_eq!(out.iter().map(|n| n.cluster).collect::<Vec<_>>(), want, "{text:?} {}", ways.aat);
+    }
 }
 
 /// 前の番号を続ける記号は、前の字に付いた記号と同じに分ける（後ろに異体字セレクタがあれば分けない。`hb-shape` 15.2.0 の答え）。

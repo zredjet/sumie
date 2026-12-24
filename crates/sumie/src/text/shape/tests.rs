@@ -10,7 +10,9 @@
 use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
-use sumie_testkit::font_gen::ot::{Anchor, Classes, Cover, GdefSpec, KernPairs, LayoutSpec, Lookup, Spec, Sub, Value};
+use sumie_testkit::font_gen::ot::{
+    Anchor, Classes, Cover, GdefSpec, KernPairs, LangSys, LayoutSpec, Lookup, Script as Rules, Spec, Sub, Value,
+};
 use sumie_testkit::font_gen::{Be, FontBuilder, Os2, os2, sbix, stat};
 
 use super::*;
@@ -710,7 +712,7 @@ fn a_deleted_head_hands_over_its_cluster() {
     assert_eq!(seen("bab"), [(2, 0), (2, 2)]);
 }
 
-/// 合字に入って消えた記号の抜けがらは、対のカーニングが飛ばす。
+/// 合字に入って消えた記号の抜けがらは、対のカーニングが飛ばす：`kerx` でも、記号を飛ばす `GPOS` でも（`hb-shape` 15.2.0）。
 #[test]
 fn kerning_skips_marks_taken_into_ligatures() {
     // `a`（1）＋ U+0301（2）→ 4、`b`（3）
@@ -725,9 +727,13 @@ fn kerning_skips_marks_taken_into_ligatures() {
     let made = aat::ligature(&machine, &actions, &[0, 0, 0], &[4], 8);
     let chain = Chain { default: 1, subtables: vec![(aat::BOTH | 2, 1, made)], ..Chain::default() };
     let spec = Spec { gdef: marked(&[(1, 1), (2, 3), (3, 1), (4, 2)]), ..Spec::default() };
-    let font = spec.tables(main("a\u{301}b\u{e000}")).table(b"morx", aat::morx(&[chain]));
-    let font = font.table(b"kerx", aat::kerx(2, &[(0, aat::kerx0(&[(4, 3, -30)]))]));
-    assert_eq!(plain(font, "a\u{301}b"), "0:4+313 3+306@-15,0");
+    let morx = aat::morx(&[chain]);
+    let font = |spec: &Spec| spec.tables(main("a\u{301}b\u{e000}")).table(b"morx", morx.clone());
+    let kerx = font(&spec).table(b"kerx", aat::kerx(2, &[(0, aat::kerx0(&[(4, 3, -30)]))]));
+    assert_eq!(plain(kerx, "a\u{301}b"), "0:4+313 3+306@-15,0");
+    let gpos = layout(&[(b"kern", 0)], vec![Lookup { flag: 8, ..pairs(&[(4, 3, -30)]) }]);
+    let gpos = font(&Spec { gpos, ..spec });
+    assert_eq!(plain(gpos, "a\u{301}b"), "0:4+298 3+321");
 }
 
 /// `chws` を持つ書体では、範囲の中の約物は `chws` だけが詰める（`halt` を重ねない）。
@@ -2004,4 +2010,64 @@ fn classless_marks_keep_their_width_after_a_base() {
     };
     assert_eq!(show(1), ["0:1+307 3+321", "0:1+307 3+321 2+0@-580,102 1+307"]);
     assert_eq!(show(3), ["0:1+307 3+0@-321,0", "0:1+307 3+0@-321,0 2+0@-259,102 1+307"]);
+}
+
+/// 消した記号のそばに `morx` が挿した字形は消え、後ろの記号は、消えたものを飛ばして基に付く（`hb-shape` 15.2.0）。
+#[test]
+fn marks_reach_over_glyphs_put_beside_a_deleted_one() {
+    let glyphs = [Some([0, 0, 300, 500]), Some([0, 560, 100, 700]), Some([0, 560, 120, 720]), Some([20, 0, 280, 900])];
+    for (name, flags, alone) in [("after", 0, "0:3+0"), ("before", 0x0800, "0:3+0@100,222")] {
+        // U+0301（クラス 2＝消した字形）のそばに、字形 3 を挿す
+        let put = Machine {
+            classes: 5,
+            glyphs: vec![(2, 4)],
+            form: 6,
+            states: vec![vec![0, 0, 1, 0, 0]; 2],
+            entries: vec![(0, 0, vec![0xffff; 2]), (0, 1 << 5 | flags, vec![0, 0xffff])],
+        };
+        let gone = (aat::BOTH | 4, 1, aat::lookup(6, &[(2, 0xffff)], 2, 8));
+        let insert = (aat::BOTH | 5, 1, aat::insertion(&put, &[3], 8));
+        let chain = Chain { default: 1, subtables: vec![gone, insert], ..Chain::default() };
+        let font = boxes("a\u{301}\u{302}b", &glyphs).table(b"morx", aat::morx(&[chain]));
+        assert_eq!(plain(font.clone(), "a\u{301}\u{302}"), "0:1+307 3+0@-214,2", "{name}");
+        assert_eq!(plain(font.clone(), "a\u{302}\u{301}\u{302}"), "0:1+307 3+0@-214,2 3+0@-214,224", "{name}");
+        assert_eq!(plain(font, "\u{301}\u{302}"), alone, "{name}");
+    }
+}
+
+/// 箱の読めない記号（書体にない番号の字形）は、送り 0 で基の字形の原点に置き、後ろの記号の置き場を動かさない（`hb-shape` 15.2.0）。
+#[test]
+fn marks_without_a_box_sit_at_the_origin_of_the_base() {
+    let glyphs = [Some([0, 0, 300, 500]), Some([0, 560, 100, 700]), Some([0, 560, 120, 720])];
+    let font = Spec { gsub: layout(&[(b"ccmp", 0)], vec![singles(&[(2, 500)])]), ..Spec::default() }
+        .tables(boxes("a\u{301}\u{302}", &glyphs));
+    assert_eq!(plain(font.clone(), "a\u{301}"), "0:1+307 500+0@-307,0");
+    assert_eq!(plain(font, "a\u{301}\u{302}a"), "0:1+307 500+0@-307,0 3+0@-214,2 1+307");
+}
+
+/// 約物の分類は文字の種類ごとに覚える：`locl` が `kana` にだけあり、言語の札からは同じ引き方になる 2 つの文（分けないと、前の文の答えが混ざる）。
+#[test]
+fn punct_shapes_are_kept_apart_by_script() {
+    let mut gsub = LayoutSpec::simple(&[(*b"locl", vec![0])], vec![singles(&[(1, 3)])]);
+    let on = gsub.scripts[0].default.take().unwrap();
+    let off = LangSys { required: None, features: vec![] };
+    gsub.scripts = [(*b"DFLT", off), (*b"kana", on)]
+        .map(|(tag, default)| Rules { tag, default: Some(default), langs: vec![] })
+        .to_vec();
+    let gpos = LayoutSpec::simple(&[(*b"halt", vec![0, 1])], vec![widen(1, -100), widen(2, -100)]);
+    let spec = Spec { gsub: Some(gsub), gpos: Some(gpos), ..Spec::default() };
+    let list = [Some([0, 0, 100, 100]), Some([200, 0, 300, 100]), Some([0, 0, 300, 300])];
+    let set = font_set(&[spec.tables(boxes("、「\u{e000}", &list))]);
+    let seen = |langs: &[&str]| {
+        let mut doc = Doc::default();
+        for lang in langs {
+            let style = doc.style(&["Main"], lang, |_| {});
+            doc.text(style, "、「");
+        }
+        show(&doc, &set)
+    };
+    let (plain, other) = (seen(&[""]), seen(&["xx"]));
+    assert_eq!([&*plain, &*other], ["0:1+307 2+314", "0:1+307 2+214"]);
+    assert_eq!(seen(&["", "xx"]), format!("{plain}|{other}"));
+    assert_eq!(seen(&["xx", ""]), format!("{other}|{plain}"));
 }
