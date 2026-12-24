@@ -3,7 +3,7 @@
 //! 計画の lookup を順に、1 つずつ字形の並びの頭から当てる（型 8 だけは終わりから）。置き換えた字形は、同じ lookup ではもう見ない。
 
 use super::Layout;
-use super::context::{Cx, Fixed, Leaf, Seq, Stop, Target, Way, covered, settled};
+use super::context::{Cx, Fixed, Leaf, Second, Seq, Stop, Target, Way, covered, settled};
 use super::gdef::{BASE, COMBINING, LIGATURE, MARK, MULTIPLIED, reclassed};
 use super::plan::{FeatureRange, Plan, Side};
 use super::table::{Lookup, array16, sub, table_at};
@@ -300,8 +300,11 @@ impl Target for Run<'_, '_> {
             }
             (4, Some(1)) => {
                 let Some(set) = table_at(d, 4, index) else { return Ok(false) };
-                for i in 0..array16(set, 0).len() {
-                    cx.take_steps(1)?;
+                let all = array16(set, 0).len();
+                // 2 つ目の部分になりうる字形（要るときに 1 度だけ見る）
+                let mut second = None;
+                for i in 0..all {
+                    cx.take_batch(i, all)?;
                     let Some(rule) = table_at(set, 0, i) else { continue };
                     let (Some(id), Some(count)) = (u16_at(rule, 0), u16_at(rule, 2)) else { continue };
                     let Some(rest) = usize::from(count).checked_sub(1) else { continue };
@@ -312,6 +315,15 @@ impl Target for Run<'_, '_> {
                     if values.len() != rest {
                         continue;
                     }
+                    let next = match second {
+                        Some(next) => next,
+                        None => cx.second(self, props)?,
+                    };
+                    second = Some(next);
+                    if next != Second::Any && u16_at(rule, 4).map(|v| Second::Only(GlyphId(v))) != Some(next) {
+                        continue;
+                    }
+                    cx.take_steps(1)?;
                     let (base, at) = (cx.spots.len(), self.buffer.written());
                     if let Some(end) = cx.match_input(self, at, props, Seq::glyphs(values))? {
                         let done = self.ligate(cx, base, end, GlyphId(id));

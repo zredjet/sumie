@@ -8,9 +8,10 @@
 //! 持つ。置き換えで字形の数が変われば、残りの場所をその分だけずらす：増えた字形は当てた場所のすぐ後ろの場所になり、減った分は後ろの
 //! 場所から消える。
 //!
-//! 歩数：規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。lookup の中身 1 つを開いて字形 1 つがカバレッジに
-//! あるかを見るのは軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）：16 個ずつ先に数えるので、途中で当たっても、その 16 個の分を引く。ほかに、
-//! どれも 1 つごとに 1 歩：
+//! 歩数：2 つ目の値の合った規則 1 つを見る・字形 1 つを比べる（飛ばすものも）・場所を 1 つ動かすごとに 1 歩。lookup の中身 1 つを開いて字形 1 つがカバレッジに
+//! あるかを見るのと、合字の候補か文脈の規則 1 つの、2 つ目の値が次の字形に合うかを見るのは、軽い仕事（[`LIGHT_PER_STEP`] 個で 1 歩）：16 個ずつ
+//! 先に数えるので、途中で当たっても、その 16 個の分を引く（1 字に数千の候補のある書体〔DecoType Nastaleeq Urdu〕があり、候補ごとに 2 歩を引くと、
+//! ふつうの文で持ち分を使い切る）。ほかに、どれも 1 つごとに 1 歩：
 //! - 文脈の規則の記録を当てる・その記録で増えた場所（64 まで）・字の範囲で値の変わる feature を見る
 //! - GSUB：型 8 で字形を見る・1 → 多で字形を書く（2 つ以上のとき）・合字にまとめた並びかまとまりをそろえた字形（多い方）・消した字の
 //!   まとまりを入れた字形・記号の付いた合字を探してさかのぼる・合字の後ろの記号を付け替える
@@ -201,6 +202,17 @@ pub(super) enum Role {
     Around,
 }
 
+/// 当てる並びの 2 つ目になりうる字形（[`Cx::second`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Second {
+    /// 後ろに字形がない
+    Nothing,
+    /// この番号の字形だけ
+    Only(GlyphId),
+    /// 決まらない
+    Any,
+}
+
 /// 探す向き。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Way {
@@ -226,6 +238,12 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
         if self.steps.take(self.budget, n)? { Ok(()) } else { Err(Stop::Spent) }
     }
 
+    /// 並びを順に見るループの、`i` 番目の頭：`len` 個のうち、`i` 番目から先の 1 歩分の、軽い仕事の歩を引く。
+    pub(super) fn take_batch(&mut self, i: usize, len: usize) -> Result<(), Stop> {
+        let batch = LIGHT_PER_STEP as usize;
+        if i.checked_rem(batch) == Some(0) { self.take_light(batch.min(len.saturating_sub(i))) } else { Ok(()) }
+    }
+
     /// lookup の中身 `n` 個のカバレッジを見る歩を引く。
     fn take_light(&mut self, n: usize) -> Result<(), Stop> {
         if self.steps.take_light(self.budget, n as u64)? { Ok(()) } else { Err(Stop::Spent) }
@@ -233,12 +251,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
 
     /// lookup の中身を順に見るループの頭：`i` 番目から先の、1 歩分の中身の歩を引く。
     pub(super) fn take_subtable(&mut self, i: usize, lookup: &Lookup<'_>) -> Result<(), Stop> {
-        let batch = LIGHT_PER_STEP as usize;
-        if i.checked_rem(batch) == Some(0) {
-            self.take_light(batch.min(lookup.len().saturating_sub(i)))
-        } else {
-            Ok(())
-        }
+        self.take_batch(i, lookup.len())
     }
 
     /// 今の lookup の、字形 `g` での値（0 なら当てない）。いくつもの feature が指していれば、名前の順で初めの 0 でないもの。
@@ -293,6 +306,20 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             }
             k = k.saturating_add(1);
         }
+    }
+
+    /// 今の字形の後ろの、`props` で飛ばさない初めの字形（合字の候補と文脈の規則の 2 つ目の値は、これに合わなければ当たらない）。見えない字なら、
+    /// 合わないときに飛ばされうるので、決まらない。
+    pub(super) fn second<V: View>(&mut self, v: &V, props: LookupProps) -> Result<Second, Stop> {
+        let mut k = 1usize;
+        while let Some(g) = v.ahead(k) {
+            self.take_steps(1)?;
+            if !self.gdef.skips(self.budget, props, g)? {
+                return Ok(if self.may_pass(Role::Input, g) { Second::Any } else { Second::Only(g.id) });
+            }
+            k = k.saturating_add(1);
+        }
+        Ok(Second::Nothing)
     }
 
     /// 今の字形の次（`way` が後ろ向きなら前）の、`props` でも見えない字としても飛ばさない字形の番号。
@@ -591,11 +618,30 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             _ => return Ok(None),
         };
         let Some(set) = table_at(d, sets_at, usize::from(index)) else { return Ok(None) };
-        for i in 0..array16(set, 0).len() {
-            self.take_steps(1)?;
+        let all = array16(set, 0).len();
+        // 次の字形の、規則と比べる値（要るときに 1 度だけ見る。決まらなければ `Second::Any`）
+        let mut second = None;
+        for i in 0..all {
+            self.take_batch(i, all)?;
             let Some(rule) = table_at(set, 0, i) else { continue };
             // 規則は中身の終わりまで続く切り出しなので、長さの差が中身の頭からの位置
             let at = d.len().saturating_sub(rule.len());
+            if let Some(want) = Parts::second(d, at, chained) {
+                let next = match second {
+                    Some(next) => next,
+                    None => match (self.second(t, props)?, wants) {
+                        (Second::Only(id), [_, Want::Class(c), _]) => {
+                            Second::Only(GlyphId(glyph_class(self.budget, c, id)?))
+                        }
+                        (next, _) => next,
+                    },
+                };
+                second = Some(next);
+                if next != Second::Any && next != Second::Only(GlyphId(want)) {
+                    continue;
+                }
+            }
+            self.take_steps(1)?;
             let Some(parts) = Parts::read(d, at, chained, false) else { continue };
             if let Some(rule) = self.fits(t, &parts, wants, props)? {
                 return Ok(Some(rule));
@@ -662,6 +708,18 @@ struct Parts<'a> {
 }
 
 impl<'a> Parts<'a> {
+    /// 中身 `d` の `at` から読む規則の、当てる並びの 2 つ目の値（1 つ目は今の字形なので書いていない）。並びが 1 つか、途中で切れていれば `None`。
+    fn second(d: &[u8], at: usize, chained: bool) -> Option<u16> {
+        // 前の文脈（数と、2 バイトずつの値）か、記録の数を飛ばす
+        let (count, values) = if chained {
+            let input = usize::from(u16_at(d, at)?).saturating_mul(2).saturating_add(at).saturating_add(2);
+            (input, input.saturating_add(2))
+        } else {
+            (at, at.saturating_add(4))
+        };
+        if u16_at(d, count)? > 1 { u16_at(d, values) } else { None }
+    }
+
     /// 中身 `d` の `at` から読む。`whole` なら、当てる並びに今の字形の分も書いてある（形 3）。並びが途中で切れていれば `None`。
     fn read(d: &'a [u8], at: usize, chained: bool, whole: bool) -> Option<Parts<'a>> {
         let list = |at: usize, count: usize| {
