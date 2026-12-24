@@ -1,15 +1,14 @@
 //! 文字の爆弾（m5-plan.md §4）の小さい版を、公開の口で通す。作り手は [`sumie_testkit::text_bombs`]。同じ形の大きい版は
 //! `gen-heavy` の `text-*`・`font-*`（architecture.md §10）で、`bench-sumie --fonts` が時間を測る。
 //!
-//! 今は文字を木に入れない（M5 の単位 T の前）ので、文字のある文書はどれも木を作る前に断る。ここでは、断り方がどの入力でも
-//! 同じこと（書体を渡さなければ `TextWithoutFonts`、渡せば `NotYet(Text)`）と、書体の集まりが見込みどおりに作れるか（飛ばす・
-//! 断る）を確かめる。T が、見込み（[`Expect`]）どおりに描くか断るかの照らしに替える。
+//! 木を作る段までは、見込み（[`Expect`]）どおりに作るか断るかを照らす。計画より先は、文字を描くまで（M5 の単位 P）どの木でも断る。描けるように
+//! なったら、計画と描く段も通し、描く分の見込みと合わせる。
 //!
 //! 見込みは大きい版のもの。文字の爆弾（`text-*`）の小さい版は、`text-extreme-strokes`・`-doubles` のほかは量が少ないので、「描くか断る」のものも
 //! 描けるはず（大きい版が見積もりの段で断られても、計画と描く段はここで通す）。`text-extreme-*` は、1 つの値が文書を断らせると
 //! ほかの値が隠れるので、text を 1 つずつの文書にしても通す。
 //!
-//! T が照らしを替えるときに見るもの：
+//! 描く段まで通すときに見るもの：
 //! - 説明にある割合と手間は、文字を描く前に、今ある口（選び・組版・輪郭）と、字を輪郭の path に替えた SVG で測った見積もり。照らす数は、描けるように
 //!   なってから測り直す
 //! - 「描く」のものは、断らないことだけでなく、説明に「数えた手間で見る」「確保の山で見る」とあれば、その数も照らす
@@ -26,8 +25,8 @@ use sumie::fuzzing::{
     font_axes, font_glyph, font_has, font_outlines, font_picks, font_variant, font_variations, ot_shape, text_items,
 };
 use sumie::{
-    Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, Resource, Resources,
-    SkipReason, Stage, StyleDefaults, Unsupported,
+    Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Limits, Never, ParseOptions, RenderOptions,
+    Resource, Resources, SkipReason, Stage, StyleDefaults, Unsupported, WarningKind,
 };
 use sumie_testkit::font_gen::aat::table_of;
 use sumie_testkit::stack::on_small_stack;
@@ -40,14 +39,41 @@ fn font_set(files: &[Vec<u8>]) -> Result<FontSet, Error> {
     FontSet::new(&sources, &FontLimits::DEFAULT, &Never)
 }
 
-/// 読めて、見積もりと木を作る段が同じ理由で断る。
+/// 書体を渡さなければ、読めて、見積もりと木を作る段が同じ理由で断る。
 #[track_caller]
-fn refused(name: &str, svg: &str, res: &Resources<'_>, why: Feature) {
+fn refused_without_fonts(name: &str, svg: &str) {
     let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap_or_else(|e| panic!("{name}：{e:?}"));
     assert!(doc.needs().text, "{name}：文字がない");
-    let expected = Error::Unsupported(Unsupported { feature: why, position: None });
-    assert_eq!(doc.estimate_build(res, &Never).unwrap_err(), expected, "{name}");
-    assert_eq!(doc.build(res, &Never).err(), Some(expected), "{name}");
+    let expected = Error::Unsupported(Unsupported { feature: Feature::TextWithoutFonts, position: None });
+    assert_eq!(doc.estimate_build(&Resources::NONE, &Never).unwrap_err(), expected, "{name}");
+    assert_eq!(doc.build(&Resources::NONE, &Never).err(), Some(expected), "{name}");
+}
+
+/// 木に描く字が残らない入力の、名前の始め：極端な値、Chrome と同じに読まない `tref`、輪郭の空の字形、代わりの字形の輪郭のない書体。
+const BARE: [&str; 4] = ["text-extreme-", "text-tref-", "font-cff-rolls", "font-same-family-repeated"];
+
+/// 見込みどおりに木になるか、見積もりの段が上限で断る（木を作る段が断るのは、見積もりの漏れ）。木になれば真。
+#[track_caller]
+fn built_as_expected(i: &Input, svg: &str, set: &FontSet) -> bool {
+    let doc = sumie::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let res = Resources::with_fonts(set);
+    if let Err(e) = doc.estimate_build(&res, &Never) {
+        assert!(matches!(e, Error::Limit(_)) && i.expect == Expect::Either, "{}：{e:?}", i.name);
+        assert_eq!(doc.build(&res, &Never).err(), Some(e), "{}", i.name);
+        return false;
+    }
+    let tree = doc.build(&res, &Never).unwrap_or_else(|e| panic!("{}：{e:?}", i.name));
+    let warned = |kind| tree.report().warnings().any(|w| w.kind == kind);
+    assert_eq!(warned(WarningKind::BrokenGlyph), i.expect == Expect::NoOutline, "{}", i.name);
+    let later = Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Text), position: None });
+    match tree.plan(&RenderOptions::DEFAULT, &Never) {
+        Err(e) => assert_eq!(e, later, "{}", i.name),
+        Ok(_) => {
+            let bare = BARE.iter().any(|n| i.name.starts_with(n)) || i.expect == Expect::NoOutline;
+            assert!(bare, "{}：描く字がない", i.name);
+        }
+    }
+    true
 }
 
 /// 文字の爆弾と計測の文が名指しする試験の書体（`tests/fonts/resvg` と `tests/fonts/aat` の全部。ファイルの名前つき）。
@@ -65,37 +91,47 @@ fn one_by_one(svg: &str) -> Vec<String> {
     body.lines().filter(|l| l.starts_with("<text")).map(|l| format!("{head}{l}</svg>")).collect()
 }
 
-/// 全部の入力の小さい版。書体の爆弾は自分の書体を、ほかは試験の書体の全部を渡す。
-#[test]
-fn every_text_input_is_refused_until_text_is_drawn() {
+/// 全部の入力。書体の爆弾は自分の書体を、ほかは試験の書体の全部を渡す。
+fn every_input_is_built_or_refused(size: Size) {
     let ours: Vec<Vec<u8>> = test_fonts().into_iter().map(|f| f.1).collect();
-    let inputs: Vec<Input> = [bombs(Size::Small), benches(Size::Small)].concat();
-    on_small_stack(move || {
-        for i in &inputs {
-            refused(i.name, &i.svg, &Resources::NONE, Feature::TextWithoutFonts);
-            let set = font_set(if i.fonts.is_empty() { &ours } else { &i.fonts });
-            let set = match (i.expect, set) {
-                (Expect::NoSet, Err(e)) => {
-                    let Error::Limit(l) = e else { panic!("{}：{e:?}", i.name) };
-                    assert_eq!((l.stage, l.resource, l.needed), (Stage::FontSet, Resource::Faces, 4097), "{}", i.name);
-                    continue;
-                }
-                (Expect::NoSet, Ok(_)) => panic!("{}：断るはずの集まりを作った", i.name),
-                (_, set) => set.unwrap_or_else(|e| panic!("{}：{e:?}", i.name)),
-            };
-            assert!(!set.is_empty(), "{}", i.name);
-            let skipped: Vec<SkipReason> = set.report().skipped().map(|s| s.reason).collect();
-            assert_eq!(skipped.is_empty(), i.expect != Expect::Skipped, "{}：{skipped:?}", i.name);
-            refused(i.name, &i.svg, &Resources::with_fonts(&set), Feature::NotYet(Later::Text));
-            if i.name.starts_with("text-extreme-") {
-                let all = one_by_one(&i.svg);
-                assert_eq!(all.len(), i.svg.matches("<text").count());
-                for svg in all {
-                    refused(&svg, &svg, &Resources::with_fonts(&set), Feature::NotYet(Later::Text));
-                }
+    for i in &[bombs(size), benches(size)].concat() {
+        refused_without_fonts(i.name, &i.svg);
+        let set = font_set(if i.fonts.is_empty() { &ours } else { &i.fonts });
+        let set = match (i.expect, set) {
+            (Expect::NoSet, Err(e)) => {
+                let Error::Limit(l) = e else { panic!("{}：{e:?}", i.name) };
+                assert_eq!((l.stage, l.resource, l.needed), (Stage::FontSet, Resource::Faces, 4097), "{}", i.name);
+                continue;
+            }
+            (Expect::NoSet, Ok(_)) => panic!("{}：断るはずの集まりを作った", i.name),
+            (_, set) => set.unwrap_or_else(|e| panic!("{}：{e:?}", i.name)),
+        };
+        assert!(!set.is_empty(), "{}", i.name);
+        let skipped: Vec<SkipReason> = set.report().skipped().map(|s| s.reason).collect();
+        assert_eq!(skipped.is_empty(), i.expect != Expect::Skipped, "{}：{skipped:?}", i.name);
+        let built = built_as_expected(i, &i.svg, &set);
+        // 小さい版は量が少ないので、どれも作れる
+        assert!(built || size == Size::Full, "{}", i.name);
+        if i.name.starts_with("text-extreme-") {
+            let all = one_by_one(&i.svg);
+            assert_eq!(all.len(), i.svg.matches("<text").count());
+            for svg in all {
+                built_as_expected(i, &svg, &set);
             }
         }
-    });
+    }
+}
+
+#[test]
+fn every_text_input_is_built() {
+    on_small_stack(|| every_input_is_built_or_refused(Size::Small));
+}
+
+/// 大きい版は、見込みが「描くか断る」のものだけが、見積もりの段で断られてよい（ほかは、断れば落ちる）。
+#[test]
+#[ignore = "大きい版（release でも数分）"]
+fn large_text_inputs_are_built_or_refused_by_the_estimate() {
+    on_small_stack(|| every_input_is_built_or_refused(Size::Full));
 }
 
 /// 文字の爆弾と計測の文は、狙いの書体（可変・和文・AAT）を使う。足りない字は、名前に `-missing-` のあるものだけ。
