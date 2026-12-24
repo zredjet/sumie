@@ -299,6 +299,9 @@ fn tangents_at_degenerate_points() {
         let (a, b) = ends(d, &flat);
         assert!(near(a, (x, 0.0)) && near(b, (x, 0.0)), "{d} {a:?} {b:?}");
     }
+    // 行って戻って、最初の弦の終わりが始めのすぐ隣に来る曲線（2 つに分ける粗さ）でも、道の始めは最初の弦の頭
+    let (_, got) = ask(&data("M0 0Q-5 1e-13 10 0"), &ID, 1e-6, &[0.0]).unwrap();
+    assert!(got[0].unwrap().point == Point::new(0.0, 0.0) && near(got[0], (-1.0, 0.0)), "{got:?}");
     // 端の制御点が重なる曲線の、途中の折り返し（t = 1/2 で x = ±50、そのあと ±40 か 0 へ戻る）には、端の極限の向きを使わない
     let (_, got) = ask(&data("M0 0C80 0 40 0 40 0"), &ID, 1.0, &[50.0, 60.0]).unwrap();
     assert!(near(got[0], (1.0, 0.0)) && near(got[1], (-1.0, 0.0)), "{got:?}");
