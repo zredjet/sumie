@@ -821,6 +821,46 @@ pub(crate) const JOIN_CHAR: u64 = UNICODE_PROPS + 4;
 // Y：向きの区切りと見た目の順の並べ
 
 // D：装飾の線と基準線
+/// 途切れの墨を探す：輪郭の命令 1 つ（写して、帯の上下の端と横切る所を式で解く）・3 次曲線の余分（縦の極を解く）・3 次曲線と帯の端の交わり 1 つ
+/// （2 分探索。[`crate::text::decor::CROSS_STEPS`] 回）。
+pub(crate) const INK_SEGMENT: u64 = 32;
+pub(crate) const INK_CUBIC: u64 = 64;
+pub(crate) const INK_ROOT: u64 = 4 * crate::text::decor::CROSS_STEPS as u64;
+/// 切れ目 1 つを見る（範囲を比べる）。
+pub(crate) const KEEP_CUT: u64 = 2;
+/// 途切れない文字かを引く（[`crate::text::decor::noskip::uncut`]）。
+#[allow(dead_code, reason = "D をつなぐ単位が払う")]
+pub(crate) const UNCUT_CHAR: u64 = search(crate::text::decor::noskip::RANGES as u64);
+
+/// 命令 `verbs` 個（そのうち 3 次曲線が `cubics` 個）の輪郭から墨の端を探す手間の上限（[`crate::text::decor::ink`]）。3 次曲線は縦に単調な 3 つの
+/// 区間に分かれ、区間ごとに、帯の上と下の端を 1 度ずつ横切りうる。
+pub(crate) const fn ink(verbs: u64, cubics: u64) -> u64 {
+    verbs.saturating_mul(INK_SEGMENT).saturating_add(cubics.saturating_mul(INK_CUBIC.saturating_add(6 * INK_ROOT)))
+}
+
+/// 線の矩形から切れ目 `cuts` 個（そのうち、後の線に残る外の線の切れ目の行が、違うもので `lines` 組）を抜く手間と確保の上限
+/// （[`crate::text::decor::keep`]。書く並びを使い回しても同じ）。
+pub(crate) const fn keep(cuts: u64, lines: u64) -> (u64, u64) {
+    use crate::text::decor::{CUT_BYTES, RECT_BYTES};
+    // 行の組は、外の線の上下の端で分かれる
+    let strips = lines.saturating_mul(2).saturating_add(1);
+    let edges = cuts.saturating_mul(2).saturating_add(2);
+    let (rect_work, rect_bytes) = pushes(strips.saturating_mul(cuts.saturating_add(1)), RECT_BYTES);
+    let work = (2 * ALLOC_STEP)
+        .saturating_add(cuts.saturating_mul(KEEP_CUT + OP_STEP + copy(CUT_BYTES)))
+        .saturating_add(edges.saturating_mul(KEEP_CUT + OP_STEP + copy(8)))
+        .saturating_add(stable_sort(cuts, CUT_BYTES))
+        .saturating_add(stable_sort(edges, 8))
+        .saturating_add(strips.saturating_mul(cuts).saturating_mul(KEEP_CUT))
+        .saturating_add(rect_work);
+    let bytes = cuts
+        .saturating_mul(CUT_BYTES)
+        .saturating_add(edges.saturating_mul(8))
+        .saturating_add(stable_sort_bytes(cuts, CUT_BYTES))
+        .saturating_add(stable_sort_bytes(edges, 8))
+        .saturating_add(rect_bytes);
+    (work, bytes)
+}
 
 // X2：`textPath` をつなぐ
 

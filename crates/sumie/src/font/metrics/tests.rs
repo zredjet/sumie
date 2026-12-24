@@ -185,3 +185,15 @@ fn axes_pay() {
     };
     assert_eq!([work(0), work(1), work(MAX_AXES)], [0, 1, 64].map(|n| n * crate::cost::INDEX_STEP));
 }
+
+/// 飾りの線の太さは `post` の 10 バイト目から。欄の前で切れた表は、ない。
+#[test]
+fn underline_thickness_of_post() {
+    let mut post = vec![0u8; 32];
+    post[8..12].copy_from_slice(&[0xff, 0x9c, 0x00, 0x32]);
+    assert_eq!(underline_thickness(&post), Some(50));
+    post[10] = 0xff;
+    assert_eq!(underline_thickness(&post), Some(-206));
+    assert_eq!((underline_thickness(&post[..12]), underline_thickness(&post[..11])), (Some(-206), None));
+    assert_eq!(underline_thickness(&[]), None);
+}
