@@ -503,8 +503,9 @@ impl<'b> FlowWalk<'_, '_, 'b> {
             left = left.saturating_sub(now);
         }
         let from = self.out.nums.len();
-        let nums = &mut self.out.nums;
-        let ok = number_list_f32(s, Span::new(0, s.len()), self.budget, &mut |x| {
+        let (nums, budget) = (&mut self.out.nums, self.budget);
+        let ok = number_list_f32(s, Span::new(0, s.len()), budget, &mut |x| {
+            budget.spend(cost::ROTATE_NUMBER)?;
             if (nums.len().saturating_sub(from) as u64) < u64::from(max) {
                 nums.push(x)?;
             }

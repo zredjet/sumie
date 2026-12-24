@@ -674,9 +674,10 @@ pub(crate) const UNICODE_CASE: u64 = 40;
 pub(crate) const TEXT_VALUES: u64 = 64;
 /// `text` の中の要素 1 つの、計算した値（`style::computed::compute`）の宣言の数に依らない分（描かない要素でも払う）。
 pub(crate) const TEXT_ELEM: u64 = 160;
-/// `rotate` の並びの 1 バイトの、走査が払う分に足す手間（数を確かめてから Chrome の積み方で読み直す。測ると 1 バイト 2.5〜2.9 ns で、
-/// 走査が払うのは 1。`use` の写しごとに読む）。
+/// `rotate` の並びの、走査が払う分（1 バイト 1）に足す手間：1 バイトごと（数を確かめてから Chrome の積み方で読み直す）と、数 1 つごと。
+/// 長い数の並びは 1 バイト 2.5〜2.9 ns、2 バイトの数の並びは 1 つ 13〜15 ns。`use` の写しごとに読む。
 pub(crate) const ROTATE_BYTE: u64 = 2;
+pub(crate) const ROTATE_NUMBER: u64 = 12;
 /// 文字の節の字 1 つを読む手間（符号の解き・空白のまとめ・語の境の状態）。
 pub(crate) const TEXT_CHAR: u64 = 16;
 /// 計算した値を、親のものと最後に置いたものの 2 つと比べて使い回す手間。
