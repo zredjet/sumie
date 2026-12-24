@@ -360,7 +360,7 @@ fn a_curve_exactly_at_the_tolerance_is_split() {
     }
 }
 
-/// 置く所へ描く輪は、型の輪をずらしたもの（太字の頂点の縦の丸めだけは、型にだけある）。
+/// 置く所へ描く輪は、原点に置いた輪をずらしたもの（太字の型は、点の縦を寄せるので割り方も違う）。
 #[test]
 fn a_placed_shape_only_shifts() {
     let build = |w: &mut PathWriter<'_, '_>| {
@@ -368,14 +368,14 @@ fn a_placed_shape_only_shifts() {
         circle(w, (0.4, 0.4), 0.2, false);
     };
     for s in [PLAIN, synth(0.25, 0.04)] {
-        let base = rings(&build, s, &upright(EM));
+        let base = rings_at(&build, s, &upright(EM), Some(Point::new(0.0, 0.0)));
+        assert_eq!(rings(&build, s, &upright(EM)) == base, s.bold == 0);
         for (x, y) in [(0.0, 0.0), (0.25, 0.5), (-3.0, 1024.75)] {
             let r = rings_at(&build, s, &upright(EM), Some(Point::new(x, y)));
             assert_eq!(r.0.iter().map(Vec::len).collect::<Vec<_>>(), base.0.iter().map(Vec::len).collect::<Vec<_>>());
             for (p, q) in r.0.iter().flatten().zip(base.0.iter().flatten()) {
                 assert!((p.x - q.x - x).abs() < 1e-9, "{p:?} {q:?}");
-                let rounded = if s.bold > 0 { quarter(p.y - y) } else { p.y - y };
-                assert!((rounded - q.y).abs() < 1e-9, "{p:?} {q:?}");
+                assert!((p.y - q.y - y).abs() < 1e-9, "{p:?} {q:?}");
             }
         }
     }
@@ -481,6 +481,144 @@ fn bold_points_sit_on_quarter_rows() {
     assert!(!on(&rings(&round, PLAIN, &upright(37.3))));
     // 寄せない字（置く所が決まっている輪）は丸めない
     assert!(!on(&rings_at(&round, synth(0.0, 0.03), &upright(37.3), Some(Point::new(0.0, 0.0)))));
+}
+
+/// 広げた曲線の途中の点（点の決め方だけを、同じ決まりの別の書き方〔Python〕で求めた値と照らす。Chrome で測った曲線 600 本のうち、
+/// 462 本は最大の差が 8/255 以内）。
+#[test]
+fn widened_curves_land_on_the_measured_rows() {
+    type Row<'a> = ([(f64, f64); 3], &'a [(f64, f64)]);
+    #[rustfmt::skip]
+    let rows: [Row<'_>; 5] = [
+        ([(15.37, 8.74), (5.13, 10.99), (4.58, 13.86)], &[(10.847656, 10.0), (7.546875, 11.25), (5.457031, 12.5)]),
+        ([(5.74, 4.87), (4.71, 5.85), (4.28, 9.15)], &[(4.851562, 6.25)]),
+        ([(9.54, 6.17), (8.66, 6.79), (6.98, 7.19)], &[(8.453125, 6.75)]),
+        ([(18.22, 10.93), (18.65, 28.53), (29.98, 29.84)], &[(18.485040, 15.0), (19.148769, 19.0), (20.097709, 22.0), (21.603558, 25.0), (23.292129, 27.0), (24.986328, 28.25), (27.307129, 29.25)]),
+        ([(6.77, 5.0), (12.19, 8.57), (12.48, 15.84)], &[(9.140200, 7.0), (10.557754, 9.0), (11.846429, 12.0)]),
+    ];
+    for (c, want) in rows {
+        let [a, k, b] = c.map(|(x, y)| Point::new(x, y));
+        for (from, to, want) in [(a, b, want.to_vec()), (b, a, want.iter().rev().copied().collect())] {
+            let (b, mut out) = (budget(), Rings::default());
+            let at = Point::new(0.0, 0.0);
+            let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, sink: &mut out };
+            placed.begin().unwrap();
+            placed.bend(&PathSeg::Quad(from, k, to)).unwrap();
+            let got = &out.0[0];
+            assert_eq!(got.len(), want.len() + 1, "{got:?}");
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g.x - w.0).abs() < 1e-6 && g.y == w.1, "{got:?} {want:?}");
+            }
+            assert_eq!(got[want.len()], Point::new(to.x, quarter(to.y)));
+        }
+    }
+}
+
+/// 縦に行って戻る曲線は、戻る先で切ってから割る：先の点が輪に入り、縦は先を越えない。
+#[test]
+fn widened_curves_are_cut_where_they_turn() {
+    let (b, mut out) = (budget(), Rings::default());
+    let at = Point::new(0.0, 0.0);
+    let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, sink: &mut out };
+    placed.begin().unwrap();
+    // 先は (8, 6)
+    placed.bend(&PathSeg::Quad(Point::new(0.0, 0.0), Point::new(8.0, 12.0), Point::new(16.0, 0.0))).unwrap();
+    let got = &out.0[0];
+    assert!(got.contains(&Point::new(8.0, 6.0)), "{got:?}");
+    assert!(got.iter().all(|p| p.y <= 6.0));
+    for (p, q) in got.iter().zip(got.iter().rev().skip(1)) {
+        assert!((p.x + q.x - 16.0).abs() < 1e-9 && p.y == q.y, "{got:?}");
+    }
+}
+
+/// 線の型の輪。
+fn stroke_rings(
+    build: &dyn Fn(&mut PathWriter<'_, '_>),
+    s: Synth,
+    l: &Transform,
+    (half, join, limit): (f64, Join, f64),
+) -> Rings {
+    let b = budget();
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    build(&mut PathWriter::new(&mut verbs, &mut coords));
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let mut out = Rings::default();
+    GlyphShape::stroke(&b, path, s, l, (half, join, limit)).unwrap().draw(&b, None, &mut out).unwrap();
+    out
+}
+
+/// 輪郭の線は、輪郭の両側の帯だけを塗る（字の中は、どちら回りでも、重なる輪郭でも空く）。
+#[test]
+fn stroke_rings_fill_only_the_bands() {
+    let l = upright(EM);
+    for ccw in [true, false] {
+        let build = |w: &mut PathWriter<'_, '_>| {
+            square(w, 0.0, 0.0, 1.0, ccw);
+            circle(w, (0.5, 0.5), 0.3, !ccw);
+            square(w, 0.5, 0.5, 1.0, ccw);
+        };
+        for join in [Join::Miter, Join::Round, Join::Bevel] {
+            let r = stroke_rings(&build, PLAIN, &l, (0.05, join, 4.0));
+            for (x, y) in [(0.1, 0.1), (0.5, 0.45), (0.9, 0.9), (1.2, 1.2), (-0.1, 0.5)] {
+                assert_eq!(r.winding(Point::new(x * EM, -y * EM)), 0, "{ccw} {x} {y}");
+            }
+            for (x, y) in [(0.03, 0.3), (-0.03, 0.3), (0.23, 0.5), (0.17, 0.5), (1.0, 0.97), (1.0, 0.7), (0.7, 1.46)] {
+                assert_ne!(r.winding(Point::new(x * EM, -y * EM)), 0, "{ccw} {x} {y}");
+            }
+        }
+    }
+}
+
+/// 線の角：尖り（限りを超えれば切り落とす）・丸・切り落とし。
+#[test]
+fn stroke_rings_follow_the_join() {
+    let build = |w: &mut PathWriter<'_, '_>| square(w, 0.0, 0.0, 1.0, true);
+    let l = Transform { a: 1000.0, b: 0.0, c: 0.0, d: -1000.0, e: 0.0, f: 0.0 };
+    // 角 (0, 0) から外の斜めへ、塗りの縁までの長さ（太さの半分は 100 画素）
+    let reach = |join, limit| {
+        let r = stroke_rings(&build, PLAIN, &l, (0.1, join, limit));
+        (0..2_000)
+            .map(|i| f64::from(i) * 0.1)
+            .take_while(|d| {
+                let k = d * core::f64::consts::FRAC_1_SQRT_2;
+                r.winding(Point::new(-k - 0.01, k + 0.02)) != 0
+            })
+            .last()
+            .unwrap()
+    };
+    for (join, limit, want) in [
+        (Join::Miter, 4.0, 100.0 * 2f64.sqrt()),
+        (Join::Miter, 1.4, 100.0 * 0.5f64.sqrt()),
+        (Join::Round, 4.0, 100.0),
+        (Join::Bevel, 4.0, 100.0 * 0.5f64.sqrt()),
+    ] {
+        assert!((reach(join, limit) - want).abs() < 0.7, "{join:?} {limit} {}", reach(join, limit));
+    }
+}
+
+/// 曲線は、広げた曲線が 2 次 1 本で足りる（許しは 0.25 画素。90° 未満）なら 1 本で、足りなければ 2 本で広げる。
+#[test]
+fn curves_widen_whole_when_one_quad_is_enough() {
+    let turn = |deg: f64, size: f64| {
+        let (s, c) = deg.to_radians().sin_cos();
+        let build = move |w: &mut PathWriter<'_, '_>| {
+            w.move_to(Point::new(0.0, 0.0)).unwrap();
+            w.quad_to(Point::new(0.5, 0.0), Point::new(0.5 + 0.5 * c, 0.5 * s)).unwrap();
+            w.close().unwrap();
+        };
+        let b = budget();
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        build(&mut PathWriter::new(&mut verbs, &mut coords));
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let l = upright(size);
+        let shape = GlyphShape::stroke(&b, path, PLAIN, &l, (0.02, Join::Miter, 4.0)).unwrap();
+        let seg = path.segments().nth(1).unwrap();
+        let (u, v) = seg_tangents(&seg).unwrap();
+        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, first: None, last: None };
+        shape.widened(&pen, &seg, (unit(u), unit(v))).is_some()
+    };
+    assert!(turn(30.0, 60.0) && turn(80.0, 60.0));
+    assert!(!turn(90.0, 60.0) && !turn(120.0, 60.0));
 }
 
 #[test]
@@ -1122,8 +1260,58 @@ fn bold_points_stay_in_the_frame_of_the_curve() {
             most = [q.x - f.x1, f.x0 - q.x, q.y - f.y1, f.y0 - q.y].into_iter().fold(most, f64::max);
         }
     }
-    // 余白が要る例なので、箱の縁の近くまで来る
-    assert!(most <= 0.0 && most > -0.25, "{most}");
+    // 余白が要る例なので、箱の余白に入る
+    assert!(most <= 0.0 && most > -0.75, "{most}");
+}
+
+/// でたらめな曲線の、太字と線（角は丸と切り落とし：余白だけが頼り）の点は、曲線そのものの箱から作った型の箱を出ない。
+#[test]
+fn random_wide_points_stay_in_the_frame() {
+    let mut r = ChaCha::from_u64(0x6d61_7267);
+    let mut most = [f64::MIN; 2];
+    for k in 0..12_000u32 {
+        let mut p = || Point::new(r.unit_f64() * 1.4 - 0.2, r.unit_f64() * 1.4 - 0.2);
+        let (c, quad) = ([p(), p(), p(), p()], k % 2 == 0);
+        let b = budget();
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        let mut w = PathWriter::new(&mut verbs, &mut coords);
+        w.move_to(c[0]).unwrap();
+        if quad {
+            w.quad_to(c[1], c[2]).unwrap()
+        } else {
+            w.cubic_to(c[1], c[2], c[3]).unwrap()
+        }
+        w.close().unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let mut bounds = Rect::EMPTY;
+        for i in 0..=400 {
+            let t = f64::from(i) / 400.0;
+            bounds.add(if quad { quad_at(c[0], c[1], c[2], t) } else { cubic_at(c[0], c[1], c[2], c[3], t) });
+        }
+        let size = [3.0, 16.0, 60.0, 256.0][k as usize / 2 % 4];
+        let (sin, cos) = (f64::from(k % 7) * 0.3).sin_cos();
+        let l = Transform { a: size * cos, b: size * sin, c: size * sin, d: -size * cos, e: 0.0, f: 0.0 };
+        for (side, half) in [(0, 0.02), (1, [0.005, 0.05, 0.4][k as usize % 3])] {
+            let (shape, f) = if side == 0 {
+                let bold = synth(0.0, half * 2.0);
+                (GlyphShape::new(&b, path, bold, &l).unwrap(), fill_frame(&l, &bounds, bold))
+            } else {
+                let (join, by) = (if k % 4 < 2 { Join::Round } else { Join::Bevel }, half * size);
+                let f = frame_of(&l, &bounds, 0.0);
+                let f = Rect { x0: f.x0 - by, y0: f.y0 - by, x1: f.x1 + by, y1: f.y1 + by };
+                (GlyphShape::stroke(&b, path, PLAIN, &l, (half, join, 4.0)).unwrap(), f)
+            };
+            let mut out = Rings::default();
+            shape.draw(&b, None, &mut out).unwrap();
+            for q in out.0.iter().flatten() {
+                let off = [q.x - f.x1, f.x0 - q.x, q.y - f.y1, f.y0 - q.y].into_iter().fold(f64::MIN, f64::max);
+                assert!(off <= 0.0, "{k} {side} {off} {c:?} {l:?}");
+                most[side] = off.max(most[side]);
+            }
+        }
+    }
+    // 余白をどこまで使うか（いちばん出る所でも、余白の半分は残る）
+    assert!(most[1] > -0.95 && most.iter().all(|&m| m < -0.5), "{most:?}");
 }
 
 /// とても大きな字形の曲線は、決まった深さまで割る。
@@ -1199,7 +1387,7 @@ fn widened_cubics_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "898613e4e1a77532");
+    assert_eq!(format!("{h:016x}"), "979b9fbaa821c166");
 }
 
 /// 手間の内訳：区間・曲線・点ごとに払う（式は `cost`）。
@@ -1224,8 +1412,8 @@ fn shapes_pay_for_every_step() {
         let want = if bold == 0.0 {
             4 * cost::OP_STEP + cost::FLATTEN_CURVE
         } else {
-            // 命令 4 つを数え、輪ごとに、区間（移動を除く）3 つの向きと、2 次の 2 つの部分
-            let ring = 3 * cost::JOIN_TANGENT + 2 * (cost::GLYPH_WIDEN + cost::FLATTEN_CURVE);
+            // 命令 4 つを数え、輪ごとに、区間（移動を除く）3 つの向きと、2 次の全体の試しと、2 つの部分
+            let ring = 3 * cost::JOIN_TANGENT + 3 * cost::GLYPH_WIDEN + 2 * cost::FLATTEN_CURVE;
             let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
             4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring)
         };
@@ -1244,7 +1432,7 @@ fn skipped_chords_pay_too() {
     let (start, mut out) = (b.work(), Rings::default());
     shape.draw(&b, None, &mut out).unwrap();
     let points = (out.count() + out.0.len() as u64) * cost::FLATTEN_POINT;
-    let ring = 3 * cost::JOIN_TANGENT + 2 * cost::GLYPH_WIDEN;
+    let ring = 3 * cost::JOIN_TANGENT + 3 * cost::GLYPH_WIDEN;
     let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
     let paid = 4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring);
     assert_eq!(b.work() - start - points - paid, u64::from(OUTER + INNER) * cost::FLATTEN_POINT);

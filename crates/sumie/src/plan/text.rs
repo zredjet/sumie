@@ -511,6 +511,22 @@ impl<'b> Bench<'b> {
             sink.close_loop()?;
             return Ok(None);
         }
+        if at.is_none() && look.n.dashes[1] == 0 {
+            // 寄せる字の線：広げた曲線にしてから割る（Chrome と同じ順）
+            let nib = letter.nib(look, None);
+            let pen = pen_of(&nib.n, &nib.map, &nib.mode, look.q);
+            let shape = GlyphShape::stroke(
+                b,
+                path,
+                rec.synth,
+                l,
+                (nib.n.stroke_width / 2.0 / letter.size, pen.join, pen.miter_limit),
+            )?;
+            let mut sink = EdgeSink::new(cut.edges, Transform::IDENTITY, false, b);
+            shape.draw(b, None, &mut sink)?;
+            sink.close_loop()?;
+            return Ok(None);
+        }
         // 線を引く座標の輪郭：傾けてから、文字の大きさを掛ける
         let (k, size) = (em_ratio(rec.synth.slant), letter.size);
         self.coords.clear();
