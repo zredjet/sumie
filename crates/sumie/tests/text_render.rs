@@ -223,6 +223,40 @@ fn repeated_letters_share_one_shape() {
     }
 }
 
+/// 続く節の見た目（変形の線形の部分・線の太さ・角・端・破線）が違えば、同じ字でも型を使い回さない：2 つの文字の絵は、1 つずつ描いた
+/// 絵の上下に等しい。
+#[test]
+fn looks_do_not_share_shapes() {
+    let f = noto();
+    let line = "fill=\"none\" stroke=\"#000\" stroke-width=\"6\"";
+    let looks = [
+        ("fill=\"#000\"".to_owned(), "transform=\"rotate(180 60 50)\""),
+        (line.to_owned(), "stroke-width=\"3\""),
+        (line.to_owned(), "transform=\"rotate(180 60 50)\""),
+        (line.to_owned(), "stroke-linejoin=\"round\""),
+        (line.to_owned(), "stroke-miterlimit=\"1\""),
+        (line.to_owned(), "stroke-dasharray=\"9 5\""),
+        (format!("{line} stroke-dasharray=\"9 5\""), "stroke-dasharray=\"5 9\""),
+        (format!("{line} stroke-dasharray=\"9 5\""), "stroke-dashoffset=\"4\""),
+        (format!("{line} stroke-dasharray=\"9 5\""), "stroke-linecap=\"square\""),
+        (format!("{line} stroke-dasharray=\"5% 3%\""), ""),
+    ];
+    for (common, other) in &looks {
+        // 同じ属性は、内側の `tspan` で上書きする（変形だけは `text` に書く）
+        let inner = if other.starts_with("transform") { "" } else { other };
+        let turn = if inner.is_empty() { *other } else { "" };
+        let upper = format!("<text x=\"10\" y=\"60\" {common}>Mk</text>");
+        let lower = format!("<text x=\"10\" y=\"60\" {common} {turn}><tspan {inner}>Mk</tspan></text>");
+        // 破線の % は、外の svg の大きさで決まる
+        let view = if other.is_empty() { "width=\"90\" height=\"60\"" } else { "width=\"160\" height=\"160\"" };
+        let lower = format!("<svg y=\"80\" overflow=\"visible\" {view}>{lower}</svg>");
+        let [both, a, b] = [format!("{upper}{lower}"), upper, lower].map(|body| draw(&f, &body));
+        let half = SIDE * SIDE * 2;
+        assert!(both[..half] == a[..half] && both[half..] == b[half..], "{common} {other}");
+        assert!(ink(&a) > 50.0 && ink(&b) > 50.0 && a[..half] != b[half..], "{common} {other}");
+    }
+}
+
 /// 半透明の塗りや線は 1 字ずつ重なって濃くなり、`opacity` は文字の全体に 1 度だけ掛かる。
 #[test]
 fn overlapping_letters_darken_only_with_paint_opacity() {
@@ -388,4 +422,56 @@ fn extreme_values_leave_the_right_letters() {
     ] {
         assert!(draw(&f, body) == plain, "{what}");
     }
+}
+
+/// 字の本体がキャンバスの外でも、線の届く所は描く（寄せる字・寄せない字・太字・傾き）。
+#[test]
+fn strokes_reach_in_from_outside() {
+    let f = noto();
+    for (size, rest) in [
+        (40, "stroke-width=\"24\""),
+        (40, "stroke-width=\"24\" stroke-dasharray=\"9 1\""),
+        (40, "stroke-width=\"24\" font-weight=\"bold\" font-style=\"italic\""),
+        (300, "stroke-width=\"24\""),
+    ] {
+        // 右の端（送りの 0.1 em ほど手前）が x = 0 の 6 画素ほど左に来る字と、それを 80 画素ずらしたもの
+        let of = |x: i32| {
+            let text = format!(
+                "<text x=\"{x}\" y=\"90\" font-size=\"{size}\" text-anchor=\"end\" fill=\"none\" stroke=\"#000\" {rest}>H</text>"
+            );
+            draw(&f, &text)
+        };
+        let at = size / 10 - 6;
+        let (out, inside) = (of(at), of(at + 80));
+        assert!(ink(&out) > 20.0, "{size} {rest} {}", ink(&out));
+        assert!(is_shifted(&out, &inside, 80, 0), "{size} {rest}");
+    }
+}
+
+/// 太字の線は、太字の幅だけ太い線になる：線の墨は、太さの和に比例する。傾けた字の線は、傾いた塗りの縁に沿う。
+#[test]
+fn synthetic_styles_reach_the_stroke() {
+    let f = noto();
+    let line = |rest: &str| {
+        draw(&f, &format!("<text x=\"20\" y=\"110\" font-size=\"100\" fill=\"none\" stroke=\"#000\" {rest}>I</text>"))
+    };
+    // 100 px の太字の幅は 100 / 24 ほど（大きさで変わる）
+    let (thin, wide, bold) = (
+        ink(&line("stroke-width=\"2\"")),
+        ink(&line("stroke-width=\"6\"")),
+        ink(&line("stroke-width=\"2\" font-weight=\"bold\"")),
+    );
+    assert!(bold > thin * 1.8 && bold < wide * 1.2, "{thin} {bold} {wide}");
+    let slanted = "font-style=\"italic\"";
+    let fill = draw(&f, &format!("<text x=\"20\" y=\"110\" font-size=\"100\" {slanted}>I</text>"));
+    // 塗りの縁（α が半ば）の画素は、2 px の線がほとんど覆う
+    let edge = line(&format!("stroke-width=\"3\" {slanted}"));
+    let (mut on, mut all) = (0, 0);
+    for (a, e) in alpha(&fill).into_iter().zip(alpha(&edge)) {
+        if (64..192).contains(&a) {
+            all += 1;
+            on += u32::from(e > 200);
+        }
+    }
+    assert!(all > 100 && on * 10 >= all * 9, "{on} / {all}");
 }

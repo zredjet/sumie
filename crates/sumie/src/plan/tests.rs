@@ -33,6 +33,7 @@ mod filter_mix;
 mod filter_morph;
 mod filter_turb;
 mod hairline;
+mod letters;
 mod need;
 mod review_u1;
 mod review_u2;
