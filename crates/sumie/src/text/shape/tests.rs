@@ -2047,8 +2047,8 @@ fn marks_reach_over_glyphs_put_beside_a_deleted_one() {
     }
 }
 
-/// 消した幅の空白のそばに `morx` が挿した字形は、空白の代わりの幅を持たない：消えるが、後ろの記号は、その字形の書体の送りだけ戻って基に付く
-/// （`hb-shape` 15.2.0）。
+/// 消した幅の空白のそばに `morx` が挿した字形は、空白の代わりの幅を持たない：消えるが、後ろの記号は、その字形の書体の送りだけ戻って基に付く。
+/// `kerx` の形 4 で結ばれた字形も同じ（`hb-shape` 15.2.0）。
 #[test]
 fn glyphs_put_beside_a_deleted_space_keep_their_own_width() {
     let glyphs = [Some([0, 0, 300, 500]), Some([0, 560, 100, 700]), None, Some([20, 0, 280, 900])];
@@ -2066,16 +2066,33 @@ fn glyphs_put_beside_a_deleted_space_keep_their_own_width() {
         let chain = Chain { default: 1, subtables: vec![gone, insert], ..Chain::default() };
         boxes("a\u{301} b", &glyphs).table(b"morx", aat::morx(&[chain]))
     };
-    let units = |list: [i32; 3]| list.map(|x| x * 720);
+    fn units<const N: usize>(list: [i32; N]) -> [i32; N] {
+        list.map(|x| x * 720)
+    }
     // 送りの単位は 1/720。消した空白のそば：1 em（1,000）でなく、字形 4 の送り（328）だけ戻る
     let [a, x, y] = units([307, -532, 2]);
     assert_eq!(plain(font(3), "a\u{2003}\u{301}"), format!("0:1+{a} 2+0@{x},{y}"));
     // 消していない空白のそばでは、挿した字形も 1 em
     let [em, x, y] = units([1_000, -886, 402]);
     assert_eq!(plain(font(8), "a\u{2003}\u{301}"), format!("0:1+{a} 3+{em} 4+{em} 2+0@{x},{y}"));
+    // `kerx` の形 4 で、字形 2 を字形 1 に結ぶ（相手の 30,40 に、自分の 0,0 を合わせる）
+    let hook = Machine {
+        classes: 6,
+        glyphs: vec![(1, 4), (2, 5)],
+        form: 2,
+        states: vec![vec![0, 0, 0, 0, 1, 2]; 2],
+        entries: vec![(0, 0, vec![0xffff]), (0, 0x8000, vec![0xffff]), (0, 0, vec![0])],
+    };
+    let hooked = aat::kerx4(&hook, &aat::Attach::Places(vec![[30, 40, 0, 0]]), 8);
+    let hooked = |gone: u16| font(gone).table(b"kerx", aat::kerx(2, &[(4, hooked.clone())]));
+    let [a, x, y, mark] = units([307, -605, 40, 314]);
+    assert_eq!(plain(hooked(3), "a\u{2003}\u{301}"), format!("0:1+{a} 2+{mark}@{x},{y}"));
+    let [em, x] = units([1_000, -2_277]);
+    assert_eq!(plain(hooked(8), "a\u{2003}\u{301}"), format!("0:1+{a} 3+{em} 4+{em} 2+{mark}@{x},{y}"));
 }
 
-/// 箱の読めない記号（書体にない番号の字形）は、送り 0 で基の字形の原点に置き、後ろの記号の置き場を動かさない（`hb-shape` 15.2.0）。
+/// 箱の読めない記号（書体にない番号の字形）は、送り 0 で基の字形の原点に置き、後ろの記号の置き場を動かさない（`hb-shape` 15.2.0。置き場のクラスの
+/// 違う記号の間に入ったときは、積み直しが `hb-shape` と違う。壊れた書体だけ）。
 #[test]
 fn marks_without_a_box_sit_at_the_origin_of_the_base() {
     let glyphs = [Some([0, 0, 300, 500]), Some([0, 560, 100, 700]), Some([0, 560, 120, 720])];
