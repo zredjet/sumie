@@ -288,6 +288,7 @@ fn holds(src: &str, what: &str) {
             &crate::limits::RenderLimits::DEFAULT,
         );
         assert_eq!(out.check, Check::Ok, "{what}");
+        assert!(out.reached, "断られた：{what}");
     }
 }
 
@@ -479,6 +480,20 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     for (dash, want) in [("27.0000505 500", "M10 15H37"), ("27.00008 500", "M10 15H37v.0005")] {
         assert!(furthest(&wide("M10 15H37v.00005V45", dash), &solid(want)) <= 4, "{dash}");
     }
+    // butt なら、角からの近さを残した角から測ることが見える（継ぎ目が付く）
+    let butt = |d: &str, dash: &str| path(d, &format!("stroke-width=\"12\" stroke-dasharray=\"{dash}\""), "");
+    for (dash, want) in [("27.00006 500", "M10 15H37"), ("27.00008 500", "M10 15H37v.0005")] {
+        assert!(furthest(&butt("M10 15H37v.00005V45", dash), &butt(want, "1000")) <= 4, "{dash}");
+    }
+    // 角のすぐ手前で始まる部分では、短さを部分の始めの点から見る：同じ向きの短い線分を足して長くなれば、角の継ぎ目が残る
+    for (d, dash, want) in [
+        ("M10 15H36.99996h.00005V45", "10 16.99992 500", "M10 15H20M36.999 15H37V45"),
+        ("M10 15H36.99996v.00005V45", "10 16.99992 500", "M10 15H20M37 15V45"),
+        // 長くなった短い線分の先で終わる部分も
+        ("M10 15H36.99996h.00005V45", "10 16.99992 .0001 500", "M10 15H20M36.999 15H37"),
+    ] {
+        assert!(furthest(&butt(d, dash), &butt(want, "1000")) <= 4, "{d} {dash}");
+    }
     // 角で始まる破線の部分は、前に落とした線分があっても、残した角から次の弦の向きで始まる（閉じの線分が行き過ぎても）
     for (d, want) in [
         ("M10 10L34 42l.00003 -.00004H55", "M10 10L34 42H55"),
@@ -503,15 +518,65 @@ fn a_dropped_line_still_counts_in_the_dashes() {
     // 落とした閉じの線分の手前で終わる破線でも、始めと終わりの端は 1 本の破線に入る形と同じ
     let ring = "M60 30a.05 .05 0 0 1 .05 .05V70H30L59.99996 30z";
     let long = |dash: &str| path(ring, &format!("stroke-width=\"20\" stroke-dasharray=\"{dash}\""), "");
-    let total = 0.05 * core::f64::consts::FRAC_PI_2 + 39.95 + 30.05 + (29.99996f64 * 29.99996 + 1600.0).sqrt();
-    assert!(furthest(&long(&format!("{} 500", total + 0.00002)), &long("1000")) <= 1);
+    // 弧は小さいので弦 1 本で歩く
+    let total = 0.05 * core::f64::consts::SQRT_2 + 39.95 + 30.05 + (29.99996f64 * 29.99996 + 1600.0).sqrt();
+    for past in [0.00001, 0.00002, 0.00003] {
+        assert!(furthest(&long(&format!("{} 500", total + past)), &long("1000")) <= 1, "{past}");
+    }
+    assert!(furthest(&long(&format!("{} 500", total - 0.001)), &long("1000")) > 200);
     // 短い線分の多い道でも、見積もりと範囲の約束を守る（境が短い線分の中に多くある並びも）
-    let many: String =
-        (0..150).map(|i| format!("M{} {}{wiggle}h9{wiggle}v5{wiggle}z", i % 11 * 10, i / 11 * 7)).collect();
-    for dash in ["7 3", ".00002 .00003", "0 .00001 5 0"] {
+    let many = |n: usize, k: f64| -> String {
+        let one =
+            |i: usize| format!("M{} {}{wiggle}h{}{wiggle}v{}{wiggle}z", i % 11 * 10, i / 11 * 7, 9.0 * k, 5.0 * k);
+        (0..n).map(one).collect()
+    };
+    let (many, few) = (many(150, 1.0), many(20, 0.001));
+    for (many, dash) in [(&many, "7 3"), (&many, "0 9 5 0"), (&few, ".00002 .00003"), (&few, ".00007 .00001")] {
         for at in [caps("square", dash), format!("{} vector-effect=\"non-scaling-stroke\"", caps("round", dash))] {
-            holds(&doc(&path(&many, &at, "")), &at);
+            holds(&doc(&path(many, &at, "")), &at);
         }
+    }
+}
+
+/// 破線の境が閉じた部分パスの始めの角のすぐ手前か先（見分けられないほど近く）のとき：最初の部分がすぐ先で終わるなら角をつながず、
+/// 最後の部分がすぐ手前で始まるなら、軸に沿う長方形 1 つの道だけは角をつなぐ（どちらも Chrome 159 の出力から）。
+#[test]
+fn a_dash_boundary_next_to_the_start_corner() {
+    let of = |d: &str, off: f64, style: &str| {
+        path(d, &format!("stroke-width=\"10\" stroke-dasharray=\"7 3\" stroke-dashoffset=\"{off}\" {style}"), "")
+    };
+    // どちらも周は 11 周期で、境が当たるのは始めの角だけ
+    let (rect, poly) = ("M12 12h33v22h-33z", "M10 12h46v12h-37z");
+    let styles = [
+        ("", true),
+        ("stroke-linecap=\"round\"", true),
+        ("stroke-linejoin=\"round\"", true),
+        ("stroke-linejoin=\"bevel\" stroke-linecap=\"square\"", false),
+        ("stroke-linejoin=\"round\" stroke-linecap=\"square\"", false),
+    ];
+    for (style, seen) in styles {
+        for e in [1e-5, 5e-5] {
+            for d in [rect, poly] {
+                // 最初の部分がすぐ先で終わる：角でちょうど終わるのと同じ
+                assert!(furthest(&of(d, 7.0 - e, style), &of(d, 7.0, style)) <= 1, "{d} {style} {e}");
+            }
+            // 最後の部分がすぐ手前で始まる
+            assert!(furthest(&of(poly, e, style), &of(poly, 0.0, style)) <= 1, "{style} {e}");
+            let joined = furthest(&of(rect, e, style), &of(rect, 1e-3, style));
+            assert!(if seen { joined <= 2 } else { joined > 100 }, "{style} {e} {joined}");
+        }
+        assert!(furthest(&of(poly, 1e-3, style), &of(poly, 0.0, style)) > 100, "{style}");
+    }
+    // 周の 6 等分を 5 桁で書いた、ふつうの長方形
+    let sixths = |dash: &str| {
+        format!("<rect x=\"12\" y=\"12\" width=\"32\" height=\"20\" stroke-width=\"12\" stroke-dasharray=\"{dash}\"/>")
+    };
+    assert!(furthest(&sixths("17.33333"), &sixths("17.3333")) <= 1);
+    // 始めの短い線分の中で終わる最初の部分は、間に短い線分だけの部分があっても、最後の部分につながない
+    for cap in ["butt", "square", "round"] {
+        let at = format!("stroke-width=\"10\" stroke-linecap=\"{cap}\" stroke-dasharray=\"0 30 0 30 70 10\"");
+        let [a, want] = ["M12 12h.00005H42v.00005V42H12z", "M12 12H42V42H12z"].map(|d| path(d, &at, ""));
+        assert!(furthest(&a, &want) <= 4, "{cap} {}", furthest(&a, &want));
     }
 }
 
