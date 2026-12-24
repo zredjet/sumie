@@ -379,3 +379,14 @@ pub fn text_seeds() -> Vec<(String, Vec<u8>)> {
     let mut rng = ChaCha::from_u64(0x5eed_07e1);
     (0..24).map(|k| (format!("case-{k:02}"), (0..60 + 12 * k).map(|_| rng.next_u32() as u8).collect())).collect()
 }
+
+/// ファズの対象 `text_render` の種：頭の 4 バイト（倍率と範囲）と、[`text_case`] に渡すバイト。
+pub fn render_seeds() -> Vec<(String, Vec<u8>)> {
+    let mut rng = ChaCha::from_u64(0x5eed_9001);
+    (0..24)
+        .map(|k| {
+            let data = (0..64 + 12 * k).map(|_| rng.next_u32() as u8);
+            (format!("case-{k:02}"), data.collect())
+        })
+        .collect()
+}
