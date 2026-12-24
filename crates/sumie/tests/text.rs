@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use sumie::fuzzing::{Check, StageOutcome, text_ops, text_ops_limited};
+use sumie::fuzzing::{Check, StageOutcome, text_boxes, text_ops, text_ops_limited};
 use sumie::{Cancel, Error, FontKey, FontLimits, FontSet, FontSource, Never, ParseOptions, Resources, StyleDefaults};
 use sumie_testkit::alloc::{Heap, assert_heap_within, measure};
 use sumie_testkit::chacha::ChaCha;
@@ -358,6 +358,67 @@ impl Cancel for From {
         }
         self.after.fetch_add(1, Ordering::Relaxed);
         true
+    }
+}
+
+/// 覚えた組み方の使い回し：まとまりになりうる字（合字・カーニング）の `text` を、置き方・要素の切れ目・倍率・値を変えて 1 つの文書に並べても、
+/// 箱は 1 つずつの文書と同じ（前の `text` の組み方が、違う置き方の `text` に漏れない）。
+#[test]
+fn remembered_shapes_do_not_leak_between_texts() {
+    let shapes = [
+        "<text y=\"20\">fi</text>",
+        "<text x=\"5 20\" y=\"20\">fi</text>",
+        "<text x=\"5\" y=\"20\">fi</text>",
+        "<text y=\"20 24\">fi</text>",
+        "<text y=\"20\" dx=\"0 3\">fi</text>",
+        "<text y=\"20\" dx=\"0 0\">fi</text>",
+        "<text y=\"20\" rotate=\"0 10\">fi</text>",
+        "<text y=\"20\" rotate=\"10\">fi</text>",
+        "<text y=\"20\">f<tspan>i</tspan></text>",
+        "<text y=\"20\">f<tspan x=\"5\">i</tspan></text>",
+        "<text y=\"20\">f<tspan dy=\"0\">i</tspan></text>",
+        "<text y=\"20\">f<tspan font-weight=\"700\">i</tspan></text>",
+        "<text y=\"20\">f<tspan fill=\"red\">i</tspan></text>",
+        "<text y=\"20\" letter-spacing=\"2\">fi</text>",
+        "<text y=\"20\" letter-spacing=\"0\">fi</text>",
+        "<text y=\"20\" textLength=\"40\">fi</text>",
+        "<text y=\"20\" textLength=\"40\" lengthAdjust=\"spacingAndGlyphs\">fi</text>",
+        "<text y=\"20\" style=\"font-variant-ligatures:none\">fi</text>",
+        "<text y=\"20\" style=\"font-kerning:none\">fi</text>",
+        "<text y=\"20\" style=\"font-feature-settings:'liga' 0\">fi</text>",
+        "<text y=\"20\" text-rendering=\"geometricPrecision\">fi</text>",
+        "<text y=\"20\" font-size=\"21\">fi</text>",
+        "<text y=\"20\" transform=\"scale(2)\">fi</text>",
+        "<text y=\"20\" transform=\"scale(2)\">f<tspan>i</tspan></text>",
+        "<text y=\"20\" transform=\"scale(2)\" x=\"5 20\">fi</text>",
+        "<text y=\"20\">AVf</text>",
+        "<text y=\"20\">A<tspan>V</tspan>f</text>",
+        "<text y=\"20\">f</text>",
+        "<text y=\"20\">i</text>",
+    ];
+    let names = ["NotoSerif-Regular", "SourceSansPro-Regular", "Amiri-Regular", "Yellowtail-Regular"];
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg");
+    let files: Vec<Vec<u8>> = names.iter().map(|n| std::fs::read(format!("{dir}/{n}.ttf")).unwrap()).collect();
+    let set = font_set(&files);
+    let boxes = |body: &str| {
+        let source = svg(body);
+        let doc = sumie::parse(source.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let mut seen = Vec::new();
+        text_boxes(&doc, &set, &mut |b| seen.push((b.bounds, b.advance))).unwrap();
+        seen
+    };
+    for family in ["Noto Serif", "Source Sans Pro", "Amiri", "Yellowtail"] {
+        let group = |body: &str| format!("<g font-family=\"{family}\" font-size=\"20\">{body}</g>");
+        let one = |t: &&str| match boxes(&group(t))[..] {
+            [b @ (Some(_), _)] => b,
+            ref b => panic!("{family} の {t}：{b:?}"),
+        };
+        let alone: Vec<_> = shapes.iter().map(one).collect();
+        assert_eq!(boxes(&group(&shapes.concat())), alone, "{family}");
+        // 逆の順と、2 度ずつ
+        let back: String = shapes.iter().rev().flat_map(|t| [*t, *t]).collect();
+        let twice: Vec<_> = alone.iter().rev().flat_map(|b| [*b, *b]).collect();
+        assert_eq!(boxes(&group(&back)), twice, "{family}：逆の順");
     }
 }
 
