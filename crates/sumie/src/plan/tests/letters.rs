@@ -65,7 +65,9 @@ fn shape_counts_cover_every_place() {
         let quarter = (ONE / 4) as i32;
         let g = PlanGlyph { shape: 0, x: at(&mut r) / quarter * quarter, y: at(&mut r) / quarter * quarter };
         let mut room = [Edge { x0: 0, y0: 0, x1: 0, y1: 0, dir: 0 }; 8];
+        let paid = b.work();
         let moved = g.shift(&edges, &mut room, &b).unwrap().to_vec();
+        assert_eq!(b.work() - paid, edges.len() as u64 * cost::GLYPH_EDGE);
         assert_eq!(shape.placed_box(&g), edges_box(&moved, &b).unwrap().0, "{edges:?} {g:?}");
         let (x, y) = (i64::from(at(&mut r)) / ONE, i64::from(at(&mut r)) / ONE);
         let whole = PixelBox { x0: -1 << 22, y0: -1 << 22, x1: 1 << 22, y1: 1 << 22 };

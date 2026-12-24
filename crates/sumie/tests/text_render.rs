@@ -292,6 +292,11 @@ fn strokes_lie_over_every_fill() {
     };
     let (over, under) = (red(""), red("style=\"paint-order:stroke\""));
     assert!(over > under * 3 / 2 && under > 0, "{over} {under}");
+    // 寄せる塗りと、寄せない線（とがる角の限りが大きく、箱が大きすぎる）が混ざっても、順は同じ
+    let far = "stroke-miterlimit=\"100000\"";
+    assert!(red(far).abs_diff(over) * 20 < over, "{} {over}", red(far));
+    let far = "stroke-miterlimit=\"100000\" style=\"paint-order:stroke\"";
+    assert!(red(far).abs_diff(under) * 20 < under, "{} {under}", red(far));
 }
 
 /// 細い線の墨は、太さに比例する（1 画素より細くても、本当の太さの外形を塗る）。
