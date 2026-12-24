@@ -418,11 +418,13 @@ fn sources_and_clusters() {
 }
 
 /// 位置を一緒に受ける続きの番号（字形ごと）。番号の境は、Chrome 159 の `textLength` の配りの境（Verdana・Tahoma・Ayuthaya・AppleGothic・
-/// Hiragino Sans など）と `hb-shape` 15.2.0 の番号。
+/// Hiragino Sans など）と `hb-shape` 15.2.0 の番号。インド系とミャンマーの文字は、`letter-spacing` の入る数（Devanagari MT・Myanmar MN・
+/// Noto Sans Myanmar など 23 家）。
 #[test]
 fn numbers_of_positions() {
     let aat = Ways { aat: true, thai: true };
-    let held = "abx\u{301}\u{323}กข\u{e48}\u{e4d}\u{e32}\u{e33}가\u{1112}\u{1161}\u{119e}\u{11ab}\u{302e}👩\u{1f3fb}";
+    let held = "abx\u{301}\u{323}กข\u{e48}\u{e4d}\u{e32}\u{e33}가\u{1112}\u{1161}\u{119e}\u{11ab}\u{302e}👩\u{1f3fb}\
+        क\u{94d}ष\u{93f}က\u{102c}\u{1038}\u{103c}";
     let numbers = |text: &str, ways: Ways| {
         let (b, set) = (budget(), font_set(&[char_font("A", "Regular", 400, held)]));
         let mut n = Normalizer::new(&b, &set);
@@ -470,6 +472,13 @@ fn numbers_of_positions() {
         ("\u{1112}\u{1161}\u{11ab}\u{11ab}b", &[0, 0, 0, 3, 4], &[0, 1, 2, 3, 4]),
         ("가\u{11ab}b", &[0, 1, 2], &[0, 1, 2]),
         ("가\u{302e}b", &[0, 0, 2], &[0, 0, 2]),
+        // 結ぶ子音（AAT の書体では、子音ごとに始まる）
+        ("क\u{94d}ष\u{93f}b", &[0, 0, 0, 0, 4], &[0, 0, 2, 2, 4]),
+        ("क\u{94d}\u{200d}षb", &[0, 0, 0, 0, 4], &[0, 0, 0, 3, 4]),
+        ("क\u{94d}\u{200c}षb", &[0, 0, 2, 3, 4], &[0, 0, 2, 3, 4]),
+        // UAX #29 のまとまりが切れる、ミャンマー文字の記号
+        ("က\u{103c}\u{102c}\u{1038}က", &[0, 0, 0, 0, 4], &[0, 0, 0, 0, 4]),
+        ("\u{1038}\u{102c}b", &[0, 0, 2], &[0, 0, 2]),
     ] {
         assert_eq!(numbers(text, PLAIN), open_type, "{text:?}");
         assert_eq!(numbers(text, aat), morx, "{text:?} AAT");

@@ -33,7 +33,7 @@ use crate::font::{FaceNo, GlyphId};
 use crate::mem::{MVec, Plain};
 use crate::unicode::cluster::Breaker;
 use crate::unicode::norm::{MAX_DECOMPOSED, canonical_order, compose, decompose_step, nfc};
-use crate::unicode::{Break, props};
+use crate::unicode::{Break, Conjunct, props};
 
 /// [`NormChar::flags`] のビット。
 pub(crate) mod norm_flags {
@@ -122,11 +122,17 @@ fn is_hangul(c: char) -> bool {
     matches!(props(c).grapheme_break(), Break::L | Break::V | Break::T | Break::Lv | Break::Lvt)
 }
 
-/// 前の字の番号を続ける字か（結合の記号・ZWJ など、ふつうの字の後ろでまとまりが切れない字）。
+/// 前の字の番号を続ける字か（結合の記号・ZWJ など、ふつうの字の後ろでまとまりが切れない字）。UAX #29 が切るミャンマー文字の U+102C・1038 なども、
+/// 結合の記号（Mc）なら続ける。
 fn follows(c: char) -> bool {
     let mut breaker = Breaker::new();
     breaker.next(props('a'));
-    c != NON_JOINER && !breaker.next(props(c))
+    c != NON_JOINER && (props(c).category().is_mark() || !breaker.next(props(c)))
+}
+
+/// UAX #29（GB9c）が前の子音とつなぐ子音か（AAT の書体では、自分の番号で始まる）。
+fn is_consonant(c: char) -> bool {
+    props(c).conjunct() == Conjunct::Consonant
 }
 
 /// タイ文字の「ำ」とラオ文字の U+0EB3 の、分けた 2 字（上の輪と「า」）。
@@ -273,7 +279,9 @@ impl<'a, 'b> Normalizer<'a, 'b> {
     /// - U+200C と、大文字に写した下付きのイオタは、自分の番号で始まる（後ろの記号は、その番号を続ける。区切りの側が、初めから別のまとまりにする）
     /// - ハングルは、音節（字母の並びか、音節の字と終声）ごとに始まる。AAT の書体では、合わさらない字母ごとに始まる
     /// - 分けなかった「ำ」（U+0E33・U+0EB3。AAT の書体と、「า」か輪を持たない書体）は、自分の番号で始まる
-    /// - U+200B のような、まとまりが必ず切れる字の後ろの結合の記号は、前の番号を続ける
+    /// - 結んだ子音（GB9c がつなぐ「क्ष」など）は、AAT の書体では子音ごとに始まる
+    /// - U+200B のような、まとまりが必ず切れる字の後ろの結合の記号は、前の番号を続ける。ミャンマー文字の U+102C・1038 のような、まとまりの頭に
+    ///   なる記号（Mc）も同じ
     ///
     /// `letter-spacing` だけは、番号の最初の字が BMP の Default_Ignorable か U+FFFC なら足さず、つながる文字の区切り
     /// （[`marks::CURSIVE`](super::shaped::marks::CURSIVE)）では、語の間も入る空白の番号にだけ足す（L が見る）。
@@ -329,7 +337,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 self.budget.spend(cost::NORM_CHAR)?;
                 // 字母の並びは、OpenType の書体なら 1 つの音節
                 let joined = !self.ways.aat && matches!(props(t.c).grapheme_break(), Break::V | Break::T);
-                if (is_hangul(t.c) && !joined) || am_parts(t.c).is_some() {
+                if (is_hangul(t.c) && !joined) || am_parts(t.c).is_some() || (self.ways.aat && is_consonant(t.c)) {
                     self.cluster = t.source;
                 }
                 let flags = if is_seen(t.c) { norm_flags::MISSING } else { norm_flags::HIDDEN };
@@ -350,7 +358,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 let joined = from == 0 && self.cluster != t.source && props(t.c).category().is_mark();
                 deep = if joined { self.marked(chars)? } else { !is_selector(t.c) && self.marked(rest)? };
             }
-            if is_hangul(t.c) {
+            if is_hangul(t.c) || (self.ways.aat && is_consonant(t.c)) {
                 self.cluster = t.source;
             }
             let used = if self.ways.aat { 0 } else { self.hangul(*t, rest)? };

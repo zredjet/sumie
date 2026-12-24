@@ -30,7 +30,7 @@ use crate::text::trim::{Ink, Punct, PunctShapes, trimmed};
 use crate::unicode::case::{CaseLang, upper};
 use crate::unicode::cluster::clusters;
 use crate::unicode::norm::{compose, decompose_step, nfd};
-use crate::unicode::{Break, Category, Script, props};
+use crate::unicode::{Break, Category, Conjunct, Script, props};
 
 /// 値の組 1 つと、その字（`text` の中の続き 1 つ）。
 #[derive(Debug, Clone, Copy)]
@@ -1750,6 +1750,7 @@ fn naive_heads(
     let vowel = |c: char| matches!(c, '\u{1160}'..='\u{11a7}' | '\u{d7b0}'..='\u{d7c6}');
     let tail = |c: char| matches!(c, '\u{11a8}'..='\u{11ff}' | '\u{d7cb}'..='\u{d7fb}');
     let open = |c: char| matches!(c, '\u{ac00}'..='\u{d7a3}') && u32::from(c).wrapping_sub(0xac00) % 28 == 0;
+    let conjunct = |c: char| aat && props(c).conjunct() == Conjunct::Consonant;
     let mut now = before;
     // 今の音節の、残りの字の数
     let mut inside = 0u32;
@@ -1761,6 +1762,7 @@ fn naive_heads(
             false
         } else if missing == Missing::Base {
             c == '\u{200c}'
+                || conjunct(c)
                 || matches!(c, '\u{e33}' | '\u{eb3}')
                 || (hangul && (aat || !(vowel(c) || tail(c))))
                 || (k == 0 && matches!(props(c).grapheme_break(), Break::V | Break::T))
@@ -1779,9 +1781,11 @@ fn naive_heads(
         } else if matches!(c, '\u{e33}' | '\u{eb3}') {
             kept(source, c)
         } else {
-            c == '\u{200c}'
+            c == '\u{200c}' || conjunct(c)
         };
-        let goes_on = k > 0 || matches!(props(c).grapheme_break(), Break::Extend | Break::Zwj | Break::SpacingMark);
+        let goes_on = k > 0
+            || props(c).category().is_mark()
+            || matches!(props(c).grapheme_break(), Break::Extend | Break::Zwj | Break::SpacingMark);
         now = now.filter(|_| goes_on && !own).or(Some(source));
         out.push(now.unwrap_or(source))?;
     }
