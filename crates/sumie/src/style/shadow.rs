@@ -126,10 +126,12 @@ impl Shadow {
         self.at(root, node).and_then(|at| self.index.as_slice().get(at)).is_some_and(|x| x & ABSENT != 0)
     }
 
-    /// 節を含む影の根 1 つを見る手間を払う（回る前に呼ぶ）。写しのある文書だけ：ほかの文書では、節を含む根は祖先か自分を指す
-    /// 参照先の数までなので、節ごとの手間に含む。
+    /// 節を含む影の根 1 つを見る手間を払う（回る前に呼ぶ）。払うのは写しのある文書だけで、ほかの文書の見積もりには入れて
+    /// いない。1 つの節を含む根は深さの上限（1,024）まであるので、払わない分だけ中止の印を早く見る。
     pub(crate) fn pay_context(&self, budget: &Budget<'_>) -> Result<(), Error> {
-        if self.copied { budget.spend(cost::OP_STEP) } else { Ok(()) }
+        let paid = if self.copied { cost::OP_STEP } else { 0 };
+        budget.spend(paid)?;
+        budget.unpaid(cost::CONTEXT_LOOK.saturating_sub(paid))
     }
 
     /// 影の根 `root` の中の節 `node` の、`index` の中の位置。
