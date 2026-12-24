@@ -1025,16 +1025,13 @@ enum Reason {
     /// 太さ 501〜599 も、ウェブの書体では太字に合成し（x の高さが変わる）、システムの書体では合成しない。システムの書体（`--fonts system`）では、書体の
     /// 寸法の終わりの桁で、掛けたあとの大きさの切り捨てが 0.01 px 変わる分だけを許す
     Adjusted,
-    /// 約物の間を詰める機能（`chws`）を持つ書体の約物の隣が、代わりの書体の字：Chrome はその間を詰めない（sumie は詰める。システムの書体に当たる
-    /// 並びはない）
-    Spaced,
     /// 1 文だけの文書で測れば合う：Chrome は、同じ文書のほかの文が作った、ごく近い大きさの書体を使い回す
     Neighbor,
 }
 
 /// 理由つきの文の、ふだんの数：埋め込む書体の 25,200 文と、システムの書体の 14,400 文（どちらも種 1〜12）での数。ない理由は 0。規則が壊れると、違いが
 /// これらの理由に紛れて増えることがあるので、[`most`] を超えたら誤りにする（`--svg` の文は、理由の起きる形をねらって書くので、見ない）。
-const USUAL: [(Reason, f64, f64); 13] = [
+const USUAL: [(Reason, f64, f64); 12] = [
     (Reason::Matrix, 184.0, 62.0),
     (Reason::Edge, 1.0, 1.0),
     (Reason::Shifted, 50.0, 0.0),
@@ -1046,7 +1043,6 @@ const USUAL: [(Reason, f64, f64); 13] = [
     (Reason::Fallback, 0.0, 46.0),
     (Reason::Colored, 391.0, 0.0),
     (Reason::Adjusted, 194.0, 4.0),
-    (Reason::Spaced, 5.0, 0.0),
     (Reason::Neighbor, 3.0, 1.0),
 ];
 /// [`USUAL`] を数えた文の数。
@@ -1529,10 +1525,6 @@ fn judge(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> {
     }
     if fonts.kinds.is_empty() && ours != theirs {
         return Ok(Verdict::Known(Reason::Fallback, v));
-    }
-    let chws = |c: &TextCell| fonts.names[c.face as usize].starts_with("sumietestchws");
-    if cells.windows(2).any(|p| chws(&p[0]) != chws(&p[1])) && ours == theirs {
-        return Ok(Verdict::Known(Reason::Spaced, v));
     }
     for matrix in [s.matrix, chrome_matrix(s.matrix)] {
         if near_with_edges(fonts, w, d, matrix, near)? {
