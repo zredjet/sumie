@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="250" height="180" fill="none" stroke="#000" stroke-width="8">
+  <!-- pathLength のある破線の位相が並びの境にちょうど当たる：隙間から始まり、始めの点に端の点を描かない -->
+  <path d="M10 40A20 20 0 0 1 50 40" pathLength="100" stroke-dasharray="25 25" stroke-dashoffset="75" stroke-linecap="square"/>
+  <path d="M70 20H120" pathLength="100" stroke-dasharray="10 10" stroke-dashoffset="90" stroke-linecap="round" stroke-width="6"/>
+  <path d="M140 40L192 19" pathLength="1" stroke-dasharray=".1 .1" stroke-dashoffset=".5" stroke-linecap="square" stroke-width="5" stroke="#a04020"/>
+  <path d="M205 40Q225 5 240 40" pathLength="100" stroke-dasharray="20 5" stroke-dashoffset="95" stroke-linecap="round" stroke-width="5" stroke="#2060a0"/>
+  <!-- 境が長さ 0 の線：いつも始めの点から点を描く -->
+  <path d="M12 70H109" pathLength="100" stroke-dasharray="0 10" stroke-dashoffset="30" stroke-linecap="round"/>
+  <path d="M130 70L240 60" pathLength="100" stroke-dasharray="0 25" stroke-dashoffset="75" stroke-linecap="square" stroke="#208040"/>
+  <!-- 線とみなすほど平らな曲線で始まる・終わる閉じた形に、周より長い破線を付ける：端は弦の向き -->
+  <g stroke-width="16" stroke-dasharray="1000">
+    <path d="M20 105C20 104.9 40 105 60 105V165H20z"/>
+    <path d="M90 105Q90 104.9 130 105V165H90z" stroke="#a04020"/>
+    <path d="M160 105V165H215V105C190 105 160 104.9 160 105z" stroke="#2060a0"/>
+  </g>
+</svg>
