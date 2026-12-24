@@ -4344,18 +4344,6 @@ fn edges_box(edges: &[Edge], budget: &Budget<'_>) -> Result<(PixelBox, u32), Err
 /// 部分パスの点と閉じたかを受け取る口。
 pub(crate) type SubpathFn<'a> = dyn FnMut(Poly<'_>, bool) -> Result<(), Error> + 'a;
 
-/// 2 つの点 a・b を、線では同じ点とみなすか：線を作る座標系（`js`）で x と y の差が、どちらも 1/16384 ÷ 描く倍率（変形の列の
-/// 長さの大きい方。線を描く座標系で作るなら 1）以下か、f32 の座標で同じとき（f64 では違う点でも、Chrome は点を f32 で持つので
-/// 同じ点になる。値が変わるのを承知で比べる）。相対の命令で始めの点に戻る形は、足し算の丸めで 1e-15 ほどの閉じの線分が残り、
-/// その向きが始めの角の継ぎ目と端に出ていた（境は Chrome 159 の出力から。ADR-262）。
-fn same_spot(a: Point, b: Point, t: &Transform, js: &Transform) -> bool {
-    const NEAR: f64 = 1.0 / 16384.0;
-    // 要素の座標系で作る線は描く変形の倍率、描く座標系で作る線は 1
-    let k = if *js == Transform::IDENTITY { t.column_scale() } else { 1.0 };
-    let (d, u, v) = (js.apply_vec(Point::new(b.x - a.x, b.y - a.y)), js.apply(a), js.apply(b));
-    (d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
-}
-
 /// 線の区間を折れ線に残すか（[`Spots::step`]）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Spot {
@@ -4367,11 +4355,12 @@ enum Spot {
     Drop,
 }
 
-/// 線の部分パスの、見分けられないほど短い線分（[`same_spot`]）を落とす歩き。計画（[`subpaths`]）と見積もり（[`count`]）が
+/// 線の部分パスの、見分けられないほど短い線分（[`Spots::same`]）を落とす歩き。計画（[`subpaths`]）と見積もり（[`count`]）が
 /// 同じ順で呼ぶ。Chrome と同じく、直前に残した点からの差で見て、全体がごく小さい部分パスでは落とさない（ADR-262）。
 struct Spots<'t> {
-    t: &'t Transform,
+    /// 線を作る座標系への変形と、その座標系の長さに掛ける描く倍率
     js: &'t Transform,
+    scale: f64,
     /// 直前に残した点（`wide` でなければ始めの点）
     kept: Point,
     /// 始めの点から見分けられるほど離れた区間か、曲線があったか
@@ -4379,8 +4368,21 @@ struct Spots<'t> {
 }
 
 impl<'t> Spots<'t> {
-    fn new(t: &'t Transform, js: &'t Transform) -> Spots<'t> {
-        Spots { t, js, kept: Point::new(0.0, 0.0), wide: false }
+    /// `t` は描く座標系への変形。描く倍率は変形の列の長さの大きい方（線を描く座標系で作るなら 1）。
+    fn new(t: &Transform, js: &'t Transform) -> Spots<'t> {
+        let scale = if *js == Transform::IDENTITY { t.column_scale() } else { 1.0 };
+        Spots { js, scale, kept: Point::new(0.0, 0.0), wide: false }
+    }
+
+    /// 残した点と `p` を同じ点とみなすか：線を作る座標系で x と y の差が、どちらも 1/16384 ÷ 描く倍率 以下か、f32 の座標で
+    /// 同じとき（f64 では違う点でも、Chrome は点を f32 で持つので同じ点になる。値が変わるのを承知で比べる）。相対の命令で
+    /// 始めの点に戻る形は、足し算の丸めで 1e-15 ほどの閉じの線分が残り、その向きが始めの角の継ぎ目と端に出ていた（境は
+    /// Chrome 159 の出力から。ADR-262）。
+    fn same(&self, p: Point) -> bool {
+        const NEAR: f64 = 1.0 / 16384.0;
+        let (a, k) = (self.kept, self.scale);
+        let (d, u, v) = (self.js.apply_vec(Point::new(p.x - a.x, p.y - a.y)), self.js.apply(a), self.js.apply(p));
+        (d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
     }
 
     fn begin(&mut self, p: Point) {
@@ -4391,7 +4393,7 @@ impl<'t> Spots<'t> {
     fn step(&mut self, seg: PathSeg) -> (Spot, PathSeg) {
         let end = crate::geom::flatten::end_point(&seg);
         let line = matches!(seg, PathSeg::Line(..));
-        if line && same_spot(self.kept, end, self.t, self.js) {
+        if line && self.same(end) {
             return (if self.wide { Spot::Drop } else { Spot::Keep }, seg);
         }
         let step = if self.wide { Spot::Keep } else { Spot::First };
@@ -4407,7 +4409,7 @@ impl<'t> Spots<'t> {
 
     /// `b` への閉じの線分を落とすか。
     fn closes(&self, b: Point) -> bool {
-        self.wide && same_spot(self.kept, b, self.t, self.js)
+        self.wide && self.same(b)
     }
 }
 
