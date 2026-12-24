@@ -79,8 +79,7 @@ pub(in crate::tree) struct BlockPart {
 impl Plain for BlockPart {}
 
 /// 組んで初めてわかる、まだ描かない機能。
-const BLOCK_LATERS: [(u32, Later); 2] =
-    [(marks::LATER_BIDI, Later::Direction), (marks::LATER_REORDER, Later::AatReorder)];
+const BLOCK_LATERS: [(u32, Later); 1] = [(marks::LATER_BIDI, Later::Direction)];
 
 /// 組んだ `text` の警告の印（要素ごとに 1 度ずつ報告に載せる）。
 mod warn {
