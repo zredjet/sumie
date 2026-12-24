@@ -4292,6 +4292,15 @@ fn edges_box(edges: &[Edge], budget: &Budget<'_>) -> Result<(PixelBox, u32), Err
 /// 部分パスの点と閉じたかを受け取る口。
 pub(crate) type SubpathFn<'a> = dyn FnMut(Poly<'_>, bool) -> Result<(), Error> + 'a;
 
+/// 閉じの線分 a → b を、長さ 0 とみなすか：描く座標系（`t`）で x と y の差がどちらも 1/16384 画素以下か、線を作る座標系
+/// （`js`）の f32 の座標で同じとき。相対の命令で始めの点に戻る形は、足し算の丸めで 1e-15 ほどの線分が残り、その向きが始めの
+/// 角の継ぎ目と端に出ていた（Chrome は同じ境で落とす。Chrome 159 の出力から。ADR-262）。
+fn closes_at_start(a: Point, b: Point, t: &Transform, js: &Transform) -> bool {
+    const NEAR: f64 = 1.0 / 16384.0;
+    let (d, u, v) = (t.apply_vec(Point::new(b.x - a.x, b.y - a.y)), js.apply(a), js.apply(b));
+    (d.x.abs() <= NEAR && d.y.abs() <= NEAR) || (u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32)
+}
+
 /// 部分パスごとに平坦化した点（ユーザー単位）を `poly` に集め、`f(点, 閉じたか)` を呼ぶ。`join_space` があれば点に滑らかさの
 /// 印を付け、区間のつなぎ目の接線をその座標系（線を作る座標系：non-scaling と細い線は描く座標系）で比べる（単位 2 の 5 回目の
 /// レビュー：ユーザー単位で比べると、縦横の倍率の違う変形で描く座標系の角を滑らかとみなし、曲がる角の見積もりも超えた）。
@@ -4347,7 +4356,9 @@ pub(crate) fn subpaths(
                 if open && smooth {
                     // 閉じの線分（長さがあれば）と、始めの点のつなぎ目（区間ごとにつなぎ目の向きを求める手間を払う）
                     budget.spend(cost::JOIN_TANGENT)?;
-                    let closing = crate::geom::seg_tangents(&seg).map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)));
+                    let near = poly.len() > 2 && closes_at_start(a, b, t, &js);
+                    let closing = if near { None } else { crate::geom::seg_tangents(&seg) }
+                        .map(|(a, b)| (js.apply_vec(a), js.apply_vec(b)));
                     let start_from = match closing {
                         Some((v, _)) => {
                             if let Some((lt, lc)) = last
@@ -4358,7 +4369,7 @@ pub(crate) fn subpaths(
                             }
                             Some((v, false))
                         }
-                        None if a == b => last,
+                        None if near || a == b => last,
                         None => None,
                     };
                     if let (Some((lt, lc)), Some((ft, fc))) = (start_from, first)
@@ -4367,8 +4378,9 @@ pub(crate) fn subpaths(
                     {
                         poly.set_first_smooth(true);
                     }
-                    // 終わりの点が始めの点と同じなら除く（輪の始めの点の印を残す。破線の閉じのつなぎで角に戻らない）
-                    if poly.len() > 1 && poly.pts.last() == poly.pts.as_slice().first() {
+                    // 終わりの点が始めの点と同じ（か、見分けられないほど近い）なら除く（輪の始めの点の印を残す。破線の閉じの
+                    // つなぎで角に戻らない）
+                    if near || (poly.len() > 1 && poly.pts.last() == poly.pts.as_slice().first()) {
                         poly.pop();
                     }
                 }
@@ -4676,11 +4688,10 @@ fn joins_whole_dash(path: PathRef<'_>, space: &Transform, pen: &Pen, budget: &Bu
     if pen.cap == Cap::Butt || miter { is_lone_rect(path, space, budget) } else { Ok(false) }
 }
 
-/// 道の全体が、軸に沿う長方形を 1 周して閉じた部分パス 1 つだけか（頭に続く移動と、閉じのあとの、長さ 0 の閉じた部分パスが
-/// 始めの点にあるもの（`zz`・`zm0 0z`）はよい）。線を作る座標系
-/// （`space` で写した点）の f32 の座標で見る。始めの点は辺の途中でもよく、辺の途中に点があってもよいが、戻る辺・曲線・
-/// ほかの部分パス・末尾の移動があれば違う（どれも Chrome 159 の出力から）。見る箱に依らず道だけで決める。違うと分かった
-/// 所で止まり、節ごとに [`LONE_RECT_STEP`] を払う。
+/// 道の全体が、軸に沿う長方形を 1 周して閉じた部分パス 1 つだけか（頭に続く移動と、閉じのあとの、始めの点での長さ 0 の
+/// 閉じた部分パス（`zz`・`zm0 0z`）はよい）。線を作る座標系（`space` で写した点）の f32 の座標で見る。始めの点は
+/// 辺の途中でもよく、辺の途中に点があってもよいが、戻る辺・曲線・ほかの部分パス・末尾の移動があれば違う（どれも Chrome
+/// 159 の出力から）。見る箱に依らず道だけで決める。違うと分かった所で止まり、節ごとに [`LONE_RECT_STEP`] を払う。
 fn is_lone_rect(path: PathRef<'_>, space: &Transform, budget: &Budget<'_>) -> Result<bool, Error> {
     let at = |p: Point| {
         let p = space.apply(p);

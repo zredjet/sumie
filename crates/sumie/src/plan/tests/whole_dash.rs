@@ -8,7 +8,7 @@
     clippy::unwrap_used
 )]
 //! 閉じた部分パスの全体が 1 本の破線に入るときの始めの角：道の全体が軸に沿う長方形 1 つのときだけつなぎ、ほかは始めの点で
-//! 始まり終わる開いた線にする（条件は Chrome 159 の出力から）。
+//! 始まり終わる開いた線にする（条件は Chrome 159 の出力から）。見分けられないほど短い閉じの線分は、角にも端にも使わない。
 
 use crate::budget::Budget;
 use crate::cancel::Never;
@@ -134,6 +134,43 @@ fn rounding_edges_do_not_turn_the_caps() {
                 let far = draw(&a).iter().zip(draw(&b)).map(|(x, y)| x.abs_diff(y)).max();
                 assert!(far <= Some(most), "{cap} {dash} {a} {far:?}");
             }
+        }
+    }
+}
+
+/// 閉じの線分が、描く座標系で x も y も 1/16384 画素以下なら、長さ 0 とみなす（始めの角の継ぎ目と、破線の端の向きに使わない）。
+/// 相対の命令で始めの点に戻る形の、丸めの残りがこれに当たる。境は Chrome 159 の出力から。
+#[test]
+fn a_closing_line_too_short_to_see_is_dropped() {
+    let far = |a: &str, b: &str| draw(a).iter().zip(draw(b)).map(|(x, y)| x.abs_diff(y)).max().unwrap();
+    // 相対で戻る三角とひし形：実線（はみ出す miter）・破線の全体・短い破線
+    for (rel, abs) in [
+        ("M12.1 4.3l7.7 14.4h-15.4l7.7-14.4z", "M12.1 4.3L19.8 18.7H4.4z"),
+        ("M12.1 4.3l7.7 7.7l-7.7 7.7l-7.7-7.7l7.7-7.7z", "M12.1 4.3L19.8 12L12.1 19.7L4.4 12z"),
+    ] {
+        for at in [
+            "",
+            " stroke-dasharray=\"1000\"",
+            " stroke-dasharray=\"9 2\"",
+            " stroke-linecap=\"square\" stroke-dasharray=\"1000\"",
+        ] {
+            let at = format!("stroke-width=\"3\"{at}");
+            let [a, b] = [rel, abs].map(|d| path(d, &at, "transform=\"scale(4)\""));
+            assert!(far(&a, &b) <= 1, "{rel} {at}");
+        }
+    }
+    // 境：描く画素で測る（倍率に依らない）。x と y を別に見る
+    for k in [0.1, 1.0, 10.0] {
+        for (x, y, dropped) in
+            [(6e-5, 0.0, true), (-6e-5, 6e-5, true), (0.0, -6e-5, true), (6.5e-5, 0.0, false), (0.0, 6.5e-5, false)]
+        {
+            let p = |x: f64, y: f64| format!("{} {}", x / k, y / k);
+            let ring = format!("M{}L{}L{}", p(16.0, 20.0), p(28.0, 80.0), p(4.0, 80.0));
+            let wrap = format!("transform=\"scale({k})\"");
+            let at = format!("stroke-width=\"{}\"", 6.0 / k);
+            let [a, b] =
+                [format!("{ring}L{}z", p(16.0 + x, 20.0 + y)), format!("{ring}z")].map(|d| path(&d, &at, &wrap));
+            assert_eq!(far(&a, &b) <= 1, dropped, "{k} {x} {y}");
         }
     }
 }
