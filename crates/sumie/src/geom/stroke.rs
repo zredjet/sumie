@@ -52,6 +52,7 @@ impl Plain for Skip {}
 /// 始めの点を長さ 0 の区間として延ばす（[`hair_polyline`]。ADR-185）。外形の線は使わない。`turn_ends` は、端の向きが
 /// 平坦化した弦と大きく離れるとき、端の点のまわりを円弧で回ること（閉じた部分パスを開いた線にするときだけ。弦 1 本になる
 /// 小さな曲線の端の外側が、弦で切れて欠けない。ADR-262）。`skips` は、落とした短い線分（破線の歩きだけが使う）。
+/// `wide` は、始めの点から見分けられるほど離れた区間か曲線があること（なければ全体がごく小さく、短い線分を落とさない）。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Poly<'a> {
     pub(crate) pts: &'a [Point],
@@ -63,6 +64,7 @@ pub(crate) struct Poly<'a> {
     pub(crate) at_vertex: bool,
     pub(crate) turn_ends: bool,
     pub(crate) skips: &'a [Skip],
+    pub(crate) wide: bool,
 }
 
 impl<'a> Poly<'a> {
@@ -78,6 +80,7 @@ impl<'a> Poly<'a> {
             at_vertex: false,
             turn_ends: false,
             skips: &[],
+            wide: true,
         }
     }
 
@@ -102,6 +105,7 @@ pub(crate) struct PolyBuf<'b> {
     /// 落とした短い線分（`keep_skips` のときだけ集める）
     pub(crate) skips: MVec<'b, Skip>,
     pub(crate) keep_skips: bool,
+    pub(crate) wide: bool,
 }
 
 impl<'b> PolyBuf<'b> {
@@ -115,6 +119,7 @@ impl<'b> PolyBuf<'b> {
             last_ahead: None,
             skips: MVec::new(budget),
             keep_skips: false,
+            wide: true,
         }
     }
 
@@ -128,6 +133,7 @@ impl<'b> PolyBuf<'b> {
             last_ahead: None,
             skips: MVec::new(budget),
             keep_skips: false,
+            wide: true,
         })
     }
 
@@ -197,6 +203,7 @@ impl<'b> PolyBuf<'b> {
             at_vertex: false,
             turn_ends: false,
             skips: self.skips.as_slice(),
+            wide: self.wide,
         }
     }
 
@@ -1165,7 +1172,7 @@ pub(crate) fn dash_polyline(
         }
         let skip_dir = skip.and_then(|_| direction(a, b));
         let skip_end = skip_dir.map(|d| (d, b));
-        // 曲線の中の弦か（短くても落とさない）
+        // 曲線の中の弦か（短くても落とさない。全体がごく小さい部分パス（`wide` でない）の弦も）
         let curved = line.flag_at(k) == INTERIOR || line.flag_at(ring_next(k, np)) == INTERIOR;
         // 落とした線分の向きか、弦の向き（始める部分の端の向き）
         let start_at = |u: f64| -> Result<(Option<Point>, Option<Point>), Error> {
@@ -1265,7 +1272,7 @@ pub(crate) fn dash_polyline(
                 at = a;
             }
             if on {
-                let past_corner = u > 0.0 && !curved && buf.len() > 1 && dashes.is_near(a, at);
+                let past_corner = u > 0.0 && !curved && buf.len() > 1 && line.wide && dashes.is_near(a, at);
                 if loose.is_none() && (skip.is_some() || past_corner) {
                     // 落とした線分の中か、角のすぐ先で終わる部分は、残した点で、前の弦の向きで終わる
                     buf.push(if k >= np { first } else { pts.get(k).copied().unwrap_or(first) }, false)?;
@@ -1327,9 +1334,11 @@ pub(crate) fn dash_polyline(
             }
             let from = if buf.len() == 1 { buf.pts.last().copied() } else { None };
             match (from, direction(a, b)) {
-                // 角のすぐ手前で始まった部分は、次の弦から始め直す（部分パスの頭からの弦が短いのは、全体がごく小さい
-                // 部分パスだけで、どの弦も残す）
-                (Some(p), Some(d)) if !curved && (k > 0 || p != first) && dashes.is_near(p, b) => loose = Some((d, b)),
+                // 角のすぐ手前で始まった部分は、次の弦から始め直す（部分パスの頭からの弦が短いのは、ごく小さい曲線だけで、
+                // 落とさない）
+                (Some(p), Some(d)) if !curved && line.wide && (k > 0 || p != first) && dashes.is_near(p, b) => {
+                    loose = Some((d, b))
+                }
                 _ => buf.push_flag(b, line.flag_at(ring_next(k, np)))?,
             }
         }

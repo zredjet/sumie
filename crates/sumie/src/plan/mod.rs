@@ -4401,15 +4401,19 @@ impl<'t> Spots<'t> {
     /// 残した点と `p` を同じ点とみなすか：線を作る座標系で x と y の差が、どちらも 1/16384 ÷ 描く倍率 以下か、f32 の座標で
     /// 同じとき（f64 では違う点でも、Chrome は点を f32 で持つので同じ点になる。値が変わるのを承知で比べる）。相対の命令で
     /// 始めの点に戻る形は、足し算の丸めで 1e-15 ほどの閉じの線分が残り、その向きが始めの角の継ぎ目と端に出ていた（境は
-    /// Chrome 159 の出力から。ADR-262）。細い線は f32 の座標だけで見る（Chrome は細い線の外形を作らない）。
+    /// Chrome 159 の出力から。ADR-262）。細い線は、写した点が同じかだけで見る（Chrome は細い線の外形を作らない）。
     fn same(&self, p: Point) -> bool {
         let (a, k) = (self.kept, self.scale);
         let d = self.js.apply_vec(Point::new(p.x - a.x, p.y - a.y));
         (!self.hair && d.x.abs() * k <= NEAR && d.y.abs() * k <= NEAR) || self.same32(a, p)
     }
 
-    /// `a` と `b` が、線を作る座標系の f32 の座標で同じ点か。
+    /// `a` と `b` が、線を作る座標系の f32 の座標で同じ点か（細い線は、折れ線に置く点と同じ写しで見る。別の丸めで見ると、
+    /// 置いた点は同じなのに、短い線分の向きだけが端に残る）。
     fn same32(&self, a: Point, b: Point) -> bool {
+        if self.hair {
+            return hair_map(self.js, a) == hair_map(self.js, b);
+        }
         let (u, v) = (self.js.apply(a), self.js.apply(b));
         u.x as f32 == v.x as f32 && u.y as f32 == v.y as f32
     }
@@ -4509,6 +4513,7 @@ pub(crate) fn subpaths(
     // 離れた区間がなければ短い線分は残してあるので、落とした線分はない
     let emit =
         |poly: &mut PolyBuf<'_>, closed: bool, drew: bool, wide: bool, f: &mut SubpathFn<'_>| -> Result<(), Error> {
+            poly.wide = wide;
             if !wide {
                 poly.skips.clear();
             }
@@ -4870,7 +4875,7 @@ fn stroke_edges(
             // 端の向きは、線を作る座標系で求めてある
             (devbuf.start_dir, devbuf.end_dir) = (line.start_dir, line.end_dir);
             stroke_one(
-                Poly { skips: line.skips, ..devbuf.view() },
+                Poly { skips: line.skips, wide: line.wide, ..devbuf.view() },
                 closed,
                 whole_open,
                 &pen,

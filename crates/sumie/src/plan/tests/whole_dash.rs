@@ -448,6 +448,33 @@ fn a_thin_line_keeps_its_short_lines() {
         assert!(furthest(&short, &long) <= 1 && furthest(&short, &none) > 30, "{w}");
         assert!(furthest(&path(&d(1e-8), &at(w), wrap), &none) <= 1, "{w}");
     }
+    // 同じ点かは、折れ線に置く点の写し（要素の座標も f32）で見る：置いた点が同じなら、閉じの短い線分の向きも残らない
+    let d = |x: &str| {
+        let at = "stroke-width=\".48\" stroke-linecap=\"square\" stroke-dasharray=\"480\"";
+        path(
+            &format!("M19.7 17.6L11.2 15L5.8 11.6L6.2 2.8L{x} 17.6z"),
+            at,
+            "transform=\"translate(5 5)scale(2.08333)\"",
+        )
+    };
+    for x in ["19.70000048", "19.70000044", "19.6999999"] {
+        assert!(furthest(&d(x), &d("19.7")) <= 1, "{x}");
+    }
+}
+
+/// 全体がごく小さい部分パスでは、破線の境が角のすぐ手前か先でも、短い弦の向きを使う（短い線分も落とさない）。
+#[test]
+fn a_tiny_subpath_keeps_its_short_chords() {
+    let at = |w: f64, dash: f64, off: f64| {
+        format!(
+            "stroke-width=\"{w}\" stroke-linecap=\"round\" stroke-dasharray=\"{dash} {}\" stroke-dashoffset=\"{off}\"",
+            dash * 3.0
+        )
+    };
+    // 1e-8 倍の中の長さ 1 の道と、同じ形を 1 倍で書いたもの（どちらも、太さ 12 の点のような絵）
+    let tiny = path("M0 0h1z", &at(1.05e9, 1.0, -0.4375), "transform=\"translate(47.3566 40.5) scale(1.143e-8)\"");
+    let big = path("M0 0h.001z", &at(12.0015, 0.001, -0.0004375), "transform=\"translate(47.3566 40.5)\"");
+    assert!(furthest(&tiny, &big) <= 8);
 }
 
 /// 短い線分を落とした折れ線は、はじめからない折れ線と同じ：始めの点のつなぎ目の滑らかさも、残した最初の区間で決める。
