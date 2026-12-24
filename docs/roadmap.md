@@ -222,7 +222,7 @@ feTurbulence）を見積もりの内で描くか描く前に断り、時間 ≤ 
   数えない）・`FontKey`・報告（ADR-263）
 - [ ] 組版（addressable character への位置の割り当て・塊・`text-anchor`・spacing・`textLength`・組版の方式の選び方（OpenType・
   AAT。ADR-36）・当てはめと上限・入れ子の lookup の積み上げ）・組版の手間の見積もり（木を作る前に、実際に組んで
-  数える。ADR-219 (13)(a)）
+  数える。ADR-219 (13)(a)）。位置の割り当て・塊・`text-anchor`・spacing・`textLength` は済み（ADR-250・ADR-266）
 - [ ] 和文の横書きとラテン系（FR-TX-09・10）
 - [x] 縦書き（`writing-mode` の vertical-*・sideways-*・tb・tb-rl）の rect・image の論理の大きさ（inline-size が高さになる組）を
   描く（M3 では `NotYet(WritingMode)`。単位 B の 2 回目のレビュー。ADR-251 (9)）
