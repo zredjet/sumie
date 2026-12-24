@@ -441,6 +441,10 @@ pub(crate) fn custom_well_formed(
     d: &crate::css::decl::Decl,
     budget: &Budget<'_>,
 ) -> Result<Option<bool>, Error> {
+    // ほかの名前では手間を払わない（カスタムプロパティのない文書の手間を変えない）
+    if !crate::css::lex::dashed(s, d.name, d.name_escaped != 0) {
+        return Ok(None);
+    }
     let budget = budget_ref(budget);
     let mut vars = Vars::new(budget);
     if vars.custom_name(s, d.name, d.name_escaped != 0)?.is_none() {
