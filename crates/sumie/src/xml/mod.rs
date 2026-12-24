@@ -26,7 +26,7 @@ use crate::error::{Error, Feature, Invalid, InvalidReason, Resource, Stage, Unsu
 use crate::limits::Limits;
 use crate::mem::{Frozen, MVec, Plain, bytes_cmp, bytes_eq, stable_sort, stable_sort_try};
 use crate::xml::dtd::{AttDecl, Entity};
-use crate::xml::lex::{Event, Lexer, ScanMeter, Span};
+use crate::xml::lex::{Event, Lexer, ScanMeter, Span, value_calls};
 
 /// 節がないことの印。
 pub(crate) const NONE: u32 = u32::MAX;
@@ -102,6 +102,8 @@ pub(crate) struct XmlDoc {
     pub(crate) nodes: Frozen<Node>,
     pub(crate) attrs: Frozen<Attr>,
     pub(crate) store: Frozen<u8>,
+    /// 属性の値が呼んだ CSS の関数の印（`css::decl::CALL_VAR`・[`lex::CALL_ESCAPED`]）
+    pub(crate) calls: u8,
 }
 
 #[allow(dead_code, reason = "M1 の style・doc から使う（今は試験とファズだけ）")]
@@ -367,6 +369,8 @@ trait Sink {
     fn text(&mut self, w: &Walk<'_, '_>, raw: Span, cdata: bool, parent: u32, preserve: bool) -> Result<u32, Error>;
     fn link(&mut self, parent: u32, prev: u32, child: u32);
     fn attrs_len(&self) -> u64;
+    /// 属性の値が呼んだ CSS の関数の印を足す（作る段だけが持つ）。
+    fn calls(&mut self, _calls: u8) {}
 }
 
 /// 歩きの共有の状態（字句のほか）。
@@ -901,6 +905,9 @@ fn walk<'b>(
                                     Err(Error::Invalid(_)) => false,
                                     Err(e) => return Err(e),
                                 });
+                        if name_ok && value_ok && d.has_default != 0 {
+                            sink.calls(value_calls(d.value.of(b), budget)?);
+                        }
                         if !(name_ok && value_ok)
                             && let Some(x) = w.attlists.get_mut(k)
                         {
@@ -1185,7 +1192,10 @@ fn walk<'b>(
                     p.last_child = node;
                 }
             }
-            Event::Eof => return Ok(w.grown.get()),
+            Event::Eof => {
+                sink.calls(lex.calls());
+                return Ok(w.grown.get());
+            }
         }
     }
 }
@@ -1407,6 +1417,7 @@ struct BuildSink<'b> {
     nodes: MVec<'b, Node>,
     attrs: MVec<'b, Attr>,
     store: MVec<'b, u8>,
+    calls: u8,
 }
 
 impl BuildSink<'_> {
@@ -1453,6 +1464,9 @@ impl Sink for BuildSink<'_> {
 
     fn attr(&mut self, w: &Walk<'_, '_>, a: &RawAttr) -> Result<(), Error> {
         let (v, flags) = self.value(w, a.value, a.mode(), a.in_input())?;
+        if flags & FLAG_IN_STORE != 0 {
+            self.calls |= value_calls(v.of(self.store.as_slice()), w.budget)?;
+        }
         self.attrs.push(Attr { ns: a.ns, flags, pad: [0; 2], local: a.local, value: v, pos: a.pos })
     }
 
@@ -1502,6 +1516,10 @@ impl Sink for BuildSink<'_> {
     fn attrs_len(&self) -> u64 {
         self.attrs.len() as u64
     }
+
+    fn calls(&mut self, calls: u8) {
+        self.calls |= calls;
+    }
 }
 
 /// 数える段（読む段の道の頭。ADR-70）。前置きから歩きの終わりまでを `budget` で払い、作る段の容量と手間の
@@ -1550,9 +1568,11 @@ pub(crate) fn build<'b>(
         nodes: MVec::with_capacity(budget, cap(counts.nodes)?)?,
         attrs: MVec::with_capacity(budget, cap(counts.attrs)?)?,
         store: MVec::with_capacity(budget, cap(counts.store)?)?,
+        calls: 0,
     };
     walk(b, start, limits, budget, &mut sink, stage)?;
-    Ok(XmlDoc { nodes: sink.nodes.freeze(), attrs: sink.attrs.freeze(), store: sink.store.freeze() })
+    let calls = sink.calls;
+    Ok(XmlDoc { nodes: sink.nodes.freeze(), attrs: sink.attrs.freeze(), store: sink.store.freeze(), calls })
 }
 
 /// `&Budget<'_>` の寿命を揃える（数える段は結果を残さないので、借りの寿命を短くしてよい）。

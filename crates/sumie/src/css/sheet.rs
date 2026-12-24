@@ -119,6 +119,8 @@ pub(crate) struct Sheet {
     pub(crate) ns: Frozen<NsDecl>,
     pub(crate) ns_names: Frozen<u8>,
     pub(crate) notes: Frozen<Note>,
+    /// どれかの宣言が値の中で呼んだ関数の印（[`Decl::calls`] を合わせたもの）
+    pub(crate) calls: u8,
 }
 
 impl Sheet {
@@ -284,6 +286,7 @@ pub(crate) struct SheetBuilder<'b> {
     ns_names: MVec<'b, u8>,
     notes: MVec<'b, Note>,
     order: u32,
+    calls: u8,
 }
 
 /// アットルールを読んだあと。
@@ -328,6 +331,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names: MVec::new(budget),
             notes: MVec::new(budget),
             order: 0,
+            calls: 0,
         }
     }
 
@@ -352,6 +356,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names: MVec::with_capacity(budget, cap(c.ns_names)?)?,
             notes: MVec::with_capacity(budget, cap(c.notes)?)?,
             order: 0,
+            calls: 0,
         })
     }
 
@@ -399,8 +404,21 @@ impl<'b> SheetBuilder<'b> {
             })?;
         }
         // 字句は text を借りるので、ほかの入れ物を分けて借りる
-        let SheetBuilder { budget, text, tables, rules, decls, conds, layers, ns, ns_peak, ns_names, notes, order } =
-            self;
+        let SheetBuilder {
+            budget,
+            text,
+            tables,
+            rules,
+            decls,
+            conds,
+            layers,
+            ns,
+            ns_peak,
+            ns_names,
+            notes,
+            order,
+            calls,
+        } = self;
         let s = text.as_slice();
         let budget: &'b Budget<'b> = budget;
         let mut lex = Lexer::over(s, range, budget);
@@ -423,6 +441,7 @@ impl<'b> SheetBuilder<'b> {
             ns_sorted: ns_start,
             notes,
             order,
+            calls,
             pos,
             nest: Nest::new(budget),
         };
@@ -478,6 +497,7 @@ impl<'b> SheetBuilder<'b> {
             ns: self.ns.freeze(),
             ns_names: self.ns_names.freeze(),
             notes: self.notes.freeze(),
+            calls: self.calls,
         })
     }
 }
@@ -502,6 +522,7 @@ struct Ctx<'c, 's, 'b> {
     ns_sorted: usize,
     notes: &'c mut MVec<'b, Note>,
     order: &'c mut u32,
+    calls: &'c mut u8,
     pos: u32,
     nest: Nest<'b>,
 }
@@ -704,9 +725,13 @@ impl<'b> Ctx<'_, '_, 'b> {
         let d0 = self.decls.len();
         let decls = &mut *self.decls;
         let notes = &mut *self.notes;
+        let calls = &mut *self.calls;
         let pos = self.pos;
         parse_declarations(lex, self.s, true, self.budget, &mut |it| match it {
-            Item::Decl(d) => decls.push(d),
+            Item::Decl(d) => {
+                *calls |= d.calls;
+                decls.push(d)
+            }
             Item::Nested => {
                 notes.push(Note { href: Span::default(), pos, unread: 0, pad: 0, kind: WarningKind::NestedRule })
             }

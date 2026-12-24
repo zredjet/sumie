@@ -88,6 +88,11 @@ impl<'c> Budget<'c> {
         Ok(())
     }
 
+    /// 中止の印だけを見る（手間はもう払ってある走査の、塊の間で呼ぶ）。
+    pub(crate) fn poll(&self) -> Result<(), Error> {
+        if self.cancel.cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+    }
+
     /// 確保の量を数える（確保の前に呼ぶ）。上限を超えたら `Limit`。
     pub(crate) fn charge(&self, bytes: u64) -> Result<(), Error> {
         let Some(b) = self.bytes.get().checked_add(bytes) else {

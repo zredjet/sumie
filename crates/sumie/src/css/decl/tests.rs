@@ -102,3 +102,26 @@ fn important_value_end() {
     let (d, _) = decls("a: x  y \t ! important; b: ! important", false);
     assert_eq!(d, [("a".into(), "x  y".into(), true), ("b".into(), "".into(), true)]);
 }
+
+/// 値の中の `var(` の印：深さ・大文字小文字・escape を問わず、文字列や url の中の字は数えない。
+#[test]
+fn marks_var_calls() {
+    let calls = |src: &str| {
+        let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+        let s = src.as_bytes();
+        let mut lex = Lexer::over(s, Span::new(0, s.len()), &budget);
+        let mut out = Vec::new();
+        parse_declarations(&mut lex, s, false, &budget, &mut |it| {
+            if let Item::Decl(d) = it {
+                out.push(d.calls);
+            }
+            Ok(())
+        })
+        .unwrap();
+        out
+    };
+    assert_eq!(calls("fill:var(--a);fill:red;--b:VAR(--a)"), [CALL_VAR, 0, CALL_VAR]);
+    assert_eq!(calls("fill:rgb(1,(2),{v\\61 r(--a)});x:v\\61r (--a)"), [CALL_VAR, 0]);
+    assert_eq!(calls("x:\"var(--a)\";x:url(var\\(--a\\));x:var (--a);x:xvar(--a);x:/*var(*/a"), [0; 5]);
+    assert_eq!(calls("fill:var(--a)!important"), [CALL_VAR]);
+}

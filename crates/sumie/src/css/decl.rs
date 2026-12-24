@@ -27,10 +27,15 @@ pub(crate) struct Decl {
     pub(crate) value: Span,
     pub(crate) important: u8,
     pub(crate) name_escaped: u8,
-    pub(crate) pad: [u8; 2],
+    /// 値の中で呼んだ関数の印（[`CALL_VAR`]）
+    pub(crate) calls: u8,
+    pub(crate) pad: u8,
 }
 
 impl crate::mem::Plain for Decl {}
+
+/// 値の中に `var(` がある印（[`Decl::calls`]・`XmlDoc::calls`・`Sheet::calls`）。
+pub(crate) const CALL_VAR: u8 = 1;
 
 /// 宣言の並びから知らせるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,10 +225,14 @@ fn declaration(
     let mut prev: Option<Token> = None;
     let mut last: Option<Token> = None;
     let mut block = false;
+    let mut calls = 0u8;
     let stop = loop {
         let u = lex.next()?;
         if u.kind == Kind::Eof {
             break u;
+        }
+        if u.kind == Kind::Function && ident_is(s, u.inner, u.escaped, b"var") {
+            calls |= CALL_VAR;
         }
         if nest.top() {
             match u.kind {
@@ -268,7 +277,8 @@ fn declaration(
         let end = if count >= 3 { ends[2] } else { start };
         value = Span { start, end: end.max(start) };
     }
-    f(Item::Decl(Decl { name: name.inner, value, important, name_escaped: u8::from(name.escaped), pad: [0; 2] }))?;
+    let name_escaped = u8::from(name.escaped);
+    f(Item::Decl(Decl { name: name.inner, value, important, name_escaped, calls, pad: 0 }))?;
     Ok(if stop.kind == Kind::Semicolon { None } else { Some(stop) })
 }
 

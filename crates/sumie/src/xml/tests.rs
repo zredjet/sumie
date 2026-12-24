@@ -937,3 +937,44 @@ fn implied_svg_namespace() {
         [(NS_SVG, false), (NS_NONE, false)]
     );
 }
+
+/// 属性の値が呼ぶ `var(` の印：入力のままの値・参照を解いた値・ATTLIST の既定の値。`\` と `(` がそろえば、読み直す印。
+#[test]
+fn marks_calls_in_attributes() {
+    use crate::css::decl::CALL_VAR;
+    use crate::xml::lex::CALL_ESCAPED;
+    let calls = |dtd: &str, attr: &str| parse(&format!("{dtd}<svg {SVG} {attr}>var(--a)</svg>")).unwrap().calls;
+    assert_eq!(calls("", "a='red' b='rgb(1,2,3)' c='va r(' d='var --a'"), 0);
+    assert_eq!(calls("", "fill='var(--a)'"), CALL_VAR);
+    assert_eq!(calls("", "fill='1 VaR(--a)' x='1'"), CALL_VAR);
+    // 参照をつないで初めて現れる形・実体の中
+    assert_eq!(calls("", "fill='v&#97;r(--a)'"), CALL_VAR);
+    assert_eq!(calls("", "fill='&#x76;ar&#40;--a)'"), CALL_VAR);
+    let dtd = "<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ENTITY w 'va'>]>";
+    assert_eq!(calls(dtd, "fill='&v;'"), CALL_VAR);
+    assert_eq!(calls(dtd, "fill='&w;r(--a)'"), CALL_VAR);
+    assert_eq!(calls(dtd, "fill='&w;'"), 0);
+    // 既定の値（借りる値と、置き場に書く値）
+    assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'var(--a)'>]>", ""), CALL_VAR);
+    assert_eq!(calls("<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ATTLIST svg fill CDATA '&v;'>]>", ""), CALL_VAR);
+    assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'red'>]>", ""), 0);
+    // escape：どちらか片方なら印はない
+    assert_eq!(calls("", "fill='v\\61r(--a)'"), CALL_ESCAPED);
+    assert_eq!(calls("", "font-family='\\5b8b' fill='rgb(1,2,3)'"), 0);
+    assert_eq!(calls("", "style='font-family:\\5b8b;&#10;fill:rgb(1,2,3)'"), 0);
+    assert_eq!(calls("", "style='--a:\\72;&#10;fill:rgb(1,2,3)'"), CALL_ESCAPED);
+    for name in ["\\76 ar", "\\000056ar", "v\\41 r", "va\\R", "v\\000061r"] {
+        assert_eq!(calls("", &format!("fill='{name}(--a)'")), CALL_ESCAPED, "{name}");
+        assert_eq!(calls("", &format!("fill='{name}(--a)&#10;'")), CALL_ESCAPED, "{name}");
+    }
+    assert_eq!(calls("", "fill='\\var(--a)'"), CALL_ESCAPED | CALL_VAR);
+    // `var` の字にならない escape だけなら、読み直さない
+    for v in ["hsl(24de\\67 1% 2%)", "\\761ar(--a)", "\\62 ar(--a)", "x\\"] {
+        assert_eq!(calls("", &format!("fill='{v}'")), 0, "{v}");
+        assert_eq!(calls("", &format!("fill='{v}&#10;'")), 0, "{v}");
+    }
+    // 塊の境（64 KiB）をまたぐ
+    for n in 65530..65540 {
+        assert_eq!(calls("", &format!("fill='{}var(--a)&#10;'", " ".repeat(n))), CALL_VAR, "{n}");
+    }
+}
