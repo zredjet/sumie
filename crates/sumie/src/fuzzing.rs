@@ -6780,7 +6780,9 @@ fn run_font_variations(
 mod cells;
 mod item;
 mod shape;
-pub use cells::{CellsDone, TextCase, TextCell, TextElement, lay_texts, lay_texts_with, text_cells};
+pub use cells::{
+    CellsDone, InkGlyph, TextCase, TextCell, TextElement, lay_texts, lay_texts_with, text_cells, text_ink,
+};
 pub use item::{ItemGlyph, ItemOutcome, ItemPart, ItemSpan, ItemValues, shape_items, shape_items_with, text_items};
 pub use shape::{
     JoinedText, ShapeOutcome, SpanGlyph, SpanRun, shape_joined, shape_joined_with, shape_spans, shape_texts,

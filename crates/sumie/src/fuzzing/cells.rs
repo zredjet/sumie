@@ -1,4 +1,5 @@
-//! 字の位置の照らし（M5 の単位 L。道具 `layout-diff` が読む）：`text` 1 つ分を、書体選びから通しで組んで並べ、まとまりごとの位置を渡す。
+//! 字の位置の照らし（M5 の単位 L。道具 `layout-diff` が読む）：`text` 1 つ分を、書体選びから通しで組んで並べ、まとまりごとの位置（[`text_cells`]）
+//! か、置いた字形の輪郭（[`text_ink`]）を渡す。
 
 use super::item::{FallbackLists, ItemSpan, Text};
 use super::{Before, Check, PLACE_SCALES, PlaceBytes, TextLayoutOutcome, layout_digest, settle_layout, verify_layout};
@@ -7,6 +8,7 @@ use crate::cancel::{Cancel, Never};
 use crate::cost;
 use crate::error::{Error, Stage};
 use crate::font::fallback::FontSelector;
+use crate::font::outline::{Outlines, Scratch};
 use crate::font::var::Variations;
 use crate::mem::MVec;
 use crate::text::book::StyleBook;
@@ -154,6 +156,54 @@ pub fn text_cells(
     case: &TextCase<'_>,
     out: &mut dyn FnMut(TextCell),
 ) -> Result<CellsDone, Error> {
+    with_layout(fonts, defaults, case, &mut |_, t| Ok(show_cells(t.chars, t.shaped, t.laid, out)))
+}
+
+/// 置いた字形 1 つ（[`text_ink`]）。
+#[derive(Debug, Clone, Copy)]
+pub struct InkGlyph<'a> {
+    /// 登録した書体の番号・字形の番号・まとまりの頭の字・まとまりの中の何番目の字形か
+    pub face: u32,
+    pub glyph: u16,
+    pub cluster: u32,
+    pub nth: u32,
+    /// 輪郭（1 em の座標。y は上が正。描くものがなければ空）：命令（移動 0・線 1・2 次 2・3 次 3・閉じる 5）と座標
+    pub verbs: &'a [u8],
+    pub coords: &'a [f64],
+    /// 1 em の座標からユーザー単位への変形 `matrix(a b c d e f)`。`slant` は、その前に掛ける傾き（縦 1 に対する横のずれ）
+    pub matrix: [f64; 6],
+    pub slant: f64,
+    /// 太らせる幅（1 em に対する比。輪郭の線を、この幅で塗りに足す）
+    pub bold: f64,
+}
+
+/// 書体選びから通しで組んで並べ、置いた字形を、描く輪郭と変形で渡す（絵の照らし。道具 `layout-diff --ink`）。
+pub fn text_ink(
+    fonts: &crate::FontSet,
+    defaults: &crate::StyleDefaults<'_>,
+    case: &TextCase<'_>,
+    out: &mut dyn FnMut(&InkGlyph<'_>),
+) -> Result<CellsDone, Error> {
+    with_layout(fonts, defaults, case, &mut |budget, t| show_ink(budget, fonts, t, out))
+}
+
+/// 並べた結果と、それを作った字・組んだ字形・可変の座標。
+struct Laid<'r, 'b> {
+    chars: &'r MVec<'b, TextChar>,
+    shaped: &'r ShapedText<'b>,
+    laid: &'r TextLayout<'b>,
+    variations: &'r mut Variations<'b>,
+}
+
+/// 並べた結果を見る口（`false` は、並べた結果の形が崩れている）。
+type See<'s> = &'s mut dyn for<'r, 'b> FnMut(&'b Budget<'b>, Laid<'r, 'b>) -> Result<bool, Error>;
+
+fn with_layout(
+    fonts: &crate::FontSet,
+    defaults: &crate::StyleDefaults<'_>,
+    case: &TextCase<'_>,
+    see: See<'_>,
+) -> Result<CellsDone, Error> {
     let own = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let budget = &Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -198,7 +248,8 @@ pub fn text_cells(
     let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
-    let mut shaped = shape_once(budget, fonts, &lists, &input)?;
+    let variations = &mut Variations::new(budget);
+    let mut shaped = shape_once(budget, fonts, &lists, variations, &input)?;
     if shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0) {
         return Ok(CellsDone { drawn: false, work: budget.work(), peak: budget.peak() });
     }
@@ -213,7 +264,7 @@ pub fn text_cells(
     }
     let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
     let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
-    let drawn = show_cells(&chars, &shaped, &laid, out);
+    let drawn = see(budget, Laid { chars: &chars, shaped: &shaped, laid: &laid, variations })?;
     Ok(CellsDone { drawn, work: budget.work(), peak: budget.peak() })
 }
 
@@ -222,14 +273,60 @@ fn shape_once<'b>(
     budget: &'b Budget<'b>,
     fonts: &crate::FontSet,
     lists: &FallbackLists<'_>,
+    variations: &mut Variations<'b>,
     input: &TextInput<'_>,
 ) -> Result<ShapedText<'b>, Error> {
     let mut docs = TextDocs {
         selector: &mut FontSelector::new(budget, fonts, lists.all()),
         book: &mut StyleBook::new(budget),
-        variations: &mut Variations::new(budget),
+        variations,
     };
     Shaper::new(budget, fonts).shape_text(&mut docs, input)
+}
+
+/// 置いた字形の輪郭を読んで渡す。
+fn show_ink<'b>(
+    budget: &'b Budget<'b>,
+    fonts: &crate::FontSet,
+    t: Laid<'_, 'b>,
+    out: &mut dyn FnMut(&InkGlyph<'_>),
+) -> Result<bool, Error> {
+    let mut scratch = Scratch::new(budget);
+    let (mut verbs, mut coords) = (MVec::new(budget), MVec::new(budget));
+    let ratio = |v: i32| f64::from(v) / 65536.0;
+    let (mut before, mut nth) = (None, 0u32);
+    for g in t.laid.glyphs.as_slice() {
+        let (Some(p), Some(look)) = (t.laid.pieces.get(g.piece as usize), t.laid.runs.get(g.run as usize)) else {
+            return Ok(false);
+        };
+        let (Some(run), Some(s)) = (t.shaped.runs.get(g.run as usize), t.shaped.glyphs.get(g.glyph as usize)) else {
+            return Ok(false);
+        };
+        nth = if before == Some((g.run, s.cluster)) { nth.saturating_add(1) } else { 0 };
+        before = Some((g.run, s.cluster));
+        verbs.clear();
+        coords.clear();
+        if s.flags & glyph_flags::BLANK == 0
+            && let Some(face) = fonts.face(run.face)
+            && let Some(outlines) = Outlines::open(budget, face)?
+        {
+            let mut vary = t.variations.deltas(face, run.coords);
+            outlines.draw(budget, &mut scratch, s.id, &mut vary, &mut verbs, &mut coords)?;
+        }
+        let [a, b, c, d] = p.linear(look.size);
+        out(&InkGlyph {
+            face: run.face.0,
+            glyph: s.id.0,
+            cluster: s.cluster,
+            nth,
+            verbs: verbs.as_slice(),
+            coords: coords.as_slice(),
+            matrix: [a, b, c, d, g.x, g.y],
+            slant: ratio(look.synth.slant),
+            bold: ratio(look.synth.bold),
+        });
+    }
+    Ok(true)
 }
 
 /// 並べたまとまりを、組んだ字形と突き合わせて渡す。まとまりと字形の順が合わなければ、`false`。
@@ -386,7 +483,7 @@ fn run_lay_texts<'b>(
         return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
     }
     let input = TextInput { chars: chars.as_slice(), ..text.input() };
-    let shaped = shape_once(budget, fonts, &lists, &input)?;
+    let shaped = shape_once(budget, fonts, &lists, &mut Variations::new(budget), &input)?;
     if shaped.runs.is_empty() {
         // 書体が 1 つもない
         return Ok(Check::Ok);
