@@ -3,8 +3,8 @@
 //!
 //! `shape-diff [--fonts system|<dir>] [--filter <書体名の一部>] [--random N] [--seed N] [--against hb|sumie] [--method auto|ot|aat]
 //! [--jobs N] [--out <file>] [--text <文>] [--texts <file>] [--size <px>] [--base harfrust|hb] [--all-faces]
-//! [--direction auto|ltr|rtl|ttb] [--against-direction <向き>]`（`--text` は、その文だけを組んで両方の並びを出す。`--texts` は、入力を作らずに、
-//! ファイルの 1 行を 1 つの文として組む。`--size` は `trak` に渡す大きさ。`--all-faces` は、相手が扱わない書体も誤りにする）
+//! [--direction auto|ltr|rtl|ttb] [--against-direction <向き>] [--items]`（`--text` は、その文だけを組んで両方の並びを出す。`--texts` は、入力を
+//! 作らずに、ファイルの 1 行を 1 つの文として組む。`--size` は `trak` に渡す大きさ。`--all-faces` は、相手が扱わない書体も誤りにする）
 //!
 //! - 正は harfrust（resvg の下の依存と同じ版。出力だけを使い、コードは読まない）。`--base hb` なら手元の `hb-shape`：harfrust は本家の
 //!   HarfBuzz より古い動きを残している所がある（ハングルの `calt` を切るなど）ので、違いが出たら両方と Chrome を見る。
@@ -15,12 +15,28 @@
 //!   向き：わざと違えて、この照らしが向きの違いを見つけることを確かめるのに使う。正と相手が同じ組版で向きも同じなら、誤りにする（何も
 //!   確かめていないのに「違い 0」になる）。
 //! - `rtl` で見える所（どの道も `--base hb`）
-//!   - シリア文字だけのつなぎの形（`fin2`・`fin3`・`med2`）と `rtla`（ティフナグ）は、`--method auto --direction rtl` だけ。アラビア文字のつなぎの形と、
+//!   - `rtla`（ティフナグ）と、シリア文字だけのつなぎの形（`fin2`・`fin3`・`med2`）が必ず当たる文は、`--method auto --direction rtl` だけ。アラビア文字のつなぎの形と、
 //!     右から左の `kerx`（ヘブライの記号）は、`--method auto` なら向きを渡さなくても見える。
-//!   - `--method ot` で見えるのは鏡の字まで（`rtlm` を持つシステムの書体は `.SFNS-Regular` と NotoSansOldItalic だけ）：足した字の並びは裏返しても
-//!     変わらない書体がほとんどなので、GSUB・GPOS を読む順の誤りは `ot-diff` で見る。
+//!   - `rtlm`：持つシステムの書体は `.SFNS-Regular`（√ だけ。`--method ot` でも見える）と NotoSansOldItalic だけで、どちらにも当たる字を `rtl` に足す
+//!     （[`RTL_MORE`]・[`RTL_SAMPLES`]）。
+//!   - `ltra`・`ltrm` の切り忘れ：右から左で効いてしまうと形が変わるシステムの書体は、NotoSansOldHungarian（`ltrm`）だけ。これも [`RTL_MORE`]。
+//!   - 右から左に書く、ほかの文字（サマリア・古ハンガリー・メンデなど。字を持つシステムの書体は、ほとんどが 1 つずつ）は、`rtl` だけに足す（[`RTL_MORE`]）。
+//!   - 結合の記号の順と、長いつなぎの鎖は、`--method auto` の「字ごとに記号の付く並び」（[`CURSIVE`]・[`item_texts`]）と、規則ごとの決まった文
+//!     （[`MARK_ORDERS`]）。どの向きでも入るが、左から右に書くモンゴル文字とパスパ文字は `rtl` のときだけ（ふつうの向きは、sumie がつなぎを当てて
+//!     から足す）。乱数の並びは書体ごとに違うが、既定の `--random 4` では薄い（つなぎの `isol` やヘブライ文字の入れ替えは、書体によっては
+//!     1 度も当たらない）ので、照らしの記録には 30 以上で流す。ヘブライ文字の合成済みの字は、`GPOS` の `mark` が当たらない書体だけの道で、手元では
+//!     Arial Unicode だけが通る（`morx` がなく、`GPOS` にヘブライ文字の組がない）。
+//!   - 終わりに、[`CURSIVE`] と [`RTL_MORE`] の文字ごとに、比べた書体と入力の数を、`morx` のない書体とある書体に分けて出す（[`script_line`]）。つなぎの形も記号の
+//!     位置も、`morx` のある書体ではその表が決めるので、OpenType の組版を確かめたことにならない。`morx` のない書体の入力が 0 の文字は、名前を並べる
+//!     （つなぎに関わらない字〔[`ALONE`]〕だけの入力は数えない。モンゴル文字とパスパ文字は、右から左に裏返して組んだ分だけ）：
+//!     ソグド・ウイグル（古）・ホラズムの文字などは、システムと Office の書体では LastResort だけが持ち、組み立てた書体で見るしかない。
+//!   - `--method ot` で見えるのは鏡の字まで：足した字の並びは裏返しても変わらない書体がほとんどなので、GSUB・GPOS を読む順の誤りは `ot-diff`
+//!     で見る。
 //!   - `--method aat` で見えるのは `morx` まで（右から左の字と `kerx` の両方を持つシステムの書体は Arial Hebrew だけで、方式を決めた入力には
 //!     記号がない）。
+//! - `--items`（`--method auto` だけ）：文の途中を切り出した区切りとして、前後の字と文字の種類を渡した入力も足す（[`cut_items`]）。区切りの境を越える
+//!   つなぎと、約物・数字だけの区切り（向きが文字の種類と逆のとき、裏返すかが分かれる）は、これがないと見えない。前後の字が違うごとに `hb-shape`
+//!   を起こすので、時間がかかる。sumie の `shape_run` は、前後の字も文字の種類もまだ受け取らないので、`--against sumie` と合わせると誤りになる。
 //! - 右から左と縦は `--base hb` を正にする（harfrust だけ違うもの。どちらが Chrome と同じかは見ていない）
 //!   - 右から左：インドの文字の記号の並ぶ順（NotoSans の Kannada・Tirhuta・Malayalam、Tamil・Grantha Sangam MN。もともと左から右に書く文字）と、
 //!     SF・New York の一部（数字用など）の送り。ヘブライの記号の横のずれ（Arial Hebrew・Raanana・New Peninim MT など）は、向きを渡さなくても違う。
@@ -117,6 +133,11 @@ impl Direction {
 #[derive(Debug, Clone, Default)]
 pub struct Input {
     pub text: String,
+    /// 区切りの前と後ろの字（つなぎの形が見る。字形は出ない）
+    pub before: String,
+    pub after: String,
+    /// 文字の種類の札（ISO 15924。空なら字から推し量る）
+    pub script: String,
     /// BCP 47（空なら渡さない）
     pub lang: String,
     pub features: Vec<(String, u32)>,
@@ -169,6 +190,13 @@ impl Engine for Harfrust {
             if let Ok(l) = input.lang.parse::<Language>() {
                 buffer.set_language(l);
             }
+            if let Some(s) =
+                harfrust::Script::from_iso15924_tag(tag(&input.script)).filter(|_| !input.script.is_empty())
+            {
+                buffer.set_script(s);
+            }
+            buffer.set_pre_context(&input.before);
+            buffer.set_post_context(&input.after);
             buffer.guess_segment_properties();
             if let Some(d) = input.direction.harfrust() {
                 buffer.set_direction(d);
@@ -199,33 +227,45 @@ impl Engine for HbShape {
     }
 }
 
+/// 入力の、文のほかの全部を渡す `hb-shape` の引数。同じ引数の入力は、1 度の起動で組む。
+fn hb_args(p: &Input) -> Vec<String> {
+    let mut args: Vec<String> = p.direction.hb().into_iter().map(String::from).collect();
+    if !p.lang.is_empty() {
+        args.push(format!("--language={}", p.lang));
+    }
+    if !p.script.is_empty() {
+        args.push(format!("--script={}", p.script));
+    }
+    // 番号で渡す（字のままだと、ロケールが UTF-8 でないときに断られる）
+    for (name, value) in [("before", &p.before), ("after", &p.after)] {
+        if !value.is_empty() {
+            let list: Vec<String> = value.chars().map(|c| format!("{:X}", u32::from(c))).collect();
+            args.push(format!("--unicodes-{name}={}", list.join(",")));
+        }
+    }
+    if !p.features.is_empty() {
+        let f: Vec<String> = p.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
+        args.push(format!("--features={}", f.join(",")));
+    }
+    if !p.variations.is_empty() {
+        let v: Vec<String> = p.variations.iter().map(|(t, v)| format!("{t}={v}")).collect();
+        args.push(format!("--variations={}", v.join(",")));
+    }
+    args.extend(p.point_size.map(|s| format!("--font-ptem={s}")));
+    args
+}
+
 /// `hb-shape` で組む。`extra` は足す引数。
 pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec<Vec<Shaped>>, String> {
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for (i, p) in inputs.iter().enumerate() {
-        let key = format!("{}{:?}{:?}{:?}{:?}", p.lang, p.features, p.variations, p.point_size, p.direction);
-        groups.entry(key).or_default().push(i);
+        groups.entry(hb_args(p)).or_default().push(i);
     }
     let mut out = vec![Vec::new(); inputs.len()];
-    for ids in groups.into_values() {
-        let p = &inputs[ids[0]];
+    for (own, ids) in groups {
         let mut c = Command::new("hb-shape");
         c.args(["--output-format=json", "--no-glyph-names", "--text-file=-"]).args(extra);
-        c.arg(format!("--face-index={}", face.index)).args(p.direction.hb());
-        if !p.lang.is_empty() {
-            c.arg(format!("--language={}", p.lang));
-        }
-        if !p.features.is_empty() {
-            let f: Vec<String> = p.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
-            c.arg(format!("--features={}", f.join(",")));
-        }
-        if !p.variations.is_empty() {
-            let v: Vec<String> = p.variations.iter().map(|(t, v)| format!("{t}={v}")).collect();
-            c.arg(format!("--variations={}", v.join(",")));
-        }
-        if let Some(s) = p.point_size {
-            c.arg(format!("--font-ptem={s}"));
-        }
+        c.arg(format!("--face-index={}", face.index)).args(own);
         let mut child = c
             .arg(face.file)
             .stdin(Stdio::piped())
@@ -271,6 +311,8 @@ pub fn hb_shape(face: &Face<'_>, inputs: &[Input], extra: &[&str]) -> Result<Vec
 /// sumie がまだ組まない文（M6）の印。比べずに数える。
 const LATER: Shaped = Shaped { glyph: u32::MAX, cluster: 0, advance: [0; 2], offset: [0; 2] };
 
+const ITEMS_REFUSED: &str = "sumie の shape_run は、前後の字と文字の種類をまだ受け取らない（--items）";
+
 /// sumie の組版（`fuzzing::shape_run`）。方式を選べる。登録で飛ばす書体は扱わない。
 pub struct Sumie {
     pub method: ShapeMethod,
@@ -300,6 +342,9 @@ impl Engine for Sumie {
         let has = |c: char| map.map(c).is_some();
         let one = |input: &Input| {
             self.takes(input.direction)?;
+            if !(input.before.is_empty() && input.after.is_empty() && input.script.is_empty()) {
+                return Err(ITEMS_REFUSED.into());
+            }
             let rtl = input.direction == Direction::Rtl;
             let features: Vec<([u8; 4], u32)> = input.features.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
             let variations: Vec<([u8; 4], f32)> = input.variations.iter().map(|(t, v)| (tag_bytes(t), *v)).collect();
@@ -310,9 +355,8 @@ impl Engine for Sumie {
             };
             let shaped = if rtl {
                 // 左から右に書く文字は、字の並びを裏返して、本来の向きで組む
-                let native = text.chars().any(|c| {
-                    [RTL_PLAIN, RTL_JOINED, RTL_MORE].concat().iter().any(|r| (r.0..=r.1).contains(&(c as u32)))
-                });
+                let mut own = RTL_PLAIN.iter().chain(RTL_JOINED).copied().chain(RTL_MORE.iter().map(|r| r.1));
+                let native = own.any(|(lo, hi)| text.chars().any(|c| (lo..=hi).contains(&(c as u32))));
                 let point_size = input.point_size.map(f64::from);
                 let (features, classes) = (&features[..], &[][..]);
                 let text = &text.chars().map(|c| mirrored(c, has)).collect::<String>();
@@ -475,24 +519,225 @@ const RTL_PLAIN: &[(u32, u32)] = &[(0x5d0, 0x5ea), (0x780, 0x7a5)];
 /// `morx` のない書体では、組む側がつなぎの形を決めるので、方式の照らしには入れない。
 const RTL_JOINED: &[(u32, u32)] = &[(0x621, 0x63a), (0x641, 0x64a), (0x671, 0x6d3)];
 
-/// 方式を決めない `rtl` で [`RANGES`] に足す範囲：シリア文字（つなぎの形が 3 つ多い）・ンコ・ティフナグ（`rtla` を持つただ 1 つのシステムの
-/// 書体が NotoSansTifinagh）。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
-const RTL_MORE: &[(u32, u32)] = &[(0x710, 0x72f), (0x7ca, 0x7ea), (0x2d30, 0x2d67)];
+/// 方式を決めない `rtl` で [`RANGES`] に足す、文字の種類の札と範囲：[`RANGES`] にない、右から左に書く文字の全部（[`CURSIVE`] にあるものは、字ごとに
+/// 記号の付く並びで足すので、ここには、`Syrc` と `Nkoo` だけ）と、右から左にも書くティフナグ（`rtla` を持つただ 1 つのシステムの書体が
+/// NotoSansTifinagh）・古イタリア文字（`rtlm`）。古ハンガリー文字は `ltrm` を持つ。ふつうの向きの入力には足さない（乱数の並びが変わらないように）。
+const RTL_MORE: &[(&str, (u32, u32))] = &[
+    ("Syrc", (0x710, 0x72f)),
+    ("Nkoo", (0x7ca, 0x7ea)),
+    ("Tfng", (0x2d30, 0x2d67)),
+    ("Ital", (0x10300, 0x10323)),
+    ("Samr", (0x800, 0x82d)),
+    ("Cprt", (0x10800, 0x1083f)),
+    ("Armi", (0x10840, 0x10855)),
+    ("Palm", (0x10860, 0x10876)),
+    ("Nbat", (0x10880, 0x1089e)),
+    ("Hatr", (0x108e0, 0x108f5)),
+    ("Phnx", (0x10900, 0x10915)),
+    ("Lydi", (0x10920, 0x10939)),
+    ("Sidt", (0x10940, 0x10959)),
+    ("Mero", (0x10980, 0x1099f)),
+    ("Merc", (0x109a0, 0x109b7)),
+    ("Khar", (0x10a00, 0x10a3f)),
+    ("Sarb", (0x10a60, 0x10a7c)),
+    ("Narb", (0x10a80, 0x10a9c)),
+    ("Avst", (0x10b00, 0x10b35)),
+    ("Prti", (0x10b40, 0x10b55)),
+    ("Phli", (0x10b60, 0x10b72)),
+    ("Orkh", (0x10c00, 0x10c48)),
+    ("Hung", (0x10c80, 0x10cf2)),
+    ("Gara", (0x10d4a, 0x10d85)),
+    ("Yezi", (0x10e80, 0x10eb1)),
+    ("Sogo", (0x10f00, 0x10f27)),
+    ("Elym", (0x10fe0, 0x10ff6)),
+    ("Mend", (0x1e800, 0x1e8d6)),
+];
+
+/// 続けて書く文字と、右から左に書いて記号の多い 2 つ（ヘブライ・ターナ）：札・字・結合の記号の範囲。
+struct Cursive {
+    script: &'static str,
+    letters: &'static [(u32, u32)],
+    marks: &'static [(u32, u32)],
+}
+
+const fn cursive(script: &'static str, letters: &'static [(u32, u32)], marks: &'static [(u32, u32)]) -> Cursive {
+    Cursive { script, letters, marks }
+}
+
+/// 字ごとに記号の付く並びを作る文字（[`item_texts`]）。`Sogd`・`Ougr`・`Chrs` のほかは、システムの Noto Sans に 1 書体ずつある。
+const CURSIVE: &[Cursive] = &[
+    cursive(
+        "Arab",
+        // 表示形（U+FB50〜FEFF）は、つなぎを当てないので入れない
+        &[
+            (0x621, 0x63a),
+            (0x641, 0x64a),
+            (0x671, 0x6d3),
+            (0x750, 0x77f),
+            (0x870, 0x887),
+            (0x889, 0x88e),
+            (0x8a0, 0x8c8),
+        ],
+        &[
+            (0x610, 0x61a),
+            (0x64b, 0x65f),
+            (0x670, 0x670),
+            (0x6d6, 0x6dc),
+            (0x6df, 0x6e4),
+            (0x6e7, 0x6e8),
+            (0x6ea, 0x6ed),
+            (0x8ca, 0x8ff),
+        ],
+    ),
+    cursive(
+        "Hebr",
+        &[(0x5d0, 0x5ea), (0x5ef, 0x5f2)],
+        &[(0x591, 0x5bd), (0x5bf, 0x5bf), (0x5c1, 0x5c2), (0x5c4, 0x5c5), (0x5c7, 0x5c7)],
+    ),
+    cursive(
+        "Syrc",
+        &[(0x710, 0x710), (0x712, 0x72f), (0x74d, 0x74f), (0x860, 0x86a)],
+        &[(0x711, 0x711), (0x730, 0x74a)],
+    ),
+    cursive("Thaa", &[(0x780, 0x7a5)], &[(0x7a6, 0x7b0)]),
+    cursive("Nkoo", &[(0x7ca, 0x7ea)], &[(0x7eb, 0x7f3)]),
+    cursive("Mand", &[(0x840, 0x858)], &[(0x859, 0x85b)]),
+    cursive("Mani", &[(0x10ac0, 0x10ac7), (0x10ac9, 0x10ae4)], &[(0x10ae5, 0x10ae6)]),
+    cursive("Phlp", &[(0x10b80, 0x10b91)], &[]),
+    cursive("Rohg", &[(0x10d00, 0x10d23)], &[(0x10d24, 0x10d27)]),
+    cursive("Sogd", &[(0x10f30, 0x10f45)], &[(0x10f46, 0x10f50)]),
+    cursive("Ougr", &[(0x10f70, 0x10f81)], &[(0x10f82, 0x10f85)]),
+    cursive("Chrs", &[(0x10fb0, 0x10fcb)], &[]),
+    cursive("Adlm", &[(0x1e900, 0x1e943)], &[(0x1e944, 0x1e94a)]),
+    // 記号の代わりに、異体字セレクタ
+    cursive("Mong", &[(0x1820, 0x1878)], &[(0x180b, 0x180d), (0x180f, 0x180f)]),
+    cursive("Phag", &[(0xa840, 0xa873)], &[]),
+];
+
+/// [`CURSIVE`] の字のうち、前とも後ろともつながらないもの（Joining_Type が U）。この字だけの入力では、つなぎを確かめたことにならない。
+const ALONE: &[u32] = &[
+    0x621, 0x674, 0x8ad, 0x861, 0x866, 0x10ac6, 0x10acb, 0x10acc, 0x10ae2, 0x10ae3, 0x10f45, 0x10fb1, 0x10fb7, 0x10fc0,
+    0x10fc5, 0x10fc6, 0x10fc7, 0x10fc8, 0xa873,
+];
+
+/// [`CURSIVE`] のうち、左から右に書くもの。
+const LTR_CURSIVE: &[&str] = &["Mong", "Phag"];
+
+/// 記号の順の規則ごとの、決まった文（どの向きでも、いつも足す。乱数の並びでは、当たらない書体がある）。
+const MARK_ORDERS: &[&str] = &[
+    // ヘブライ文字：クラスの置き換え（カマツ・ダゲシュ・シンの点）と、入れ替え（カマツかパタハ・シュワーかヒリク・メテグか下の記号）
+    "\u{5e9}\u{5b8}\u{5bc}\u{5c1}",
+    "\u{5e9}\u{5b8}\u{5b0}\u{5bd}",
+    "\u{5dc}\u{5b7}\u{5b4}\u{5bd}\u{5dd}",
+    "\u{5dc}\u{5b8}\u{5b4}\u{596}\u{5dd}",
+    // アラビア文字：シャッダを母音の前へ、上のハムザをその前へ、下のハムザを先頭へ
+    "\u{628}\u{64e}\u{651}",
+    "\u{628}\u{64e}\u{651}\u{654}",
+    "\u{628}\u{650}\u{654}\u{655}",
+    // U+034F が並べ替えを止める・止めない
+    "\u{628}\u{64e}\u{34f}\u{651}",
+    "\u{628}\u{651}\u{34f}\u{64e}",
+    "\u{5e9}\u{5b8}\u{34f}\u{5bc}",
+];
+
+/// 文の途中の区切り（`--items` で足す）：文字の種類・前の字・区切り・後ろの字。向きが文字の種類と逆のとき、`hb-shape` は並びを裏返して組むが、右から左の
+/// 種類で、字がなく十進の数字か国旗のある区切りだけは裏返さない：裏返す誤りは、数字の対の詰めが順で変わる書体だけで見える（システムと Office の
+/// 877 書体のうち 10 で、どれも `morx`。アラビアの数字で 79 のうち 14 で、どれも OpenType の、SF などの数字用。`kern` の表は、右から左でも見える順に
+/// 読まれるので、誤っても同じになる）。国旗は、手元の書体ではどちらでも同じ絵になるので、組み立てた書体で見る。
+///
+/// 終わりの 4 つは、区切りの外を 5 字まで見る境：間の記号が 4 個ならつながり、5 個ならつながらない。
+const ITEMS: &[(&str, &str, &str, &str)] = &[
+    ("Hebr", "\u{5d0}", "174", ""),
+    ("Hebr", "\u{5d0}", "174\u{5d1}", ""),
+    ("Hebr", "\u{5d0}", ".\u{2019}", ""),
+    ("Hebr", "", "(1)", "\u{5d0}"),
+    ("Arab", "\u{628}", " \u{661}\u{662}", "\u{628}"),
+    ("Arab", "\u{628}", "\u{640}\u{640}", "\u{628}"),
+    ("Latn", "a", "(b)", ""),
+    ("Latn", "a", "12", "b"),
+    ("Zyyy", "\u{5d0}", "(12)!", ""),
+    ("Arab", "\u{628}\u{64e}\u{64e}\u{64e}\u{64e}", "\u{628}", ""),
+    ("Arab", "\u{628}\u{64e}\u{64e}\u{64e}\u{64e}\u{64e}", "\u{628}", ""),
+    ("Arab", "", "\u{628}", "\u{64e}\u{64e}\u{64e}\u{64e}\u{628}"),
+    ("Arab", "", "\u{628}", "\u{64e}\u{64e}\u{64e}\u{64e}\u{64e}\u{628}"),
+];
 
 /// `rtl` で [`SAMPLES`] に足す文：シリア文字の `init`・`medi`・`fina`・`med2`・`fin2`・`fin3` と、ティフナグの `rtla` が、どれも 1 度は当たる
-/// （乱数の並びだけでは、当たる並びが出ないことがある。本家で 1 つずつ切って、形が変わることを確かめた）。終わりの 1 つは、右から左の字と
-/// 並ぶ括弧（範囲ごとの並びでは、括弧が右から左の字と混ざらない）で、方式を決めた照らしにも入る。
+/// （乱数の並びだけでは、当たる並びが出ないことがある。本家で 1 つずつ切って、形が変わることを確かめた）。次の 1 つは、右から左の字と
+/// 並ぶ括弧（範囲ごとの並びでは、括弧が右から左の字と混ざらない）で、方式を決めた照らしにも入る。終わりは、`.SFNS-Regular` の `rtlm`。
 const RTL_SAMPLES: &[(&str, &str)] = &[
     ("syr", "\u{717}\u{710} \u{715}\u{710} \u{712}\u{717}\u{710} \u{717}\u{710}\u{712} \u{715}\u{710}\u{712}"),
     ("syr", "\u{721}\u{720}\u{71f}\u{710} \u{715}\u{72a}\u{710} \u{712}\u{710}\u{72a}\u{710}\u{712}"),
     ("", "\u{2d5c}\u{2d49}\u{2d3c}\u{2d49}\u{2d4f}\u{2d30}\u{2d56}"),
     ("he", "(\u{5d0}\u{5d1}\u{5d2}) [\u{5d3}] <\u{5d4}>"),
+    ("", "\u{221a}(\u{221a}"),
 ];
+
+/// 書体が 2 字以上持つ [`CURSIVE`] の文字ごとに、記号が 0〜3 個ずつ付いた字の並び `count` 個（札つき）。ときどき、つなぐ字・切る字・並べ替えを
+/// 止める字も挟む。
+fn item_texts(
+    map: &skrifa::charmap::Charmap<'_>,
+    count: usize,
+    direction: Direction,
+    rng: &mut ChaCha,
+) -> Vec<(&'static str, Vec<char>)> {
+    let has = |list: &[(u32, u32)]| -> Vec<char> {
+        let all = list.iter().flat_map(|r| r.0..=r.1).filter_map(char::from_u32);
+        all.filter(|&c| map.map(c).is_some()).collect()
+    };
+    let mut out = Vec::new();
+    for c in CURSIVE.iter().filter(|c| direction == Direction::Rtl || !LTR_CURSIVE.contains(&c.script)) {
+        let (letters, marks) = (has(c.letters), has(c.marks));
+        if letters.len() < 2 {
+            continue;
+        }
+        for _ in 0..count {
+            let mut text = Vec::new();
+            for _ in 0..rng.range(1, 6) {
+                text.extend(rng.pick(&letters));
+                for _ in 0..*rng.pick(&[0, 0, 1, 2, 2, 3]).expect("空でない") {
+                    text.extend(rng.pick(&marks));
+                    if rng.chance(1, 16) {
+                        text.push('\u{34f}');
+                    }
+                }
+                if rng.chance(1, 12) {
+                    text.extend(rng.pick(&['\u{200d}', '\u{200c}']));
+                }
+            }
+            out.push((c.script, text));
+        }
+    }
+    out
+}
+
+/// `--items` の入力：[`item_texts`] の並びを 2 か所で切った真ん中と、[`ITEMS`]。
+fn cut_items(map: &skrifa::charmap::Charmap<'_>, count: usize, direction: Direction, rng: &mut ChaCha) -> Vec<Input> {
+    let texts = item_texts(map, count, direction, rng);
+    let mut out: Vec<Input> = Vec::new();
+    for (script, text) in texts.into_iter().filter(|(_, t)| t.len() > 1) {
+        let from = rng.below(text.len() as u64) as usize;
+        let to = rng.range(from as u64 + 1, text.len() as u64) as usize;
+        let part = |r: &[char]| r.iter().collect::<String>();
+        out.push(Input {
+            text: part(&text[from..to]),
+            before: part(&text[..from]),
+            after: part(&text[to..]),
+            script: script.into(),
+            ..Input::default()
+        });
+    }
+    for (script, before, text, after) in ITEMS.iter().filter(|i| i.2.chars().all(|c| map.map(c).is_some())) {
+        let [script, before, text, after] = [script, before, text, after].map(|s| s.to_string());
+        out.push(Input { text, before, after, script, ..Input::default() });
+    }
+    out
+}
 
 /// 向きが `rtl` のときに、[`RANGES`]・[`PLAIN`] に足す範囲。
 fn extra_ranges(method: ShapeMethod, direction: Direction, morx: bool) -> Vec<(u32, u32)> {
     match (direction, method) {
-        (Direction::Rtl, ShapeMethod::Auto) => RTL_MORE.to_vec(),
+        (Direction::Rtl, ShapeMethod::Auto) => RTL_MORE.iter().map(|r| r.1).collect(),
         (Direction::Rtl, _) => [RTL_PLAIN, if morx { RTL_JOINED } else { &[] }].concat(),
         _ => Vec::new(),
     }
@@ -541,8 +786,80 @@ fn marked_texts(map: &skrifa::charmap::Charmap<'_>, count: usize, rng: &mut ChaC
     out
 }
 
+/// 書体の名前の表の印（FNV-1a）。
+fn name_hash(font: &FontRef<'_>) -> u64 {
+    let name = font.table_data(Tag::new(b"name"));
+    let bytes = name.as_ref().map_or(&[][..], |d| d.as_bytes());
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+}
+
+/// 終わりの行で数える文字：[`CURSIVE`] と [`RTL_MORE`] の札と、字の範囲。
+fn counted_scripts() -> Vec<(&'static str, &'static [(u32, u32)])> {
+    let cursive = CURSIVE.iter().map(|c| (c.script, c.letters));
+    let more = RTL_MORE.iter().filter(|m| CURSIVE.iter().all(|c| c.script != m.0));
+    cursive.chain(more.map(|m| (m.0, std::slice::from_ref(&m.1)))).collect()
+}
+
+/// 1 書体で、相手と比べた入力の数：全部と、[`counted_scripts`] の文字ごと。比べた入力だけを足す（相手が断った入力は足さない）。
+#[derive(Debug, Clone)]
+struct Counted {
+    /// 組版を `morx` が決める書体か
+    morx: bool,
+    inputs: usize,
+    scripts: Vec<usize>,
+}
+
+impl Counted {
+    fn new(morx: bool) -> Self {
+        Self { morx, inputs: 0, scripts: vec![0; counted_scripts().len()] }
+    }
+
+    fn add(&mut self, input: &Input) {
+        self.inputs += 1;
+        for (n, (_, letters)) in self.scripts.iter_mut().zip(counted_scripts()) {
+            let within = |c: char| {
+                let c = u32::from(c);
+                letters.iter().any(|r| (r.0..=r.1).contains(&c)) && !ALONE.contains(&c)
+            };
+            *n += usize::from(input.text.chars().any(within));
+        }
+    }
+}
+
+/// 文字ごとの「書体・入力」の数の行：`morx` のない書体と、ある書体。`morx` のない書体の入力が 0 の文字は、名前を並べる。
+fn script_line(faces: &[Counted]) -> String {
+    let of = |k: usize, morx: bool| {
+        let all = faces.iter().filter(move |f| f.morx == morx).filter_map(move |f| f.scripts.get(k));
+        all.filter(|&&n| n > 0).fold((0usize, 0usize), |(faces, inputs), n| (faces + 1, inputs + n))
+    };
+    let (mut seen, mut none) = ([Vec::new(), Vec::new()], Vec::new());
+    for (k, (script, _)) in counted_scripts().into_iter().enumerate() {
+        for (list, morx) in seen.iter_mut().zip([false, true]) {
+            match of(k, morx) {
+                (0, _) if !morx => none.push(script),
+                (0, _) => {}
+                (faces, inputs) => list.push(format!("{script} {faces}・{inputs}")),
+            }
+        }
+    }
+    let join = |list: &[String]| if list.is_empty() { "なし".into() } else { list.join("、") };
+    let none = if none.is_empty() { "なし".into() } else { none.join("・") };
+    format!(
+        "続けて書く文字と右から左の文字（書体・入力）：morx のない書体 {}。morx の書体 {}。morx のない書体の入力が 0 で、OpenType の組版を確かめていない文字：{none}",
+        join(&seen[0]),
+        join(&seen[1])
+    )
+}
+
 /// 書体 1 つの入力：文と乱数の並び（`ot` と `auto` なら記号の付く並びも）のそれぞれに、既定・カーニングなし・合字なしを当てる。
-fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod, direction: Direction) -> Vec<Input> {
+fn inputs_for(
+    font: &FontRef<'_>,
+    random: usize,
+    seed: u64,
+    method: ShapeMethod,
+    direction: Direction,
+    items: bool,
+) -> Vec<Input> {
     let map = font.charmap();
     let (plain, marked) = (method != ShapeMethod::Auto, method != ShapeMethod::Aat);
     let extra = extra_ranges(method, direction, font.table_data(Tag::new(b"morx")).is_some());
@@ -580,6 +897,23 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod,
     if marked {
         texts.extend(marked_texts(&map, 4 * random, &mut rng).into_iter().map(|t| (String::new(), t)));
     }
+    // 字の揃いの同じ書体にも違う並びを渡す（ここまでの並びは、前の記録と変わらないように、種だけで決める）
+    let mut rng = ChaCha::from_u64(seed ^ name_hash(font));
+    if !plain {
+        let all = item_texts(&map, 4 * random, direction, &mut rng);
+        texts.extend(all.into_iter().map(|(_, t)| (String::new(), t.into_iter().collect())));
+        let held = MARK_ORDERS.iter().filter(|t| t.chars().all(|c| c == '\u{34f}' || map.map(c).is_some()));
+        texts.extend(held.map(|t| (String::new(), t.to_string())));
+        // 長いつなぎの鎖（ナスタアリークの書体では、結びの高さが積み上がる）
+        if map.map('\u{628}').is_some() {
+            texts.push(("ur".into(), "\u{628}".repeat(200)));
+        }
+        // 並べ替えの長さの上限（32 個）を超えて続く記号
+        if ['\u{628}', '\u{64e}', '\u{651}'].iter().all(|&c| map.map(c).is_some()) {
+            texts.push((String::new(), format!("\u{628}{}\u{628}", "\u{64e}\u{651}".repeat(17))));
+        }
+    }
+    let cut = if items && !plain { cut_items(&map, 4 * random, direction, &mut rng) } else { Vec::new() };
     let off = |t: &[&str]| t.iter().map(|t| (t.to_string(), 0)).collect::<Vec<_>>();
     let sets = [Vec::new(), off(&["kern"]), off(&["liga", "clig"])];
     texts
@@ -592,6 +926,7 @@ fn inputs_for(font: &FontRef<'_>, random: usize, seed: u64, method: ShapeMethod,
                 ..Input::default()
             })
         })
+        .chain(cut)
         .collect()
 }
 
@@ -617,8 +952,8 @@ struct Job {
     no: usize,
 }
 
-/// 1 書体の結果：名前・組んだ入力の数と断った数（`--filter` で外した書体と相手が扱わない書体は None）・違い（種類と行）。
-type Done = Result<(String, Option<[usize; 2]>, Vec<(&'static str, String)>), String>;
+/// 1 書体の結果：名前・比べた入力の数と断った数（`--filter` で外した書体と相手が扱わない書体は None）・違い（種類と行）。
+type Done = Result<(String, Option<(Counted, usize)>, Vec<(&'static str, String)>), String>;
 
 /// 照らしの組み立て。
 struct Plan<'a> {
@@ -639,6 +974,8 @@ struct Plan<'a> {
     lines: Option<&'a [String]>,
     /// `trak` に渡す大きさ
     size: Option<f32>,
+    /// 前後の字と文字の種類を渡した区切りも組む
+    items: bool,
 }
 
 fn one(job: &Job, plan: &Plan<'_>) -> Done {
@@ -690,7 +1027,7 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     let mut inputs = match (plan.text, plan.lines) {
         (Some(t), _) => vec![line(t)],
         (None, Some(all)) => all.iter().map(|t| line(t)).collect(),
-        (None, None) => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0]),
+        (None, None) => inputs_for(font, plan.random, plan.seed, plan.method, plan.directions[0], plan.items),
     };
     inputs.iter_mut().for_each(|i| i.point_size = plan.size);
     let shaped = |e: &dyn Engine, direction: Direction| {
@@ -708,8 +1045,10 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         }
     }
     let mut bad = Vec::new();
+    let mut counted = Counted::new(font.table_data(Tag::new(b"morx")).is_some());
     let later = b.iter().filter(|b| b.as_slice() == [LATER]).count();
     for ((input, a), b) in inputs.iter().zip(&a).zip(&b).filter(|(_, b)| b.as_slice() != [LATER]) {
+        counted.add(input);
         if let Some(kind) = difference(&seen(a), &seen(b)) {
             let features: Vec<String> = input.features.iter().map(|(t, v)| format!("{t}={v}")).collect();
             let line = Line::new()
@@ -717,6 +1056,9 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
                 .str("directions", format!("{own:?}・{against:?}"))
                 .str("kind", kind)
                 .str("text", input.text.as_str())
+                .str("before", input.before.as_str())
+                .str("after", input.after.as_str())
+                .str("script", input.script.as_str())
                 .str("lang", input.lang.as_str())
                 .str("features", features.join(","))
                 .str("base", describe(a))
@@ -727,10 +1069,15 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     if later > 0 {
         println!("{name}：{later} / {} は M6 の分なので組まない", inputs.len());
     }
-    Ok((name, Some([inputs.len() - later, later]), bad))
+    Ok((name, Some((counted, later)), bad))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    run_to(args, &mut |line| println!("{line}"))
+}
+
+/// [`run`] の、結果の行を `say` に渡すもの。
+fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
     use crate::corpus::{arg, num_arg};
     crate::corpus::check_args(
         args,
@@ -750,7 +1097,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--direction",
             "--against-direction",
         ],
-        &["--all-faces"],
+        &["--all-faces", "--items"],
         0,
     )?;
     let dirs: Vec<PathBuf> = match arg(args, "--fonts").unwrap_or("system") {
@@ -780,6 +1127,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     if arg(args, "--against") == Some("sumie") {
         Sumie { method }.takes(directions[1])?;
+    }
+    let items = args.iter().any(|a| a == "--items");
+    if items && method != ShapeMethod::Auto {
+        return Err("--items は、方式を決めない照らしだけ".into());
+    }
+    if items && names[1] == "sumie" {
+        return Err(ITEMS_REFUSED.into());
     }
     let base: Box<dyn Engine> = match names[0] {
         "harfrust" => Box::new(Harfrust),
@@ -814,6 +1168,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         directions,
         lines: lines.as_deref(),
         size: arg(args, "--size").map(|s| s.parse().map_err(|_| format!("--size は数（{s}）"))).transpose()?,
+        items,
     };
     let mut jobs = Vec::new();
     for file in font_files(&dirs) {
@@ -840,22 +1195,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut lines = String::new();
     let (mut faces, mut empty, mut inputs, mut failed) = (0usize, 0usize, 0usize, 0usize);
     let (mut left_out, mut refused, mut all_refused) = (0usize, 0usize, 0usize);
+    let mut counts = Vec::new();
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, r) in results {
         match r {
             Err(e) => {
                 failed += 1;
-                println!("読めない：{e}");
+                say(&format!("読めない：{e}"));
             }
             Ok((name, None, _)) => left_out += usize::from(plan.filter.is_none_or(|f| name.contains(f))),
-            Ok((name, Some([n, later]), bad)) => {
+            Ok((name, Some((counted, later)), bad)) => {
+                let n = counted.inputs;
+                counts.push(counted);
                 faces += usize::from(n > 0);
                 empty += usize::from(n + later == 0);
                 all_refused += usize::from(n == 0 && later > 0);
                 refused += later;
                 inputs += n;
                 if !bad.is_empty() {
-                    println!("{name}：{} / {n} が違う", bad.len());
+                    say(&format!("{name}：{} / {n} が違う", bad.len()));
                 }
                 for (kind, line) in bad {
                     *kinds.entry(kind).or_default() += 1;
@@ -866,10 +1224,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let wrong: usize = kinds.values().sum();
-    println!(
-        "正 {}（{:?}）・相手 {}（{:?}）・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}・M6 の分で断った入力 {refused}（全部を断った書体 {all_refused}）",
+    let shown = match (plan.text, plan.lines) {
+        (None, None) => {
+            format!("--random {}・--seed {}・--items {}", plan.random, plan.seed, if items { "あり" } else { "なし" })
+        }
+        _ => "決めた文だけ".into(),
+    };
+    say(&format!(
+        "正 {}（{:?}）・相手 {}（{:?}）・方式 {method:?}・{shown}・書体 {faces}・入力 {inputs}・違い {wrong} {kinds:?}・読めない書体 {failed}・入力を作れない書体（見る範囲の字が 2 つない）{empty}・相手が扱わない書体 {left_out}・M6 の分で断った入力 {refused}（全部を断った書体 {all_refused}）",
         names[0], directions[0], names[1], directions[1]
-    );
+    ));
+    if method == ShapeMethod::Auto {
+        say(&script_line(&counts));
+    }
     if let Some(out) = arg(args, "--out") {
         std::fs::write(out, lines).map_err(|e| format!("{out}：{e}"))?;
     }
@@ -1062,7 +1429,7 @@ mod tests {
         let count = |bytes: &[u8], letters: core::ops::RangeInclusive<char>, method, direction| {
             let font = FontRef::from_index(bytes, 0).unwrap();
             let all = |i: &Input| i.text.chars().all(|c| letters.contains(&c));
-            inputs_for(&font, 2, 1, method, direction).iter().filter(|i| all(i)).count()
+            inputs_for(&font, 2, 1, method, direction, false).iter().filter(|i| all(i)).count()
         };
         let (mplus, amiri) = (read("MPLUS1p-Regular.ttf"), read("Amiri-Regular.ttf"));
         // `name` を `morx` と呼び替えたもの（表の並びは崩れない。中身は読まない）
@@ -1083,14 +1450,259 @@ mod tests {
         let mixed = |method, direction| {
             let font = FontRef::from_index(&mplus, 0).unwrap();
             let one = |i: &Input| i.text.contains('(') && i.text.contains('\u{5d0}');
-            inputs_for(&font, 0, 1, method, direction).iter().filter(|i| one(i)).count()
+            inputs_for(&font, 0, 1, method, direction, false).iter().filter(|i| one(i)).count()
         };
         for method in [Auto, OpenType, Aat] {
             assert_eq!((mixed(method, Direction::Auto), mixed(method, Direction::Rtl)), (0, 3));
         }
         // 方式を決めないときは、ふつうの向きの入力はそのままで、`rtl` にだけ足す
         assert_eq!(extra_ranges(Auto, Direction::Auto, true), []);
-        assert_eq!(extra_ranges(Auto, Direction::Rtl, true), RTL_MORE);
+        assert_eq!(extra_ranges(Auto, Direction::Rtl, true), RTL_MORE.iter().map(|r| r.1).collect::<Vec<_>>());
+    }
+
+    /// 字ごとに記号の付く並びは、書体の持つ文字の種類ごとに同じ数で、どの並びにも字がある。左から右に書く 2 つは、`rtl` だけ。
+    #[test]
+    fn item_texts_have_letters_and_marks() {
+        let bytes = std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap();
+        let font = FontRef::from_index(&bytes, 0).unwrap();
+        let texts = item_texts(&font.charmap(), 40, Direction::Auto, &mut ChaCha::from_u64(1));
+        assert_eq!((texts.len(), texts.iter().filter(|t| t.0 == "Arab").count()), (40, 40));
+        let within = |c: char, list: &[(u32, u32)]| list.iter().any(|r| (r.0..=r.1).contains(&u32::from(c)));
+        let [arab, ..] = CURSIVE else { panic!() };
+        let count = |f: &dyn Fn(char) -> bool| texts.iter().filter(|t| t.1.iter().any(|&c| f(c))).count();
+        assert_eq!(count(&|c| within(c, arab.letters)), 40);
+        assert!(count(&|c| within(c, arab.marks)) > 25);
+        // 記号が 2 つ以上続く並び（順が効く）
+        assert!(texts.iter().filter(|t| t.1.windows(2).any(|w| w.iter().all(|&c| within(c, arab.marks)))).count() > 20);
+        assert!(count(&|c| c == '\u{34f}') > 0 && count(&|c| matches!(c, '\u{200c}' | '\u{200d}')) > 0);
+        // どの文字の種類も、字と記号が重ならない
+        for c in CURSIVE {
+            let all = || c.letters.iter().flat_map(|r| r.0..=r.1).filter_map(char::from_u32);
+            assert!(all().all(|x| !within(x, c.marks)), "{}", c.script);
+            assert!(all().count() > 15);
+        }
+        assert!(LTR_CURSIVE.iter().all(|s| CURSIVE.iter().any(|c| c.script == *s)));
+        // 方式を決めない入力には、いつも入る（ふつうの向きでも）。長いつなぎの鎖も
+        for direction in [Direction::Auto, Direction::Ltr, Direction::Rtl] {
+            let inputs = inputs_for(&font, 1, 1, ShapeMethod::Auto, direction, false);
+            assert!(inputs.iter().any(|i| i.text == "\u{628}".repeat(200)));
+            assert!(inputs.iter().all(|i| i.before.is_empty() && i.after.is_empty() && i.script.is_empty()));
+            let more = inputs_for(&font, 1, 1, ShapeMethod::Auto, direction, true);
+            assert!(more.len() > inputs.len() && more.iter().all(|i| !i.text.is_empty()));
+            let (own, cut) = more.split_at(inputs.len());
+            assert!(
+                own.iter()
+                    .zip(&inputs)
+                    .all(|(a, b)| (&a.text, &a.lang, &a.features) == (&b.text, &b.lang, &b.features))
+            );
+            assert!(cut.iter().all(|i| !i.script.is_empty()));
+            assert!(cut.iter().any(|i| i.script == "Arab" && i.text == " \u{661}\u{662}"));
+        }
+    }
+
+    /// 照らしの入力が、気づかないうちに減らないように、文字の種類・記号・決まった文の数を留める。
+    #[test]
+    fn the_added_inputs_do_not_shrink() {
+        let scripts: Vec<&str> = CURSIVE.iter().map(|c| c.script).collect();
+        let want = "Arab Hebr Syrc Thaa Nkoo Mand Mani Phlp Rohg Sogd Ougr Chrs Adlm Mong Phag";
+        assert_eq!(scripts.join(" "), want);
+        let bare: Vec<&str> = CURSIVE.iter().filter(|c| c.marks.is_empty()).map(|c| c.script).collect();
+        assert_eq!(bare, ["Phlp", "Chrs", "Phag"]);
+        let of = |script: &str| ITEMS.iter().filter(|i| i.0 == script).count();
+        assert_eq!((of("Hebr"), of("Arab"), of("Latn"), of("Zyyy"), ITEMS.len()), (4, 6, 2, 1, 13));
+        // 区切りの外の境：間の記号は、前と後ろのどちらも 4 個と 5 個
+        let marks = |t: &str| t.chars().filter(|&c| c == '\u{64e}').count();
+        let around: Vec<_> = ITEMS.iter().map(|i| (marks(i.1), marks(i.3))).filter(|&n| n != (0, 0)).collect();
+        assert_eq!(around, [(4, 0), (5, 0), (0, 4), (0, 5)]);
+        let hebrew = MARK_ORDERS.iter().filter(|t| t.starts_with(['\u{5dc}', '\u{5e9}'])).count();
+        assert_eq!((hebrew, MARK_ORDERS.len()), (5, 10));
+
+        let bytes = std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap();
+        let font = FontRef::from_index(&bytes, 0).unwrap();
+        for direction in [Direction::Auto, Direction::Ltr, Direction::Rtl] {
+            let inputs = inputs_for(&font, 4, 1, ShapeMethod::Auto, direction, true);
+            let has = |t: &str| inputs.iter().any(|i| i.text == t);
+            assert!(MARK_ORDERS.iter().filter(|t| t.starts_with('\u{628}')).all(|t| has(t)));
+            assert!(has(&format!("\u{628}{}\u{628}", "\u{64e}\u{651}".repeat(17))));
+            // 途中を切り出した区切り（決まった行のほか）には、前だけ・後ろだけ・両方に字のあるものがある
+            let fixed = |i: &Input| ITEMS.iter().any(|f| (f.1, f.2, f.3) == (&*i.before, &*i.text, &*i.after));
+            let cut: Vec<_> = inputs.iter().filter(|i| i.script == "Arab" && !fixed(i)).collect();
+            let sides = |b: bool, a: bool| cut.iter().any(|i| (i.before.is_empty(), i.after.is_empty()) == (!b, !a));
+            assert!(sides(true, false) && sides(false, true) && sides(true, true), "{direction:?}");
+        }
+        // `rtlm`・`rtla`・`ltrm` の当たる字
+        let more = |script: &str| RTL_MORE.iter().any(|r| r.0 == script);
+        assert!(more("Ital") && more("Tfng") && more("Hung") && RTL_MORE.len() == 28);
+        assert!(RTL_SAMPLES.iter().any(|s| s.1.contains('\u{221a}')));
+    }
+
+    /// 字の揃いが同じでも、書体が違えば乱数の並びは違い、終わりの行は、入力のない文字を名指しする。
+    #[test]
+    fn every_face_has_its_own_texts_and_empty_scripts_are_named() {
+        let bytes = std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap();
+        // 名前の表の終わりの 1 バイトだけ違う書体
+        let mut other = bytes.clone();
+        let at = other.windows(4).position(|w| w == b"name").unwrap();
+        let word = |b: &[u8], at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let last = word(&bytes, at + 8) + word(&bytes, at + 12) - 1;
+        other[last] ^= 1;
+        let texts = |bytes: &[u8]| {
+            let font = FontRef::from_index(bytes, 0).unwrap();
+            inputs_for(&font, 4, 1, ShapeMethod::Auto, Direction::Auto, false)
+        };
+        let (a, b) = (texts(&bytes), texts(&other));
+        let same = a.iter().zip(&b).filter(|(a, b)| a.text == b.text).count();
+        assert!(a.len() == b.len() && same > a.len() / 3 && same < a.len(), "{same} / {}", a.len());
+
+        let counted = |inputs: &[Input], morx| {
+            let mut c = Counted::new(morx);
+            inputs.iter().for_each(|i| c.add(i));
+            c
+        };
+        let one = counted(&a, false);
+        assert_eq!(one.inputs, a.len());
+        assert!(one.scripts[0] > 48 && one.scripts[1..].iter().all(|&n| n == 0), "{:?}", one.scripts);
+        // `morx` の書体は分けて数え、確かめた文字に入れない
+        let line = script_line(&[one.clone(), counted(&a, true), one.clone(), Counted::new(false)]);
+        let n = one.scripts[0];
+        assert!(line.contains(&format!("morx のない書体 Arab 2・{}。morx の書体 Arab 1・{n}。", 2 * n)), "{line}");
+        let names = |from: usize| counted_scripts()[from..].iter().map(|s| s.0).collect::<Vec<_>>().join("・");
+        assert!(line.ends_with(&format!("確かめていない文字：{}", names(1))), "{line}");
+        assert!(script_line(&[counted(&a, true)]).ends_with(&format!("確かめていない文字：{}", names(0))));
+        let all = Counted { scripts: vec![1; counted_scripts().len()], ..one };
+        assert!(script_line(&[all]).ends_with("：なし"));
+    }
+
+    /// 結果の行に、照らしの条件と、文字ごとの数が出る。
+    #[test]
+    fn the_last_lines_tell_what_was_compared() {
+        let mut lines = Vec::new();
+        let list = ["--fonts", TEST_FONTS, "--filter", "Amiri-Regular", "--random", "1", "--seed", "7", "--items"];
+        let against = ["--against", "harfrust", "--against-direction", "ltr"];
+        // アラビア文字の区切りは、左から右に組めば違う
+        assert!(run_to(&args(&[&list[..], &against].concat()), &mut |l| lines.push(l.to_owned())).is_err());
+        let [.., totals, scripts] = &lines[..] else { panic!("{lines:?}") };
+        assert!(totals.contains("・方式 Auto・--random 1・--seed 7・--items あり・書体 1・"), "{totals}");
+        assert!(scripts.contains("morx のない書体 Arab 1・") && scripts.contains("morx の書体 なし"), "{scripts}");
+    }
+
+    /// 右から左に書く文字の種類は、どれも、終わりの行で数える文字か [`RANGES`] にある（文字の種類の向きは harfrust の推し量り）。
+    #[test]
+    fn every_right_to_left_script_is_counted() {
+        let known = counted_scripts();
+        let mut found = std::collections::BTreeSet::new();
+        for c in (0x590..0x1f000).filter_map(char::from_u32) {
+            let mut buffer = UnicodeBuffer::new();
+            buffer.add(c, 0);
+            buffer.guess_segment_properties();
+            if buffer.direction() == harfrust::Direction::RightToLeft {
+                found.insert(buffer.script().tag().to_string());
+            }
+        }
+        let missing: Vec<&String> = found.iter().filter(|s| known.iter().all(|k| k.0 != s.as_str())).collect();
+        assert!(found.len() > 30 && missing.is_empty(), "{} {missing:?}", found.len());
+        // 範囲が重ならず、札の文字の種類の字がある
+        for (script, (lo, hi)) in RTL_MORE {
+            let own = harfrust::Script::from_iso15924_tag(tag(script)).unwrap();
+            let n = (*lo..=*hi).filter_map(char::from_u32).filter(|&c| {
+                let mut buffer = UnicodeBuffer::new();
+                buffer.add(c, 0);
+                buffer.guess_segment_properties();
+                buffer.script() == own
+            });
+            assert!(n.count() > 15, "{script}");
+        }
+    }
+
+    /// `rtl` には、ほかの右から左の文字と、左から右に書くモンゴル文字・パスパ文字の並びも入る（字を持つ書体は `tests/fonts/` にないので、組み立てる）。
+    #[test]
+    fn other_scripts_are_added_only_for_right_to_left() {
+        use sumie_testkit::font_gen::item::char_font;
+        let some = |from: u32| (from..from + 8).filter_map(char::from_u32).collect::<String>();
+        let held = [0x1820, 0xa840, 0x10c80, 0x1e800, 0x2d30].map(some).concat();
+        let bytes = char_font("Others", "Regular", 400, &held).build();
+        let font = FontRef::from_index(&bytes, 0).unwrap();
+        let seen = |direction| {
+            let mut c = Counted::new(false);
+            inputs_for(&font, 2, 1, ShapeMethod::Auto, direction, false).iter().for_each(|i| c.add(i));
+            let all = counted_scripts().into_iter().zip(c.scripts).filter(|(_, n)| *n > 0);
+            all.map(|(s, _)| s.0).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(seen(Direction::Rtl), "Mong Phag Tfng Hung Mend");
+        assert_eq!((seen(Direction::Auto), seen(Direction::Ltr)), (String::new(), String::new()));
+        // つながらない字だけの入力は、アラビア文字を確かめたことにならない
+        let arab = |text: &str| {
+            let mut c = Counted::new(false);
+            c.add(&Input { text: text.into(), ..Input::default() });
+            (c.inputs, c.scripts[0])
+        };
+        assert_eq!([arab("\u{660}\u{621}\u{64d}"), arab("\u{621}\u{628}"), arab("\u{8a0}")], [(1, 0), (1, 1), (1, 1)]);
+    }
+
+    /// 入力の、文のほかの全部が `hb-shape` の引数になる（引数が同じ入力だけを、まとめて組む）。
+    #[test]
+    fn every_part_of_the_input_reaches_hb_shape() {
+        let whole = Input {
+            text: "x".into(),
+            before: "\u{628}\u{64e}".into(),
+            after: "a".into(),
+            script: "Arab".into(),
+            lang: "ur".into(),
+            features: vec![("kern".into(), 0), ("ss01".into(), 1)],
+            variations: vec![("wght".into(), 612.5)],
+            point_size: Some(9.5),
+            direction: Direction::Rtl,
+        };
+        let want = [
+            "--direction=rtl",
+            "--language=ur",
+            "--script=Arab",
+            "--unicodes-before=628,64E",
+            "--unicodes-after=61",
+            "--features=kern=0,ss01=1",
+            "--variations=wght=612.5",
+            "--font-ptem=9.5",
+        ];
+        assert_eq!(hb_args(&whole), want);
+        assert_eq!(hb_args(&Input { text: "x".into(), ..Input::default() }), [""; 0]);
+    }
+
+    /// 前後の字と文字の種類が、組む所まで届く：前後の「ب」とつながると字形が変わる。
+    #[test]
+    fn the_neighbors_and_the_script_reach_the_engine() {
+        let bytes = Arc::new(std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap());
+        let face = Face { file: Path::new(""), index: 0, bytes: &bytes };
+        let shape = |before: &str, text: &str, after: &str, script: &str, direction| {
+            let [before, text, after, script] = [before, text, after, script].map(String::from);
+            let input = Input { before, text, after, script, direction, ..Input::default() };
+            Harfrust.shape(&face, &[input]).unwrap().unwrap().remove(0)
+        };
+        let beh = |before, after| shape(before, "\u{628}", after, "", Direction::Auto)[0].glyph;
+        let forms = [beh("", ""), beh("", "\u{628}"), beh("\u{628}", "\u{628}"), beh("\u{628}", "")];
+        assert!((0..4).all(|k| !forms[..k].contains(&forms[k])), "{forms:?}");
+        // ラテン文字の区切りとして組めば、つながらない
+        let latin = shape("\u{628}", "\u{628}", "\u{628}", "Latn", Direction::Rtl)[0].glyph;
+        assert!(
+            latin != forms[2] && shape("\u{628}", "\u{628}", "\u{628}", "Arab", Direction::Rtl)[0].glyph == forms[2]
+        );
+    }
+
+    /// `--items` は、sumie がまだ受け取らないので断る。理由の文まで見る。
+    #[test]
+    fn items_are_refused_where_they_cannot_be_shaped() {
+        let refused = |list: &[&str]| run(&args(list)).unwrap_err();
+        assert_eq!(refused(&["--fonts", TEST_FONTS, "--items", "--against", "sumie"]), ITEMS_REFUSED);
+        let e = refused(&["--fonts", TEST_FONTS, "--items", "--against", "sumie", "--method", "ot"]);
+        assert!(e.contains("方式を決めない"), "{e}");
+        let bytes = Arc::new(std::fs::read(format!("{TEST_FONTS}/Amiri-Regular.ttf")).unwrap());
+        let face = Face { file: Path::new(""), index: 0, bytes: &bytes };
+        for input in [
+            Input { before: "\u{628}".into(), ..Input::default() },
+            Input { after: "\u{628}".into(), ..Input::default() },
+            Input { script: "Arab".into(), ..Input::default() },
+        ] {
+            assert_eq!(Sumie { method: ShapeMethod::OpenType }.shape(&face, &[input]).unwrap_err(), ITEMS_REFUSED);
+        }
     }
 
     /// シリア文字だけのつなぎの形が必ず当たる語と、ティフナグの語が、足した文にある（この道具の試験は組まない：字を持つ書体が
