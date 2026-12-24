@@ -625,7 +625,7 @@ fn curves_widen_whole_when_one_quad_is_enough() {
         let shape = GlyphShape::stroke(&b, path, PLAIN, &l, (0.02, Join::Miter, 4.0)).unwrap();
         let seg = path.segments().nth(1).unwrap();
         let (u, v) = seg_tangents(&seg).unwrap();
-        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, cover: true, first: None, last: None };
+        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, back: false, cover: true, first: None, last: None };
         shape.widened(&pen, &seg, (unit(u), unit(v))).is_some()
     };
     assert!(turn(30.0, 60.0) && turn(80.0, 60.0));
@@ -716,6 +716,14 @@ fn bold_outlines_start_where_chrome_does() {
     }
     let five = [(100.0, 100.0), (100.0, 300.0), (100.0, 600.0), (300.0, 600.0), (300.0, 100.0)];
     same(&ends(&five, bold), &[[[85.0, 615.0], [315.0, 615.0]]], "一直線の点");
+    // 長方形 2 つは、どちらも 3 本ずつ。面積のない形も 3 本
+    let two = |w: &mut PathWriter<'_, '_>| {
+        for x in [0.1, 0.5] {
+            polygon(w, &[(x, 0.1), (x, 0.6), (x + 0.2, 0.6), (x + 0.2, 0.1)]);
+        }
+    };
+    assert_eq!(bold_outline(&two, bold).len(), 6);
+    assert_eq!(ends(&[(100.0, 100.0), (100.0, 600.0)], bold).len(), 3);
     // 傾けた長方形・三角は、外の 1 本だけを、始点から
     let slanted = ends(&rect, synth(0.25, 0.03));
     assert!(slanted.len() == 1 && slanted[0][0][0] < 125.0 && slanted[0][0][1] < 110.0, "{slanted:?}");
@@ -1681,5 +1689,142 @@ fn arcs_become_lines() {
             out
         });
         assert_eq!(x, y);
+    }
+}
+
+/// 寄せない字の曲線の割り方：曲がる角度（度）と、制御点までの長さ 2 つ（em の 1/1000）で決まる曲線を、進む向きの左と右へ広げたときの、
+/// 2 次（Q）と線（L）の並び。どれも Chrome 159 で 9,000 px の字に描いて測ったもの。
+#[test]
+fn free_curves_split_where_chrome_does() {
+    type Case = (f64, f64, f64, &'static str, &'static str);
+    let cases: &[Case] = &[
+        // ちょうど 90° は割らない
+        (90.0, 6.0, 6.0, "Q", "Q"),
+        (90.0, 20.0, 20.0, "Q", "Q"),
+        (122.2, 23.3, 25.8, "QQ", "LL"),
+        (67.6, 9.6, 11.5, "Q", "L"),
+        (64.0, 25.8, 11.8, "Q", "Q"),
+        (80.9, 48.5, 8.8, "Q", "QQQ"),
+        (84.1, 9.4, 20.4, "Q", "QQ"),
+        (168.8, 49.1, 33.3, "QQQQQ", "QQQQQ"),
+        (159.0, 6.9, 49.9, "QQQQ", "QQQQ"),
+        (168.8, 28.9, 39.0, "QQQQQ", "QQQQLQ"),
+        (117.4, 20.2, 13.3, "QQ", "LQ"),
+        (169.3, 8.3, 12.3, "QQQQQ", "LQQQL"),
+        (112.4, 14.8, 29.0, "QQ", "QQ"),
+        (166.5, 43.5, 22.5, "QQQQQ", "QQQQL"),
+        (110.4, 12.7, 16.1, "QQ", "QL"),
+        (150.4, 44.6, 47.8, "QQ", "QQQQ"),
+        (117.3, 25.1, 10.9, "QQQ", "QQQ"),
+        (127.6, 4.7, 30.0, "QQQQ", "QQLQ"),
+        (57.3, 21.0, 8.0, "Q", "QL"),
+        (166.2, 31.9, 30.7, "QQQ", "QLQQQ"),
+        (112.9, 10.5, 44.0, "QQQ", "QLQ"),
+        (168.2, 23.2, 29.1, "QQQQQ", "QQQQQQ"),
+        (140.9, 26.6, 51.1, "QQQ", "LQQ"),
+        (118.5, 34.8, 50.2, "QQ", "QQQ"),
+        (135.0, 10.8, 16.2, "QQQ", "QQL"),
+        (166.5, 24.9, 25.9, "QQQ", "QQQQ"),
+        (55.8, 7.9, 28.5, "Q", "LQ"),
+        (150.0, 10.0, 10.0, "QQ", "LQQL"),
+        (150.0, 20.0, 60.0, "QQQ", "QQLQ"),
+        (150.0, 30.0, 90.0, "QQQ", "LQQQQ"),
+        (150.0, 60.0, 20.0, "QQQ", "QLQQ"),
+        // 終わりの側が短い曲線は、端の間が 1/256 em を超えても、互いの接線に近ければ線
+        (60.3, 13.2, 4.9, "Q", "L"),
+        (87.5, 18.5, 11.6, "Q", "L"),
+        (56.057, 13.0, 3.826, "Q", "L"),
+        (56.057, 14.0, 3.826, "Q", "QQ"),
+        (67.3, 15.2, 6.3, "Q", "QQ"),
+        (82.0, 18.0, 9.0, "Q", "QQ"),
+    ];
+    for &(turn, r1, r2, outer, inner) in cases {
+        for (h, want) in [(1.0, outer), (-1.0, inner)] {
+            assert_eq!(free_pieces(turn, (r1, r2), h), want, "{turn} {r1} {r2} {h}");
+        }
+    }
+}
+
+/// 曲線 1 つを、寄せない字の割り方で左（`h` が正）か右へ 1/64 em 広げた並び。
+fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64) -> String {
+    let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let (sin, cos) =
+        if turn == 90.0 { (1.0, 0.0) } else { (math::sin(turn.to_radians()), math::cos(turn.to_radians())) };
+    // 測ったときの書体の座標（1 em が 16,384）に丸める
+    let p = |x: f64, y: f64| Point::new((x * 16.384).round() / 16_384.0, (y * 16.384).round() / 16_384.0);
+    let seg = PathSeg::Quad(p(250.0 - r1, 300.0), p(250.0, 300.0), p(250.0 + r2 * cos, 300.0 - r2 * sin));
+    let empty = PathRef { verbs: &[], coords: &[] };
+    let shape =
+        GlyphShape { free: true, ..GlyphShape::new(&b, empty, synth(0.0, 1.0 / 32.0), &Transform::IDENTITY).unwrap() };
+    let pen =
+        Side { h: shape.half * h, join: Join::Miter, limit: 4.0, back: false, cover: false, first: None, last: None };
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    let mut path = RingPath::new(&mut verbs, &mut coords);
+    let mut out = Placed {
+        l: Transform::IDENTITY,
+        at: Point::new(0.0, 0.0),
+        quarter: false,
+        budget: &b,
+        to: To::Path(&mut path),
+    };
+    let u = Point::new(1.0, 0.0);
+    out.begin_ring().unwrap();
+    out.point(pen.off(start_point(&seg), u)).unwrap();
+    let last = shape.halved(&b, &pen, &seg, u, &mut out).unwrap();
+    assert!((last.x - cos).abs() < 0.02 && (last.y + sin).abs() < 0.02);
+    // 終わりは、広げた終わりの点にちょうど着く
+    let want = pen.off(end_point(&seg), last);
+    let end = coords.as_slice().last_chunk::<2>().unwrap();
+    assert!((end[0] - want.x).abs() < 1e-12 && (end[1] - want.y).abs() < 1e-12);
+    verbs.as_slice()[1..].iter().map(|&v| if v == QUAD { 'Q' } else { 'L' }).collect()
+}
+
+/// 丸い角の割り方は、Chrome で測ったとおり：90° の角は太さ 8.24・32.95 px で 1 → 2 → 4 本、60° は 48.3 px で 2 本。90° を超える角は、輪郭の
+/// 進む向きの始めから 90° で切る（逆向きにたどっても同じ所）。
+#[test]
+fn round_corners_split_where_chrome_does() {
+    // `deg` 度の角を、太さ `width` px で回る弧の、2 次の終わりごとの、始めから回った角度（四捨五入）。1 em は 100 px
+    let ends = |deg: f64, width: f64, side: f64, back: bool| {
+        let b = budget();
+        let h = width / 200.0 * side;
+        let pen = Side { h, join: Join::Round, limit: 4.0, back, cover: false, first: None, last: None };
+        let to = |turn: f64| {
+            let turn = (-turn * side).to_radians();
+            Point::new(math::cos(turn), math::sin(turn))
+        };
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        let mut path = RingPath::new(&mut verbs, &mut coords);
+        let l = Transform { a: 100.0, d: -100.0, ..Transform::IDENTITY };
+        let mut out = Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget: &b, to: To::Path(&mut path) };
+        let p = Point::new(0.0, 0.0);
+        out.begin_ring().unwrap();
+        out.point(pen.off(p, to(0.0))).unwrap();
+        pen.arc(p, to(0.0), to(deg), &mut out).unwrap();
+        assert!(verbs.as_slice()[1..].iter().all(|&v| v == QUAD));
+        let quads = coords.as_slice()[2..].chunks(4);
+        quads
+            .map(|q| {
+                // 終わりの点は、頂点から太さの半分の所にある
+                assert!((q[2] * q[2] + q[3] * q[3] - width * width / 4.0).abs() < 1e-9 * width * width);
+                // 始めの点は、頂点の左（`side` が負なら右）＝描く座標の真上（真下）
+                let (sin, cos) = (q[2] * side, -q[3] * side);
+                (math::atan2(sin, cos).to_degrees() * side).round() as i32
+            })
+            .collect::<Vec<_>>()
+    };
+    for side in [1.0, -1.0] {
+        for back in [false, true] {
+            let of = |deg: f64, width: f64| ends(deg, width, side, back);
+            assert_eq!((of(90.0, 8.2), of(90.0, 8.3)), (vec![90], vec![45, 90]));
+            assert_eq!((of(90.0, 32.8).len(), of(90.0, 33.0).len()), (2, 4));
+            assert_eq!((of(60.0, 47.0), of(60.0, 49.0)), (vec![60], vec![30, 60]));
+            assert_eq!(of(45.0, 90.0), [45]);
+            assert_eq!(of(120.0, 8.0), if back { [30, 120] } else { [90, 120] });
+            assert_eq!(of(120.0, 20.0), if back { [30, 75, 120] } else { [45, 90, 120] });
+            // 行って戻る角
+            assert_eq!(of(180.0, 8.0), [90, 180]);
+            // どんなに太くても 32 本ずつまで
+            assert_eq!(of(90.0, 1e9).len(), 32);
+        }
     }
 }
