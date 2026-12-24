@@ -667,6 +667,18 @@ fn some_hidden_characters_are_not_skipped() {
     // タイ文字の U+0E38（103）は、並べ替えでは 3 とみる（U+0E3A は 9）
     assert!(joined('\u{e38}', '\u{34f}', '\u{e3a}'));
     assert!(!joined('\u{e3a}', '\u{34f}', '\u{e38}'));
+    // チベット文字の母音（132・130）とテルグ文字の長さの印（84）も、並べ替えの順で決まる（どれも `hb-shape` 15.2.0 と同じ）
+    assert!(joined('\u{f74}', '\u{34f}', '\u{f72}'));
+    assert!(!joined('\u{f72}', '\u{34f}', '\u{f74}'));
+    assert!(joined('\u{c55}', '\u{34f}', '\u{c4d}'));
+    assert!(!joined('\u{c4d}', '\u{34f}', '\u{c55}'));
+    // 留めた記号が前の字と 1 字に合わさっても、留めたまま（字形 3 は「é」、4 が合字）
+    let held = |text: &str| {
+        let pair = Lookup::new(4, vec![Sub::Ligatures(vec![(3, vec![(4, vec![2])])])]);
+        let spec = Spec { gsub: layout(&[(b"ccmp", 0)], vec![pair]), ..Spec::default() };
+        plain(spec.tables(main("e\u{323}é\u{e000}")), text)
+    };
+    assert_eq!([held("é\u{323}"), held("e\u{301}\u{34f}\u{323}")], ["0:4+328", "0:3+321 0+0_ 2+0@-161,-62"]);
 }
 
 /// ほかの字形を借りる空白は、合字に入ったら自分の幅を失う。付いた記号は、1/720 em の端数まで空白の頭に戻る。

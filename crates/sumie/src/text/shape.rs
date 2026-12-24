@@ -985,24 +985,20 @@ fn put_glyphs(
 ) -> Result<(), Error> {
     let mut before: Option<NormChar> = None;
     let (mut paired, mut flag) = (false, false);
-    let mut nexts = norm.iter().skip(1);
     for (k, n) in norm.iter().enumerate() {
         budget.spend(cost::SHAPE_CHAR)?;
-        let next = nexts.next();
         let own = props(n.c);
         let source = u32::try_from(from.saturating_add(k)).unwrap_or(u32::MAX);
         let mut g = Glyph { cluster: n.cluster, ..Glyph::new(n.glyph, source) };
         if n.flags & norm_flags::HIDDEN != 0 {
-            // 記号の並べ替えを止めている U+034F は、照合で飛ばさない
-            let after = next.map_or(0, |n| mark_order(n.c));
-            let stops = n.c == '\u{34f}' && after != 0 && before.is_some_and(|b| mark_order(b.c) > after);
             g.flags = IGNORABLE
                 | WIDE
                 | match n.c {
                     '\u{200c}' => ZWNJ,
                     '\u{200d}' => ZWJ,
                     '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{e0020}'..='\u{e007f}' => HIDDEN,
-                    _ if stops => HIDDEN,
+                    // 記号の並べ替えを止めている U+034F は、照合で飛ばさない
+                    _ if n.flags & norm_flags::HOLDS != 0 => HIDDEN,
                     _ => 0,
                 };
         }
@@ -1027,14 +1023,6 @@ fn put_glyphs(
         before = Some(*n);
     }
     Ok(())
-}
-
-/// 結合の記号の並べ替えに使うクラス（`text::normalize` と同じ）。
-fn mark_order(c: char) -> u8 {
-    match props(c).ccc() {
-        103 => 3,
-        ccc => ccc,
-    }
 }
 
 impl RunWay<'_, '_> {
