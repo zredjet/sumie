@@ -72,18 +72,16 @@ fn ends<'a>(cells: &[TextCell], w: &Walked, d: &'a DomText) -> Vec<[&'a DomChar;
     cells.iter().map(|c| [c.chars[0], c.chars[1] - 1].map(|i| &d.chars[units[i as usize]])).collect()
 }
 
-/// 違ってよい幅に依らない所の、いちばん大きい差：全部の字の回転・回していない字とかけらの頭の縦の位置と、後ろの幅が響かない文なら、幅が違ってよい
-/// 初めの字の始まりまで。送りが負の字か、詰めるかもしれない `textLength` のある塊は、寄せが `start` でも幅で動くので、塊の頭からの位置だけを見る。
+/// 違ってよい幅に依らない所の、いちばん大きい差：後ろの幅が響かない文の、幅が違ってよい初めの字の始まりまで（響く文では 0。どの字の回転と縦の
+/// 位置も、理由を決めるときに比べてある）。頭より左から始まるかけら（負の送り・負の `dx`・詰める `textLength`）のある塊は、寄せが `start` でも幅で
+/// 動くので、塊の頭からの位置だけを見る。
 fn fixed(cells: &[TextCell], w: &Walked, d: &DomText, limits: &Limits) -> f64 {
-    let across = worst(cells, w, d, Look::Across, 0.0).0;
     let free = |c: &TextCell| limits.get(&c.chars[0]).is_some_and(|&l| l > 0.0);
-    let Some(no) = cells.iter().position(free).filter(|&no| steady(w, cells[no].chars[0])) else { return across };
+    let Some(no) = cells.iter().position(free).filter(|&no| steady(w, cells[no].chars[0])) else { return 0.0 };
     let ends = ends(cells, w, d);
     let from = (0..=no).rev().find(|&i| written(w, cells[i].chars[0])).unwrap_or(0);
     let to = (from + 1..cells.len()).find(|&i| written(w, cells[i].chars[0])).unwrap_or(cells.len());
-    let back = |(c, e): (&TextCell, &[&DomChar; 2])| c.to < c.from || c.glyphs > 0 && e[0].start == e[1].end;
-    let back =
-        cells[from..to].iter().zip(&ends[from..to]).any(back) || w.spans.iter().any(|s| s.length > 0.0 && !s.glyphs);
+    let left = |i: usize| cells[i].origin[0] < cells[from].origin[0] || ends[i][0].start[0] < ends[from][0].start[0];
     // 幅が負の字では、始まりは、答えの左右のどちらか
     let seen = |i: usize| [ends[i][0].start[0], ends[i][0].end[0], ends[i][1].end[0]].map(|x| x - cells[i].origin[0]);
     let along = |shift: f64| {
@@ -94,49 +92,64 @@ fn fixed(cells: &[TextCell], w: &Walked, d: &DomText, limits: &Limits) -> f64 {
             seen(no).map(|x| (x - shift).abs()).into_iter().fold(f64::INFINITY, |a, b| if b < a { b } else { a });
         if cells[no].head && start > before { start } else { before }
     };
-    let shifts = if back { seen(from) } else { [0.0; 3] };
-    let least = shifts.map(along).into_iter().fold(f64::INFINITY, |a, b| if b < a { b } else { a });
-    if least > across { least } else { across }
+    let shifts = if (from..to).any(left) { seen(from) } else { [0.0; 3] };
+    shifts.map(along).into_iter().fold(f64::INFINITY, |a, b| if b < a { b } else { a })
 }
 
-/// 伸びの見えない要素が、外の `textLength` の中にあるか：全部の字の幅がいくらでも違ってよく、回した字のない `spacingAndGlyphs` では、伸びと、伸ばす前の
-/// 幅が決まらない。外の `textLength` は、伸ばす前の幅で詰め方を決める。
+/// 伸びの見えない要素の、伸ばす前の幅が、ほかの字の位置に響くか：全部の字の幅がいくらでも違ってよく、回した字のない `spacingAndGlyphs` では、伸びと、
+/// 伸ばす前の幅が決まらない。外の `textLength` は伸ばす前の幅で詰め方を決め、後ろの、`y` だけを書いた塊は伸ばす前の終わりから始まる。
 fn hidden(cells: &[TextCell], w: &Walked, limits: &Limits) -> bool {
     let seen = |c: &TextCell| {
         let free = limits.get(&c.chars[0]).is_some_and(|l| l.is_infinite());
-        c.glyphs > 0 && (!free || c.rotate.to_radians().sin().abs() > 0.01)
+        c.glyphs > 0 && c.to != c.from && (!free || c.rotate.to_radians().sin().abs() > 0.01)
     };
     let long = |s: &&Span| s.length > 0.0;
     w.spans.iter().enumerate().filter(|(_, s)| s.glyphs && long(s)).any(|(no, s)| {
         let outer = |(i, o): (usize, &Span)| i != no && long(&o) && o.from <= s.from && s.to <= o.to;
-        w.spans.iter().enumerate().any(outer) && !cells.iter().any(|c| (s.from..s.to).contains(&c.chars[0]) && seen(c))
+        let after = (s.to..w.chars.len() as u32).find(|&i| written(w, i)).is_some_and(|i| !listed(w, i, 0));
+        let far = after || w.spans.iter().enumerate().any(outer);
+        far && !cells.iter().any(|c| (s.from..s.to).contains(&c.chars[0]) && seen(c))
     })
 }
 
 /// 字ごとの伸びを、Chrome の答えから直に読む：幅の決まっている字なら横の長さと幅の比、回した字なら縦と横の長さの比（縦は伸びない）。伸びの同じ字
-/// ごとに、いちばん細かく読める字のものを使う。そういう字がなければ、並べ方の伸びのまま。
+/// ごとに、いちばん細かく読める字か、幅の決まっている字の合計（どの字の幅も少しずつ違ってよいと、1 字より細かい）を使う。そういう字がなければ、
+/// 並べ方の伸びのまま。
 fn read_off(cells: &[TextCell], w: &Walked, d: &DomText, limits: &Limits) -> Vec<f64> {
-    let mut found: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
+    // 読んだ伸びと、使った長さが、ずれてよい量の何倍か
+    let mut best: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
+    let mut take = |key: u64, seen: f64, sharp: f64| {
+        let best = best.entry(key).or_insert((0.0, f64::from_bits(key)));
+        if sharp > best.0 && seen > 0.0 && seen.is_finite() {
+            *best = (sharp, seen);
+        }
+    };
+    // 幅の決まっている字の、横の長さ・幅・目盛りの和と、違ってよい量の 2 乗の和
+    let mut sums: BTreeMap<u64, [f64; 4]> = BTreeMap::new();
     for (c, [first, last]) in cells.iter().zip(ends(cells, w, d)) {
         let [x, y] = [0, 1].map(|k| last.end[k] - first.start[k]);
         let (sin, cos) = c.rotate.to_radians().sin_cos();
-        // 読んだ伸びと、使った長さが、ずれてよい量の何倍か
+        if cos.abs() <= 0.01 {
+            continue;
+        }
         let (tick, limit) = (1.0 / 64.0 / c.scale, limits.get(&c.chars[0]).copied().unwrap_or(0.0));
-        let known = ((x / (cos * (c.to - c.from))).abs(), x.abs() / (tick + limit));
-        let turned = (x * sin / (y * cos), if sin.abs() > 0.01 { y.abs() / tick } else { 0.0 });
-        let best = found.entry(c.stretch.to_bits()).or_insert((0.0, c.stretch));
-        for (seen, sharp) in [known, turned] {
-            if cos.abs() > 0.01 && sharp > best.0 && seen > 0.0 && seen.is_finite() {
-                *best = (sharp, seen);
-            }
+        let (long, own, key) = ((x / cos).abs(), (c.to - c.from).abs(), c.stretch.to_bits());
+        take(key, long / own, x.abs() / (tick + limit));
+        take(key, x * sin / (y * cos), if sin.abs() > 0.01 { y.abs() / tick } else { 0.0 });
+        if limit.is_finite() {
+            let sum = sums.entry(key).or_default();
+            *sum = [sum[0] + long, sum[1] + own, sum[2] + tick, sum[3] + limit * limit];
         }
     }
-    cells.iter().map(|c| found[&c.stretch.to_bits()].1).collect()
+    for (key, [long, own, tick, limit]) in sums {
+        take(key, long / own, long / (tick + limit.sqrt()));
+    }
+    cells.iter().map(|c| best.get(&c.stretch.to_bits()).map_or(c.stretch, |b| b.1)).collect()
 }
 
 /// 伸びが `stretches` のとき、まとまりの終わりを Chrome の答えに合わせるのに足す長さ。違ってよい量は、かけらの頭から積もる。いくらでも違ってよい
-/// まとまりは、自分の幅だけを合わせる（手前のずれを吸わない）。1 まとまりだけのかけらの幅の正負は、`signs` の並べ方と同じとみる。幅の見えない
-/// ものがあったかも返す。
+/// まとまりは、自分の幅だけを合わせる（手前のずれを吸わない）。2 字以上の 1 まとまりだけのかけらの幅の正負は、`signs` の並べ方と同じとみる。幅の
+/// 見えないものがあったかも返す。
 fn refit(
     [cells, signs]: [&Vec<TextCell>; 2],
     stretches: &[f64],
@@ -158,7 +171,10 @@ fn refit(
                 let far = |q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
                 next.map_or(0.0, |[a, b]| far(a.start).min(far(b.end)))
             };
-            let back = if next.is_some() { near(first.start) < near(last.end) } else { signs[no].to < signs[no].from };
+            let back = match next.is_some() {
+                true => near(first.start) < near(last.end),
+                false => c.piece_chars > 1 && signs[no].to < signs[no].from,
+            };
             (head, at, left, edge) = (if back { last.end } else { first.start }, 0.0, 0.0, 0.0);
         }
         let limit = limits.get(&c.chars[0]).copied().unwrap_or(0.0);
@@ -169,7 +185,6 @@ fn refit(
         };
         // 送りの始まり（`edge`）は、手前のまとまりの終わり。負の幅では答えの左右が入れ替わるので、始まりに近い端で見分ける（正か負かが sumie と
         // 違うことがある）。1 字だけのかけらでは、点の答えになって見えない
-        let half = 0.5 / 64.0 / c.scale;
         let (start, end, own) = (along(first.start), along(last.end), wide(no));
         let from = edge;
         edge = if (end - from).abs() < (start - from).abs() { start } else { end };
@@ -181,8 +196,7 @@ fn refit(
             }
             () if limit.is_finite() => {
                 left += limit;
-                let short = edge - (at + own);
-                let by = if short.abs() <= half { 0.0 } else { short.clamp(-left, left) };
+                let by = (edge - (at + own)).clamp(-left, left);
                 left -= by.abs();
                 by
             }

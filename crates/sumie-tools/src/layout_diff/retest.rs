@@ -12,7 +12,7 @@ use super::*;
 /// 理由つきの違いでも、画面でこれ以上（px）なら、測り直す。
 pub(super) const WIDE: f64 = 1.0;
 
-/// 可変の書体の軸を動かす宣言（`font` は、大きさと書体の並びだけを残す：[`still`]）。
+/// 可変の書体の軸を動かす宣言（`font` は、大きさ・書体の並び・`small-caps` だけを残す：[`still`]）。
 const MOVES: [&str; 5] =
     ["font-variation-settings", "font-weight", "font-stretch", "font-style", "font-optical-sizing"];
 
@@ -253,12 +253,13 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
     })
 }
 
-/// 軸を動かす宣言を抜く。
-fn still(e: &mut Elem) {
+/// 軸を動かす宣言を抜く（`font` の `small-caps` は残す）。
+pub(super) fn still(e: &mut Elem) {
     e.css.retain(|c| !MOVES.contains(&c.0.as_str()));
     for (_, font) in e.css.iter_mut().filter(|c| c.0 == "font") {
-        if let Some([_, size, list]) = font_parts(font) {
-            *font = format!("{size} {list}");
+        if let Some([before, size, list]) = font_parts(font) {
+            let small = if before.split_ascii_whitespace().any(|v| v == "small-caps") { "small-caps " } else { "" };
+            *font = format!("{small}{size} {list}");
         }
     }
 }

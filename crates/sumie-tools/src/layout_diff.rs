@@ -26,7 +26,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use resvg::usvg::roxmltree::{Document, Node};
+use resvg::usvg::roxmltree::{Attribute, Document, NS_XML_URI, Node};
 use sumie::fuzzing::{TextCell, font_face_info, font_names, unicode_clusters, unicode_describe};
 use sumie::{FontKey, FontLimits, FontSet, FontSource, GenericFamilies, StyleDefaults};
 use sumie_testkit::chacha::ChaCha;
@@ -1068,6 +1068,16 @@ const ATTRS: [&str; 10] = [
     "stroke",
 ];
 
+/// 書いてあっても、字の位置に関わらない属性か（名前空間のあるものは、`xml:` のほかは全部）。
+fn harmless(a: &Attribute<'_, '_>) -> bool {
+    const NAMES: [&str; 10] =
+        ["id", "class", "href", "opacity", "color", "paint-order", "clip-path", "mask", "role", "pointer-events"];
+    let of = |start: &&str| a.name().starts_with(*start);
+    a.namespace().is_some_and(|n| n != NS_XML_URI)
+        || NAMES.contains(&a.name())
+        || ["fill", "stroke", "aria-", "data-"].iter().any(of)
+}
+
 /// まとめて書く `font` の値の、大きさの前（太さ・傾きなど）・大きさと行の高さ・書体の並び。その形でなければ `None`。
 fn font_parts(value: &str) -> Option<[&str; 3]> {
     const SIZES: [&str; 5] = ["small", "medium", "large", "smaller", "larger"];
@@ -1156,7 +1166,13 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
             }
             Ok(())
         };
-        for a in n.attributes().filter(|a| !matches!(a.name(), "style" | "id" | "class" | "transform" | "href")) {
+        // `a` の位置と長さの属性を、Chrome は読まない
+        let own = |a: &Attribute<'_, '_>| ["style", "transform"].contains(&a.name());
+        let place = |k: &str| LISTS.contains(&k) || k == "textLength";
+        for a in n.attributes().filter(|a| !own(a) && (ATTRS.contains(&a.name()) || !harmless(a))) {
+            if is_svg(n, "a") && place(a.name()) {
+                return Err(format!("a の {} は読めない", a.name()));
+            }
             put(a.name(), a.value(), false)?;
         }
         for &(k, v) in parts.iter().filter(|_| !as_is) {
@@ -1189,14 +1205,11 @@ fn read_svg(path: &Path) -> Result<Vec<Sample>, String> {
     let one = |(i, node): (usize, Node<'_, '_>)| {
         let name = if i == 0 { name.clone() } else { format!("{name} の {}", i + 1) };
         // 先祖の宣言は写さないので、字の並べ方に効かないと分かっているもののほかがあれば、読まない
-        let harmless = |a: &str| {
-            let own =
-                ["id", "class", "transform", "text-rendering", "viewBox", "preserveAspectRatio", "version", "x", "y"];
-            let more = ["width", "height", "opacity", "color", "overflow", "baseProfile", "zoomAndPan", "href"];
-            own.contains(&a) || more.contains(&a) || a.starts_with("fill") || a.starts_with("stroke")
-        };
+        let read = ["transform", "text-rendering", "viewBox", "preserveAspectRatio", "version", "x", "y"];
+        let more = ["width", "height", "overflow", "baseProfile", "zoomAndPan"];
         for n in node.ancestors().skip(1).filter(Node::is_element) {
-            if let Some(a) = n.attributes().find(|a| !harmless(a.name())) {
+            let known = |a: &Attribute<'_, '_>| harmless(a) || read.contains(&a.name()) || more.contains(&a.name());
+            if let Some(a) = n.attributes().find(|a| !known(a)) {
                 return Err(format!("{name}：先祖に {} がある", a.name()));
             }
             if !["svg", "g", "a"].iter().any(|tag| is_svg(n, tag)) {
@@ -1785,10 +1798,14 @@ fn sides(fonts: &Fonts, cells: &[TextCell], w: &Walked, d: &DomText) -> Sides {
     }
 }
 
+/// 字 `i` に、[`LISTS`] の `list` 番目の属性の値が書いてあるか。
+fn listed(w: &Walked, i: u32, list: usize) -> bool {
+    w.spans.iter().any(|s| (s.from..s.to).contains(&i) && i < s.from + s.lists[list].len() as u32)
+}
+
 /// 字 `i` に `x` か `y` が書いてあるか。
 fn written(w: &Walked, i: u32) -> bool {
-    let around = w.spans.iter().filter(|s| (s.from..s.to).contains(&i));
-    around.flat_map(|s| s.lists[..2].iter().map(|l| l.len() as u32 + s.from)).any(|end| i < end)
+    listed(w, i, 0) || listed(w, i, 1)
 }
 
 /// 画面への倍率：√((a² ＋ b² ＋ c² ＋ d²) ÷ 2)（成分は単精度）で、1 のすぐ近くは 1（architecture.md §7.2。ライブラリの式とは別に書く）。
@@ -1884,9 +1901,11 @@ fn fitted(fonts: &Fonts, s: &Sample, d: &DomText, found: &Verdict) -> Result<Fit
         return Ok(Fit::Good);
     }
     let w = &s.walk()?;
+    // かけらの長さは 1/64 px に切り上げた値しか見えないので、かけらの多い文では、正しい並べ方でも半 px ほど残る
+    let near = WIDE * 0.75 / seen;
     let mut out = Fit::Bad;
     for matrix in [s.matrix, chrome_matrix(s)] {
-        match fit::fits(fonts, s, d, matrix, &limits(fonts, s, w, d, matrix)?, WIDE / 2.0 / seen)? {
+        match fit::fits(fonts, s, d, matrix, &limits(fonts, s, w, d, matrix)?, near)? {
             Fit::Good => return Ok(Fit::Good),
             Fit::Unsure => out = Fit::Unsure,
             Fit::Bad => {}
