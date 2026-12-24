@@ -460,3 +460,44 @@ fn sizes_of_uses_take_the_values_of_the_target() {
         "<path d='M30 30H50V50H30Z'/>",
     );
 }
+
+/// `var()` を展開した数学の関数は、組み合わせた字句の全体を計算する（Chrome 159 と同じ）。「-」は壊れた値（`unset`・長さの属性では 0）。
+#[test]
+fn math_functions_take_expanded_tokens() {
+    for (custom, value, px) in [
+        // 足し引きの記号の前後の空白は、展開した値の中の空白でもよい。値の前後の空白は落ちる
+        ("--x:1", "calc(1px var(--x, + )2px)", "-"),
+        ("", "calc(1px var(--x, + )20px)", "-"),
+        ("--x:+", "calc(1px var(--x) 20px)", "21"),
+        ("--x:10px + 5px", "calc(var(--x)*2)", "20"),
+        ("--x:calc(10px + 5px)", "calc(var(--x)*2)", "30"),
+        ("--x:10px", "calc(var(--x) + 5%)", "15"),
+        ("--x:20", "calc(1px*var(--x)*var(--y,2))", "40"),
+        ("--x:20px;--y:var(--x)/2", "calc(var(--y))", "10"),
+        ("--x:20px", "calc(var(--x)-5px)", "-"),
+        ("--x:var(--z,20px)", "max(var(--x),1em)", "20"),
+        ("--x:20px,30px", "max(var(--x))", "30"),
+        ("--x:none", "clamp(var(--x),25px,var(--x))", "25"),
+        ("--x:nearest", "round(var(--x),23px,10px)", "20"),
+        // `5` と `%` は別の字句のまま
+        ("--x:5", "calc(10px + var(--x)%)", "-"),
+        ("--x:infinity", "min(1px*var(--x),25px)", "25"),
+        ("--x:sign(-1px)", "calc(-20px*var(--x))", "20"),
+        ("--x:20px", "CALC(VAR(--x) + 1PX)", "21"),
+        ("--x:20px", "calc(var(--x)*1px)", "-"),
+    ] {
+        let at = |a: &str| format!("<path d='M0 70H90V90H0Z'/><rect y='10' height='50' {a}/>");
+        let zero = if px == "-" { "0" } else { px };
+        same(&format!("<g style='{custom}'>{}</g>", at(&format!("width='{value}'"))), &at(&format!("width='{zero}'")));
+        same(
+            &format!("<g style='{custom}'>{}</g>", at(&format!("width='30' style='x:7px;x:{value}'"))),
+            &at(&format!("width='30' x='{zero}'")),
+        );
+        same(
+            &format!(
+                "<g style='{custom}'><line x1='{value}' x2='90' y1='20' y2='20' stroke='red' stroke-width='9'/></g>"
+            ),
+            &format!("<line x1='{zero}' x2='90' y1='20' y2='20' stroke='red' stroke-width='9'/>"),
+        );
+    }
+}

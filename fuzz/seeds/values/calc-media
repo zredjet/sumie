@@ -1,0 +1,1 @@
+\(min-width: calc(1px * 100)) and (calc(1 + 1) / 3 < aspect-ratio) or (width > max(1em, 2px))
