@@ -172,7 +172,11 @@ fn fonts_are_the_ones_named(size: Size) {
             "text-optical-sizes-10000" | "text-axes-inherited" | "text-axes-texts-2000" | "text-bench-variable" => {
                 &["RobotoFlex.subset.ttf"]
             }
-            "text-usual-japanese" | "text-usual-looks" | "text-bench-japanese" | "text-bench-large" => &[mplus],
+            "text-usual-japanese"
+            | "text-usual-looks"
+            | "text-usual-map-japanese"
+            | "text-bench-japanese"
+            | "text-bench-large" => &[mplus],
             "text-bench-mixed" => &[mplus, noto],
             "text-bench-aat" => &["SumieTestAAT-Regular.ttf"],
             _ => &[noto],
