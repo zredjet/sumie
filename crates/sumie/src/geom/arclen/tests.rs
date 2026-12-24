@@ -334,6 +334,10 @@ fn tangents_at_degenerate_points() {
     let y = got.map(|g| g.dir.y);
     assert!(y[0] > 0.99 && y[1] == 0.0 && y[2] < -0.99, "{y:?}");
     assert_eq!((got[1].point, got[1].dir), (Point::new(45.0, 67.5), Point::new(1.0, 0.0)));
+    // 尖った点から道の長さの 10⁻⁹ 倍だけ離れれば、もう曲線の向き（区間の境とみなす差 2⁻²⁶ より狭い）
+    let got =
+        [half - a.path_length() * 1e-9, half + a.path_length() * 1e-9].map(|s| c.spot_at(s).unwrap().unwrap().dir.y);
+    assert!(got[0] > 0.99 && got[1] < -0.99, "{got:?}");
     // 座標の丸めで導関数が 0 にならない尖った曲線（10⁴ だけ離し、0.1 の倍で書く。丸めの分は左向き）でも、尖った点とみなす
     let d = data("M10026.1 10000.1C10032.2 10010.1 10006.8 10010.1 10051.5 10000.1");
     let a = Arclen::new(d.path(), &ID, 1.0, &b).unwrap().unwrap();
@@ -967,7 +971,7 @@ fn digest_is_the_same_everywhere() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "cf236c6e367b0d3f");
+    assert_eq!(format!("{h:016x}"), "4d7808625396caec");
 }
 
 /// 手間の係数の校正（`cargo test --release -p sumie --lib arclen::tests::calibrate -- --ignored --nocapture`）。
