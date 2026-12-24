@@ -374,8 +374,11 @@ fn broken(
         }
         let own = r.glyphs.of(shaped.glyphs.as_slice());
         let tracked = own.iter().filter(|g| g.flags & glyph_flags::TRACKED != 0).count();
-        if own.iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > tracked)) {
-            return Some("`trak` の量を足す回数が、並びの足す字形の数より多い");
+        // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える
+        let behind = usize::try_from(r.chars.to).is_ok_and(|to| to < input.chars.len());
+        let most = tracked.saturating_add(if behind { glyph_limit(beside) } else { 0 });
+        if own.iter().any(|g| usize::try_from(g.tracks).is_ok_and(|n| n > most)) {
+            return Some("`trak` の量を足す回数が、並びと隣の足す字形の数より多い");
         }
     }
     // 書体が 1 つもなければ、並びは出ない
