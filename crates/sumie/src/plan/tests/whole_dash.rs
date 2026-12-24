@@ -397,6 +397,13 @@ fn a_dropped_line_still_counts_in_the_dashes() {
             assert!(furthest(&path(&d.replace("{}", "v.0000001"), &at, ""), &none) <= 4, "{d} {at}");
         }
     }
+    // `non-scaling-stroke` でも、画面の長さで同じ
+    for (k, wrap) in [(0.25, "transform=\"scale(4)\""), (4.0, "transform=\"scale(.25)\"")] {
+        let at = format!("{} vector-effect=\"non-scaling-stroke\"", caps("square", "7 3"));
+        let [a, want, none] =
+            ["M10 20H40v.00005", "M10 20H40.00005", "M10 20H40"].map(|d| path(&scaled(d, k), &at, wrap));
+        assert!(furthest(&a, &want) <= 4 && furthest(&want, &none) > 200, "{k}");
+    }
     // 次の弦の長さは、落とした線分の終わりから測る：進む向きの線分では全長が変わらず、戻る向きでは 2 倍伸びる
     for (s, grows) in [("h.00005", false), ("h-.00005", true)] {
         for d in [format!("M10 20{s}H40"), format!("M10 20H25{s}H40")] {
