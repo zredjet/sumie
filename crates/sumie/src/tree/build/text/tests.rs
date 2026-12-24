@@ -128,6 +128,50 @@ fn one_node_per_run_of_an_element() {
     assert!(n[0].bounds.x0 > 5.0 && n[0].bounds.x1 < 16.76 && n[0].bounds.y1 > 20.0 && n[0].bounds.y0 > 10.0);
 }
 
+/// 字の原点は、かけらの箱の左上（基準線の、字の上の端の高さだけ上）を画面の 1/64 px に切り捨てた所。0 の側へ切るので、箱が 0 より左・上なら
+/// 右・下へ動く。`rotate` と `textLength` は、切った分を回し、伸ばす。値は Chrome で測ったもの。
+#[test]
+fn pieces_start_on_the_grid_of_the_screen() {
+    let q = 1.0 / 64.0;
+    let first = |body: &str| {
+        let t = tree(body);
+        let g = glyphs(&t, &texts(&t)[0]);
+        [g[0].x, g[0].y, g.last().unwrap().x]
+    };
+    let at = |attrs: &str| first(&format!("<text {attrs}>ab</text>"));
+    // Noto Sans の 10 px の字の上の端は、基準線の 11 px 上（10.69 の四捨五入）
+    let cases = [
+        ("x='5.03' y='20.03'", [5.0 + q, 20.0 + q]),
+        ("x='-5.03' y='20'", [-5.0 - q, 20.0]),
+        ("x='5' y='11.03'", [5.0, 11.0 + q]),
+        ("x='5' y='10.99'", [5.0, 11.0]),
+        ("x='5' y='3.01'", [5.0, 3.0 + q]),
+        ("x='5' y='-3.03'", [5.0, -3.0 - q]),
+        // 1/64 px の倍数は動かない
+        ("x='5.25' y='20.5'", [5.25, 20.5]),
+        // 90° 回した字：切った分（左へ・上へ 0.03 − 1/64）も回る（右へ・上へ）
+        ("x='5.03' y='20.03' rotate='90'", [5.06 - q, 20.0 + q]),
+        // 2 倍に伸ばした字は、切った分も 2 倍
+        ("x='5.03' y='20' textLength='23.5' lengthAdjust='spacingAndGlyphs'", [5.03 - 2.0 * (0.03 - q), 20.0]),
+    ];
+    for (attrs, to) in cases {
+        let got = at(attrs);
+        assert!((got[0] - to[0]).abs() < 1e-4 && (got[1] - to[1]).abs() < 1e-4, "{attrs}：{got:?}");
+    }
+    // 続く字は、切る前の送りのまま続く
+    let [x, _, second] = at("x='5.03' y='20'");
+    assert!((second - x - 5.61).abs() < 1e-3, "{second}");
+    // 倍率のある字は、画面の px で切る（8.048 → 8.046875）
+    let [x, ..] = first("<g transform='scale(1.6)'><text x='5.03' y='20'>a</text></g>");
+    assert!((x * 1.6 - 8.046_875).abs() < 1e-6, "{x}");
+    // 基準の箱は動かない
+    let b = boxes(&svg("<text x='5.03' y='20.03'>ab</text>"))[0];
+    assert!((b.x0 - 5.03).abs() < 1e-9 && (b.y0 - 9.03).abs() < 1e-9, "{b:?}");
+    // 32 ビットの整数に入らない所は動かず、巨大な数でも有限のまま
+    assert_eq!(at("x='1e9' y='20'")[0], 1e9);
+    assert!(at("x='-3e38' y='3e38'").iter().all(|v| v.is_finite()));
+}
+
 /// 空白だけの字・隠した字・塗りも線もない字・大きさ 0 の字は、節にならない。位置は進む。
 #[test]
 fn unseen_letters_make_no_node() {
