@@ -938,11 +938,11 @@ fn implied_svg_namespace() {
     );
 }
 
-/// 属性の値が呼ぶ `var(` の印：入力のままの値・参照を解いた値・ATTLIST の既定の値。`\` と `(` がそろえば、読み直す印。
+/// 属性の値が呼ぶ `var(` の印：入力のままの値・参照を解いた値・ATTLIST の既定の値。名前は `(` の直前の全部を、escape
+/// を解いて照らす。
 #[test]
 fn marks_calls_in_attributes() {
     use crate::css::decl::CALL_VAR;
-    use crate::xml::lex::CALL_ESCAPED;
     let calls = |dtd: &str, attr: &str| parse(&format!("{dtd}<svg {SVG} {attr}>var(--a)</svg>")).unwrap().calls;
     assert_eq!(calls("", "a='red' b='rgb(1,2,3)' c='va r(' d='var --a'"), 0);
     assert_eq!(calls("", "fill='var(--a)'"), CALL_VAR);
@@ -958,21 +958,54 @@ fn marks_calls_in_attributes() {
     assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'var(--a)'>]>", ""), CALL_VAR);
     assert_eq!(calls("<!DOCTYPE svg [<!ENTITY v 'var(--a)'><!ATTLIST svg fill CDATA '&v;'>]>", ""), CALL_VAR);
     assert_eq!(calls("<!DOCTYPE svg [<!ATTLIST svg fill CDATA 'red'>]>", ""), 0);
-    // escape：どちらか片方なら印はない
-    assert_eq!(calls("", "fill='v\\61r(--a)'"), CALL_ESCAPED);
-    assert_eq!(calls("", "font-family='\\5b8b' fill='rgb(1,2,3)'"), 0);
-    assert_eq!(calls("", "style='font-family:\\5b8b;&#10;fill:rgb(1,2,3)'"), 0);
-    assert_eq!(calls("", "style='--a:\\72;&#10;fill:rgb(1,2,3)'"), CALL_ESCAPED);
-    for name in ["\\76 ar", "\\000056ar", "v\\41 r", "va\\R", "v\\000061r"] {
-        assert_eq!(calls("", &format!("fill='{name}(--a)'")), CALL_ESCAPED, "{name}");
-        assert_eq!(calls("", &format!("fill='{name}(--a)&#10;'")), CALL_ESCAPED, "{name}");
+    // escape で書いた名前
+    for name in [
+        "\\76 ar",
+        "\\000056ar",
+        "v\\41 r",
+        "va\\R",
+        "v\\000061r",
+        "v\\61r",
+        "\\var",
+        "1 \\76\\61\\72 ",
+        "a\\(\\var",
+        "\\000076\\000061\\000072",
+    ] {
+        for end in ["", "&#10;"] {
+            assert_eq!(calls("", &format!("fill='{name}(--a){end}'")), CALL_VAR, "{name}");
+        }
     }
-    assert_eq!(calls("", "fill='\\var(--a)'"), CALL_ESCAPED | CALL_VAR);
-    // `var` の字にならない escape だけなら、読み直さない
-    for v in ["hsl(24de\\67 1% 2%)", "\\761ar(--a)", "\\62 ar(--a)", "x\\"] {
-        assert_eq!(calls("", &format!("fill='{v}'")), 0, "{v}");
-        assert_eq!(calls("", &format!("fill='{v}&#10;'")), 0, "{v}");
+    // ほかの名前・`(` の前でない名前・escape のある、ただの字
+    for v in [
+        "covar(x,y)",
+        "-var(1)",
+        "_var(1)",
+        "5var(1)",
+        "変var(1)",
+        "vars(1)",
+        "var (1)",
+        "hsl(24de\\67 1% 2%)",
+        "\\761ar(--a)",
+        "\\62 ar(--a)",
+        "co\\76 ar(--a)",
+        "\\5cvar(1)",
+        "\\5909var(1)",
+        "\\var",
+        "\\76 ar",
+        "x\\",
+        "C:\\Users\\Robert\\vector\\logo (1).png",
+        "$f(\\varphi)$",
+        "font-family:\\5b8b;fill:rgb(1,2,3)",
+        "--a:\\72;fill:rgb(1,2,3)",
+    ] {
+        for end in ["", "&#10;"] {
+            assert_eq!(calls("", &format!("fill='{v}{end}'")), 0, "{v}");
+        }
     }
+    // 長い名前・離れた所の escape
+    assert_eq!(calls("", &format!("fill='{}var(1)'", "a".repeat(40))), 0);
+    assert_eq!(calls("", &format!("fill='{}\\76 ar(1)'", "a ".repeat(40))), CALL_VAR);
+    assert_eq!(calls("", &format!("fill='\\{}var(1)'", "a".repeat(40))), 0);
     // 塊の境（64 KiB）をまたぐ
     for n in 65530..65540 {
         assert_eq!(calls("", &format!("fill='{}var(--a)&#10;'", " ".repeat(n))), CALL_VAR, "{n}");

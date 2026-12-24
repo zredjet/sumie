@@ -34,7 +34,6 @@ use crate::style::computed::Bufs;
 use crate::style::cond::Env;
 use crate::style::shadow::{ShadowKey, UseRoot};
 use crate::style::subst;
-use crate::xml::lex::CALL_ESCAPED;
 use crate::xml::{self, KIND_ELEMENT, KIND_TEXT, NS_NONE, NS_SVG, XmlDoc};
 use fonts::FontDefaults;
 use ids::Ids;
@@ -291,7 +290,7 @@ fn styled(
         if root_font == env.font_size { Ok(media) } else { size_rule(doc, svg, root_font, [None; 2], budget) }
     };
     // `var()` のある文書は、照らして展開した表を影の木まで 1 度に作る（use の中身は、use の場所の値に依る）
-    if calls_var(doc, svg, sheet, budget)? {
+    if (sheet.calls | doc.calls) & CALL_VAR != 0 {
         let ids = Ids::build(doc, svg, budget)?;
         // 根の幅か高さが `var()` なら、大きさを先に決める
         let root = root_size(doc, svg, sheet, env, limits, budget)?;
@@ -357,24 +356,6 @@ fn shadow_styles(
     let Some((keys, uses, kept)) = shadow_plan(doc, svg, sheet, ids, budget)? else { return Ok(styles) };
     let (k, u, kept) = (keys.as_slice(), uses.as_slice(), kept.as_ref().map(MVec::as_slice));
     crate::style::cascade::add_shadow(styles, doc, svg, sheet, env, k, u, kept, budget)
-}
-
-/// 文書のどこかに `var()` があるか（規則の宣言か、属性の値。escape で書いた名前がありうる属性の値だけ、CSS の字句で読み直す）。
-fn calls_var(doc: &XmlDoc, input: &[u8], sheet: &Sheet, budget: &Budget<'_>) -> Result<bool, Error> {
-    if (sheet.calls | doc.calls) & CALL_VAR != 0 {
-        return Ok(true);
-    }
-    if doc.calls & CALL_ESCAPED == 0 {
-        return Ok(false);
-    }
-    for a in doc.attrs.as_slice() {
-        budget.spend(cost::OP_STEP)?;
-        let buf = if a.flags & xml::FLAG_IN_STORE != 0 { doc.store.as_slice() } else { input };
-        if subst::has_var(buf, a.value, budget)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// 先に決めた根の大きさ。
