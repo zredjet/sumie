@@ -724,6 +724,10 @@ fn sample(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
     }
 }
 
+/// カーニング・合字・約物の詰めを切る宣言。
+const OFF: [(&str, &str); 3] =
+    [("font-kerning", "none"), ("font-variant-ligatures", "none"), ("text-spacing-trim", "space-all")];
+
 impl Elem {
     fn declare(&mut self, name: &str, value: &str) {
         self.css.push((name.into(), value.into()));
@@ -731,8 +735,7 @@ impl Elem {
 
     /// カーニング・合字・約物の詰めを切る（前に書いてある宣言が勝つ）。
     fn cut_shaping(&mut self) {
-        let off = [("font-kerning", "none"), ("font-variant-ligatures", "none"), ("text-spacing-trim", "space-all")];
-        self.css.splice(0..0, off.map(|(name, value)| (name.into(), value.into())));
+        self.css.splice(0..0, OFF.map(|(name, value)| (name.into(), value.into())));
     }
 }
 
@@ -1750,6 +1753,18 @@ fn is_veil(c: char) -> bool {
     matches!(c, '\u{200b}' | '\u{200c}')
 }
 
+/// 見えない字のすぐ前か後ろに、カーニングか合字を切っていない字があるか（全部切ってあれば、[`Reason::Veiled`] は起きない）。
+fn joined(w: &Walked) -> bool {
+    let on = |i: usize| {
+        let set = &w.spans[w.owners[i] as usize].set;
+        let named = |tag: &[u8; 4]| [b"kern", b"calt", b"liga"].contains(&tag) || tag.ends_with(b"lig");
+        // カーニングの 2 は `none`、合字の 4 組（2 ビットずつ）の 2 は切る
+        set.values.kerning != 2 || set.values.variants & 0xff != 0xaa || set.features.iter().any(|f| named(&f.0))
+    };
+    let near = |i: usize| i.saturating_sub(1)..(i + 2).min(w.chars.len());
+    (0..w.chars.len()).filter(|&i| is_veil(w.chars[i])).any(|i| near(i).any(on))
+}
+
 /// 字 `i` が、縮めた大文字にする小文字か。
 fn shrinks(w: &Walked, i: usize) -> bool {
     w.chars[i].is_lowercase() && w.spans[w.owners[i] as usize].set.caps != 0
@@ -1898,7 +1913,7 @@ fn reason_of(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> 
     let more: u64 = d.fonts.iter().map(main).sum();
     let count = w.chars.iter().filter(|&&c| is_veil(c)).count() as u64;
     let small = (1..w.chars.len()).any(|i| is_veil(w.chars[i]) && shrinks(w, i - 1));
-    if small || (more > 0 && more <= count) {
+    if (small || (more > 0 && more <= count)) && joined(w) {
         return Ok(Verdict::Known(Reason::Veiled, v));
     }
     // 全角空白をプロポーショナルにする値：Chrome は、替わった字形を使わず、主な書体に戻って 1 em で描く（`system-ui` なら `trak` も付く）。使った書体の

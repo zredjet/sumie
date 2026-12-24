@@ -5,8 +5,7 @@
 //! 抜き方がないか、抜いた文に同じ理由がまた出たら、書体を減らす：並びの初めの 1 つだけ（[`Faces::First`]）、それでも残れば、動かない固定の 1 つ
 //! （[`Faces::Fixed`]）。書体の境の決まりはここで消えるので、その数を印字する。そこまでしても残れば、合わない文に数える。
 //!
-//! 元そのものに効く決まりは、その文では確かめられない（文字の種類の違う記号の後ろの字の間・縮めた大文字の後ろの見えない字の位置など。Chrome の
-//! 答えが、もとから違う）。
+//! 元そのものに効く決まりは、その文では確かめられない（文字の種類の違う記号の後ろの字の間など。Chrome の答えが、もとから違う）。
 
 use super::*;
 
@@ -195,7 +194,8 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             }
             out
         }
-        // 前の字を、縮まない数字か、主な書体の字に替えた文（見えない字は残す）と、見えない字を抜いた文
+        // 前の字を、縮まない数字か、主な書体の字に替えた文（見えない字は残す）と、見えない字を抜いた文と、字は全部残して、見えない字の前後で切れる
+        // もの（カーニングと合字）を切った文
         Reason::Veiled => {
             let before = |i: usize| (0..i).rev().find(|&k| !is_veil(w.chars[k])).filter(|&k| shrinks(&w, k));
             let veils: Vec<u32> = (0..w.chars.len()).filter(|&i| is_veil(w.chars[i])).map(|i| i as u32).collect();
@@ -204,7 +204,7 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
                 true => (first(s)?, least),
                 false => (made(&|e| change_chars(e, &w, small.iter().copied(), Some('1'))), t.faces),
             };
-            vec![plain, (made(&|e| drop_chars(e, &w, veils.iter().copied())), t.faces)]
+            vec![plain, (made(&|e| drop_chars(e, &w, veils.iter().copied())), t.faces), (made(&no_joins), t.faces)]
         }
         Reason::Foreign => {
             let marks = foreign(&w);
@@ -327,6 +327,17 @@ fn no_pairs(root: &mut Elem) {
     let pairs = |c: &(String, String)| c.0 == "font-feature-settings" && c.1.contains("kern");
     each(root, &|e| e.css.retain(|c| c.0 != "font-kerning" && !pairs(c)));
     root.declare("font-kerning", "none");
+}
+
+/// カーニング・合字・約物の詰めを、どの要素でも切る（書いてあるものの後ろに足すので、もう切ってある文でも、元とは違う文になる）。
+fn no_joins(root: &mut Elem) {
+    let joins = |c: &(String, String)| {
+        c.0 == "font-feature-settings" && ["kern", "lig", "calt"].iter().any(|tag| c.1.contains(tag))
+    };
+    each(root, &|e| {
+        e.css.retain(|c| !joins(c));
+        OFF.iter().for_each(|(name, value)| e.declare(name, value));
+    });
 }
 
 /// 書体を減らした文。減らした書体の持たない字は `n` に替え、ほかの字・節・位置の指定・宣言は残す。

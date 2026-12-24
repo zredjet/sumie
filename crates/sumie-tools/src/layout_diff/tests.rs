@@ -1,6 +1,6 @@
 //! 理由の仕分けと測り直しの試験：Chrome は使わず、sumie の並べ方を曲げて作った答えを、DOM の答えの代わりに渡す。
 
-use super::retest::extra;
+use super::retest::{Faces, extra};
 use super::*;
 
 /// 並べ方の曲げ方。
@@ -294,6 +294,12 @@ fn the_rules_survive_the_retest() {
         let from = cells.iter().position(|c| c.tail).map_or(cells.len(), |i| i + 1);
         cells[from..].iter_mut().for_each(|c| c.origin[0] -= 20.0);
     };
+    // 縮めた大文字の後ろの見えない字から後ろが、左へずれる
+    let veils = |cells: &mut [TextCell], w: &Walked| {
+        let from = (1..w.chars.len()).find(|&i| is_veil(w.chars[i]) && shrinks(w, i - 1));
+        let from = from.map_or(u32::MAX, |i| i as u32);
+        cells.iter_mut().filter(|c| c.chars[0] >= from).for_each(|c| c.origin[0] -= 12.0);
+    };
     let glyphs = "textLength=\"90\" lengthAdjust=\"spacingAndGlyphs\"";
     let tail = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Mplus 1p','Noto Sans'\">abe<tspan dx=\"20\">\u{323}</tspan>";
     let latin = "<text x=\"9\" y=\"40\" font-size=\"20\" font-family=\"'Noto Mono'\"";
@@ -313,6 +319,8 @@ fn the_rules_survive_the_retest() {
         ),
         (Reason::Adjusted, format!("{list} {adjust}>AV\u{3042}Toabcde</text>"), each_cell(|c| (c.grow - 1.0) * 6.0)),
         (Reason::Veiled, format!("{latin} {caps}>a\u{200c}bn\u{200b}nn</text>"), after('\u{200b}', 6.0)),
+        // 縮めた大文字の後ろの、見えない字の所だけに効く間違い
+        (Reason::Veiled, format!("{latin} {caps}>na\u{200c}bc</text>"), Box::new(veils)),
         (Reason::Foreign, format!("{list}>a\u{3099}be\u{323}cd</text>"), after('\u{323}', 12.0)),
         // 書体の境
         (Reason::Fallback, format!("{list}>nn\u{3042}\u{3042}nn\u{d55c}</text>"), Box::new(seams)),
@@ -393,6 +401,8 @@ fn no_allowance_covers_a_shift_across_the_line() {
             "font-size=\"6\" font-family=\"'Noto Sans'\" textLength=\"500\" lengthAdjust=\"spacingAndGlyphs\">i".into(),
             1.05 / 16.0,
         ),
+        // 違う書体で描く字（量に上限がない）
+        (ONE, "font-size=\"20\" font-family=\"'Noto Mono'\">AV\u{d55c}To".into(), 0.5),
     ];
     for (matrix, text, by) in cases {
         let s = read(matrix, &format!("<text x=\"2\" y=\"20\" {text}</text>"));
@@ -497,6 +507,21 @@ fn a_cut_too_many_is_found_beside_leftovers() {
         }
     };
     assert_eq!(settle(&fonts, &s, &more), (Some(Reason::Shifted), true));
+    // 小さい差で認めるのは、元を抜いた文で、残りが 1 字のときだけ
+    let one = read(ONE, &format!("{head}<tspan>\u{323}</tspan><tspan dx=\"7 5\">xyz</tspan></text>"));
+    for (s, done, fine) in [(&s, true, false), (&one, true, true), (&one, false, false)] {
+        let done = if done { vec![Reason::Shifted] } else { Vec::new() };
+        let t = Retry { s: s.clone(), done, faces: Faces::Listed };
+        let next = step(&fonts, &t, &drawn(&fonts, s, &as_is), Reason::Shifted, 0.1).unwrap();
+        assert_eq!(matches!(next, Next::Fine), fine, "{}", s.svg());
+    }
+    // 切れ目の消え方が [`fuse`] と違うもの（終わりの切れ目が消えずに残る）は、元を抜いて確かめる
+    let kept = |cells: &mut [TextCell], w: &Walked| {
+        let last = cells.last().unwrap().origin;
+        gone(cells, w);
+        cells.last_mut().unwrap().origin = last;
+    };
+    assert!(matches!(judge(&fonts, &s, &drawn(&fonts, &s, &kept)).unwrap(), Verdict::Known(Reason::Pulled, _)));
     // 切れ目が多いと、切り上げの分だけで 1 px を超えるので、32 個までにして確かめる
     let many = read(
         ONE,
@@ -540,6 +565,67 @@ fn hidden_characters_are_not_counted() {
     change_chars(&mut root, &w, [2u32, 4].into_iter(), Some('n'));
     let s = Sample { root, ..s };
     assert_eq!(s.walk().unwrap().chars.iter().collect::<String>(), "AVnnn");
+}
+
+/// カーニングと合字を切ってある文では、見えない字を理由にしない（どちらかを要素か機能の札で入れてあれば、理由になる）。
+#[test]
+fn veils_are_a_reason_only_where_shaping_joins() {
+    let fonts = Fonts::embedded().unwrap();
+    let wide = |cells: &mut [TextCell], _: &Walked| cells.last_mut().unwrap().origin[0] += 5.0;
+    let off = "font-kerning:none;font-variant-ligatures:none";
+    for (more, inner, known) in [
+        ("", "", false),
+        (";font-kerning:auto", "", true),
+        (";font-variant-ligatures:common-ligatures", "", true),
+        (";font-variant-ligatures:no-common-ligatures", "", true),
+        (";font-feature-settings:'liga' 1", "", true),
+        (";font-feature-settings:'smcp' 1", "", false),
+        ("", " style=\"font-kerning:normal\"", true),
+    ] {
+        let head = "<text x=\"9\" y=\"40\" font-family=\"'Mplus 1p'\"";
+        let s = read(
+            ONE,
+            &format!(
+                "{head} style=\"font-variant-caps:small-caps;{off}{more}\">na\u{200c}<tspan{inner}>bc</tspan></text>"
+            ),
+        );
+        let found = reason_of(&fonts, &s, &drawn(&fonts, &s, &wide)).unwrap();
+        assert_eq!(matches!(found, Verdict::Known(Reason::Veiled, _)), known, "{more}{inner}");
+    }
+}
+
+/// 元を抜いた文に同じ理由がまた出たら、ほかの抜き方には進まずに書体を減らす。減らせなければ、合わない文に数える。
+#[test]
+fn a_reason_that_comes_back_takes_fewer_faces() {
+    let fonts = Fonts::embedded().unwrap();
+    let lists = [
+        "font-family=\"'Mplus 1p','Noto Mono'\"",
+        // 初めの書体が `n` を持たなければ、持つものまで進む
+        "font-family=\"'Sumie Test Chws','Mplus 1p'\"",
+    ];
+    let wide = |cells: &mut [TextCell], _: &Walked| cells.last_mut().unwrap().origin[0] += 5.0;
+    for list in lists {
+        let s = read(ONE, &format!("<text {list}>A\u{3042}\u{d55c}V</text>"));
+        let d = drawn(&fonts, &s, &as_is);
+        for reason in [Reason::Adjusted, Reason::Fallback, Reason::Veiled, Reason::Colored] {
+            let t = Retry { done: vec![reason], ..Retry::new(&s) };
+            let Next::Again(next) = step(&fonts, &t, &d, reason, 9.0).unwrap() else { panic!("{reason:?}") };
+            let next: Vec<_> = next.iter().map(|t| (t.s.svg(), t.faces)).collect();
+            let first = "<text font-family=\"'Mplus 1p'\">A&#x3042;nV</text>";
+            assert_eq!(
+                next,
+                [(format!("<g transform=\"matrix(1 0 0 1 0 0)\">{first}</g>"), Faces::First)],
+                "{reason:?}"
+            );
+        }
+        // もう減らせない文（ハングルが残っていて、同じ理由がまた出る）
+        let last = Sample { root: Elem { families: Some("'Noto Sans'".into()), ..s.root.clone() }, ..s.clone() };
+        let t = Retry { done: vec![Reason::Fallback], faces: Faces::Fixed, ..Retry::new(&last) };
+        let mut measure = |list: &[&Sample]| Ok(list.iter().map(|s| drawn(&fonts, s, &wide)).collect());
+        let found = reason_of(&fonts, &last, &drawn(&fonts, &last, &wide)).unwrap();
+        assert!(matches!(found, Verdict::Known(Reason::Fallback, _)));
+        assert_eq!(dig(&fonts, vec![t], &mut measure).unwrap().left.len(), 1);
+    }
 }
 
 /// 書体の名前は、続きのある別の書体の名前と取り違えない。
@@ -726,7 +812,9 @@ fn every_way_takes_out_one_cause() {
     let plus = "font-family=\"'Mplus 1p','Noto Sans'\"";
     let axes = "font-variation-settings:'wght' 555";
     // 理由・行列・文・抜いた文の全部
-    let cases: [(Reason, [f64; 4], String, Vec<String>); 14] = [
+    let glyphs = "lengthAdjust=\"spacingAndGlyphs\"";
+    let off = "font-kerning:none;font-variant-ligatures:none;text-spacing-trim:space-all;";
+    let cases: [(Reason, [f64; 4], String, Vec<String>); 17] = [
         (
             Reason::Matrix,
             [0.3, 0.0, 0.0, 1.7],
@@ -757,6 +845,37 @@ fn every_way_takes_out_one_cause() {
                 format!("<text letter-spacing=\"40\" {plus}>abe<tspan>&#x323;</tspan>xy</text>"),
             ],
         ),
+        // 残りが 2 字以上：残りはそのままで、きっかけ（負の間・後ろの `textLength`・付く字）を抜いた文と、残りも 1 字にした文
+        (
+            Reason::Pulled,
+            ONE,
+            format!(
+                "<text letter-spacing=\"-40\" {plus}>abe<tspan>&#x323;&#x302;</tspan>x&#x200c;<tspan textLength=\"90\">yz</tspan></text>"
+            ),
+            vec![
+                format!(
+                    "<text letter-spacing=\"-40\" {plus}>abe<tspan></tspan>x&#x200c;<tspan textLength=\"90\">yz</tspan></text>"
+                ),
+                format!("<text letter-spacing=\"40\" {plus}>abe<tspan>&#x323;&#x302;</tspan>x<tspan>yz</tspan></text>"),
+                format!(
+                    "<text letter-spacing=\"40\" {plus}>abe<tspan>&#x323;</tspan>x<tspan textLength=\"90\">yz</tspan></text>"
+                ),
+            ],
+        ),
+        // きっかけが、横に伸ばす要素の入れ子なら、外の 1 つだけにする
+        (
+            Reason::Pulled,
+            ONE,
+            format!(
+                "<text textLength=\"300\" {glyphs} {plus}>abe<tspan>&#x323;</tspan>x<tspan textLength=\"90\" {glyphs}>yz</tspan></text>"
+            ),
+            vec![
+                format!(
+                    "<text textLength=\"300\" {glyphs} {plus}>abe<tspan></tspan>x<tspan textLength=\"90\" {glyphs}>yz</tspan></text>"
+                ),
+                format!("<text textLength=\"300\" {glyphs} {plus}>abe<tspan>&#x323;</tspan>x<tspan>yz</tspan></text>"),
+            ],
+        ),
         (
             Reason::Renumbered,
             ONE,
@@ -774,6 +893,7 @@ fn every_way_takes_out_one_cause() {
             vec![
                 format!("<text style=\"font-variant-caps:small-caps;\" {mono}>1&#x200c;b</text>"),
                 format!("<text style=\"font-variant-caps:small-caps;\" {mono}>ab</text>"),
+                format!("<text style=\"font-variant-caps:small-caps;{off}\" {mono}>a&#x200c;b</text>"),
             ],
         ),
         (
@@ -783,6 +903,18 @@ fn every_way_takes_out_one_cause() {
             vec![
                 "<text font-family=\"'Noto Mono'\">n&#x200c;b</text>".into(),
                 format!("<text {mono}>&#x3042;b</text>"),
+                format!("<text style=\"{off}\" {mono}>&#x3042;&#x200c;b</text>"),
+            ],
+        ),
+        // 要素ごとの宣言と、合字を入れる機能の札も
+        (
+            Reason::Veiled,
+            ONE,
+            format!("<text {mono}>&#x3042;&#x200c;<tspan style=\"font-feature-settings:'liga' 1;font-kerning:normal;\">b</tspan></text>"),
+            vec![
+                "<text font-family=\"'Noto Mono'\">n&#x200c;<tspan style=\"font-feature-settings:'liga' 1;font-kerning:normal;\">b</tspan></text>".into(),
+                format!("<text {mono}>&#x3042;<tspan style=\"font-feature-settings:'liga' 1;font-kerning:normal;\">b</tspan></text>"),
+                format!("<text style=\"{off}\" {mono}>&#x3042;&#x200c;<tspan style=\"font-kerning:normal;{off}\">b</tspan></text>"),
             ],
         ),
         (Reason::Foreign, ONE, format!("<text {mono}>a&#x3099;b</text>"), vec![format!("<text {mono}>anb</text>")]),
