@@ -501,8 +501,12 @@ fn cases() -> Vec<Case> {
         }
     }
     // `morx` の並べ替え（`ki`）と挿入（`=`）
-    for (name, v) in [("moves", ""), ("moves-spaced", ";letter-spacing=2"), ("moves-synthetic", ";weight=700;italic=1")]
-    {
+    for (name, v) in [
+        ("moves", ""),
+        ("moves-spaced", ";letter-spacing=2"),
+        ("moves-synthetic", ";weight=700;italic=1"),
+        ("moves-small-caps", ";caps=2"),
+    ] {
         let v = format!("font=Sumie Test AAT Later{v}");
         let t = "kiki=k=i ki\u{301}\u{323} =\u{301} a=\u{2003}=b";
         add(&format!("aat-later/{name}"), &["aat/SumieTestAATLater-Regular.ttf"], "", &[(&v, t)]);
