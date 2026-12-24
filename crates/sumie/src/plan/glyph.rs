@@ -12,7 +12,9 @@
 //!   差は t の 1 次式なので、割った先の値も閉じた式で決まる）。分ける所は線形の変形だけで決め、置く所で変わらない
 //! - 合成の太字は、元の塗りと、輪郭の両側の太さの半分ずつの帯の和。輪郭 1 つを、外側へ広げた輪 [`OUTER`] 重と、内側へ広げた逆向きの
 //!   輪 [`INNER`] 重で渡す（[`GlyphShape::draw_wide`]）。角は尖らせる（限り 4）
-//! - 輪郭の線は、外側へ広げた輪と、内側へ広げた逆向きの輪を 1 重ずつ（両側の帯だけが残る。破線のない線だけ）
+//! - 輪郭の線は、外側へ広げた輪と、内側へ広げた逆向きの輪を 1 重ずつ（両側の帯だけが残る。破線のない線だけ）。滑らかな所では、内側の縁を
+//!   頂点に通さない：曲がりの半径より太い線は、中に穴が残る（図形の線・Chrome と同じ。ADR-99 (2)）
+//! - 寄せない字の、合成の太字の線は、太らせた輪郭（元と、両側へ広げた 2 本）のそれぞれに引く（[`GlyphShape::outline`]。Chrome と同じ）
 //! - 広げる字（太字と線）は、先に広げた曲線にしてから割る（Chrome と同じ順。割ってから広げると、割った分のずれが 2 度入る）。割り方は
 //!   寄せる字の塗りとは別で、点の縦の位置を 1/4 画素か 1 画素に寄せる（[`Placed::falling`]。Chrome は、広げた字だけ、図形と同じ道で
 //!   塗る）
@@ -24,10 +26,11 @@ use crate::font::Synth;
 use crate::geom::flatten::{BOX, end_point};
 use crate::geom::stroke::{Join, LoopSink};
 use crate::geom::{
-    CUBIC, MOVE, MOVE_IMPLICIT, PathRef, PathSeg, Point, QUAD, Rect, Transform, coords_of, cubic_at, quad_at,
-    seg_tangents,
+    CLOSE, CUBIC, LINE, MOVE, MOVE_IMPLICIT, PathRef, PathSeg, Point, QUAD, Rect, Transform, coords_of, cubic_at,
+    quad_at, same_direction, seg_tangents,
 };
 use crate::math;
+use crate::mem::MVec;
 use crate::raster::ONE;
 
 /// 寄せる字の曲線の許し：弦からのずれの、縦と横のそれぞれ（画素。版に入る定数。ADR-219 (9)）。
@@ -86,11 +89,13 @@ pub(crate) enum Grid {
 }
 
 impl Grid {
-    /// 線形の変形 `l`（文字の大きさを含む）の字を寄せる刻み。寄せない字（[`MAX_SIZE`] を超える・大きさがない・有限でない）は `None`。
+    /// 線形の変形 `l`（文字の大きさを含む）と合成の斜体の字を寄せる刻み。寄せない字（[`MAX_SIZE`] を超える・大きさがない・有限でない）は
+    /// `None`。大きさは、傾けたあとの変形で測る（Chrome の斜体は、塗りも線も 248.35 px で変わる）。
     ///
     /// 文字の大きさは、呼び手が描く大きさで 0.01 px に切り捨てておく（ADR-228 (4)。Chrome はその大きさで境を決める）。境は f32 に
     /// 丸めて比べる（大きさと倍率の積の f64 の丸めの差で、256 px ちょうどの字が外れない）。
-    pub(crate) fn of(l: &Transform) -> Option<Grid> {
+    pub(crate) fn of(l: &Transform, synth: Synth) -> Option<Grid> {
+        let l = l.then(&Transform { c: slant_of(synth), ..Transform::IDENTITY });
         let size = math::max(math::hypot(l.a, l.b), math::hypot(l.c, l.d));
         let scale = math::hypot(math::hypot(l.a, l.b), math::hypot(l.c, l.d)) / core::f64::consts::SQRT_2;
         if !(size > 0.0 && scale > 0.0 && size as f32 <= MAX_SIZE) {
@@ -235,7 +240,7 @@ impl<'a> GlyphShape<'a> {
     ) -> Result<GlyphShape<'a>, Error> {
         GlyphShape {
             path,
-            slant: f64::from(synth.slant) / 65536.0,
+            slant: slant_of(synth),
             half: half_of(synth),
             join: Join::Miter,
             limit: MITER_LIMIT,
@@ -255,8 +260,28 @@ impl<'a> GlyphShape<'a> {
         l: &Transform,
         (half, join, limit): (f64, Join, f64),
     ) -> Result<GlyphShape<'a>, Error> {
-        let slant = f64::from(synth.slant) / 65536.0;
+        let slant = slant_of(synth);
         GlyphShape { path, slant, half, join, limit, rings: [1, 1], left: true, l: *l }.turned(budget)
+    }
+
+    /// 合成の太字の縁：輪郭ごとに、外側と内側へ太さの半分ずつ広げた輪を、曲線のままの道として `out` に足す（傾けたあとの em の座標に
+    /// `scale` を掛けたもの。どれも閉じる）。`l` は描く座標への線形の変形（広げた曲線のずれの許しだけに使う）。
+    pub(crate) fn outline(
+        budget: &Budget<'_>,
+        path: PathRef<'a>,
+        synth: Synth,
+        l: &Transform,
+        scale: f64,
+        out: &mut RingPath<'_, '_>,
+    ) -> Result<(), Error> {
+        let s = GlyphShape { rings: [1, 1], ..GlyphShape::new(budget, path, synth, l)? };
+        if s.half > 0.0 {
+            let l = Transform { a: scale, d: scale, ..Transform::IDENTITY };
+            let at = Point::new(0.0, 0.0);
+            s.draw_wide(budget, &mut Placed { l, at, quarter: false, budget, to: To::Path(out) })?;
+            out.end_ring()?;
+        }
+        Ok(())
     }
 
     /// 字形の向きを求める（広げるときだけ）。
@@ -292,7 +317,8 @@ impl<'a> GlyphShape<'a> {
     /// 寄せる）。
     pub(crate) fn draw(&self, budget: &Budget<'_>, at: Option<Point>, sink: &mut dyn LoopSink) -> Result<(), Error> {
         let quarter = at.is_none() && self.half > 0.0;
-        let mut out = Placed { l: self.l, at: at.unwrap_or(Point::new(0.0, 0.0)), quarter, budget, sink };
+        let at = at.unwrap_or(Point::new(0.0, 0.0));
+        let mut out = Placed { l: self.l, at, quarter, budget, to: To::Loops(sink) };
         if self.half > 0.0 { self.draw_wide(budget, &mut out) } else { self.draw_plain(budget, &mut out) }
     }
 
@@ -301,7 +327,7 @@ impl<'a> GlyphShape<'a> {
             budget.spend(cost::OP_STEP)?;
             match seg {
                 PathSeg::Move(p) => {
-                    out.begin()?;
+                    out.begin_ring()?;
                     out.point(p)?;
                 }
                 PathSeg::Close(..) => {}
@@ -359,7 +385,8 @@ impl<'a> GlyphShape<'a> {
         out: &mut Placed<'_, '_>,
     ) -> Result<(), Error> {
         let h = if self.left { -self.half } else { self.half };
-        let mut pen = Side { h, join: self.join, limit: self.limit, first: None, last: None };
+        let cover = self.rings != [1, 1];
+        let mut pen = Side { h, join: self.join, limit: self.limit, cover, first: None, last: None };
         for seg in segs {
             budget.spend(cost::OP_STEP)?;
             let Some((u, v)) = seg_tangents(&seg) else { continue };
@@ -368,7 +395,7 @@ impl<'a> GlyphShape<'a> {
             match pen.last {
                 Some(last) => pen.turn(a, last, u, true, out)?,
                 None => {
-                    out.begin()?;
+                    out.begin_ring()?;
                     out.point(pen.off(a, u))?;
                     pen.first = Some((a, u));
                 }
@@ -461,8 +488,17 @@ impl<'a> GlyphShape<'a> {
 
 /// 字の塗りの型の箱（描く座標。字の原点が 0）。`bounds` は傾けたあとの輪郭の外接矩形（em の座標）。
 pub(crate) fn fill_frame(l: &Transform, bounds: &Rect, synth: Synth) -> Rect {
-    // 太字は、角の尖りの限りまで
-    frame_of(l, bounds, half_of(synth) * MITER_LIMIT)
+    frame_of(l, bounds, bold_reach(synth))
+}
+
+/// 合成の太字の縁が、輪郭から届く幅（em の座標。角の尖りの限りまで）。
+pub(crate) fn bold_reach(synth: Synth) -> f64 {
+    half_of(synth) * MITER_LIMIT
+}
+
+/// 合成の斜体の、縦 1 に対する横のずれ。
+fn slant_of(synth: Synth) -> f64 {
+    f64::from(synth.slant) / 65536.0
 }
 
 /// 合成の太字で広げる幅（em の座標。太さの半分。負の量は 0）。
@@ -532,13 +568,79 @@ struct Placed<'s, 'b> {
     /// 縦の位置を寄せるか（広げた字の型）
     quarter: bool,
     budget: &'s Budget<'b>,
-    sink: &'s mut dyn LoopSink,
+    to: To<'s>,
+}
+
+/// 輪の渡し先：割った点の並びか、曲線のままの道。
+enum To<'s> {
+    Loops(&'s mut dyn LoopSink),
+    Path(&'s mut dyn PathSink),
+}
+
+/// 道の受け取り口（輪の始め・線・2 次の曲線。[`RingPath`]）。
+trait PathSink {
+    fn start_ring(&mut self) -> Result<(), Error>;
+    fn add_line(&mut self, p: Point) -> Result<(), Error>;
+    fn add_quad(&mut self, c: Point, p: Point) -> Result<(), Error>;
+}
+
+/// 曲線のままの輪を足していく道（命令と座標）。
+pub(crate) struct RingPath<'s, 'b> {
+    verbs: &'s mut MVec<'b, u8>,
+    coords: &'s mut MVec<'b, f64>,
+    /// 次の点が輪の始めか・閉じていない輪があるか
+    fresh: bool,
+    open: bool,
+}
+
+impl<'s, 'b> RingPath<'s, 'b> {
+    pub(crate) fn new(verbs: &'s mut MVec<'b, u8>, coords: &'s mut MVec<'b, f64>) -> RingPath<'s, 'b> {
+        RingPath { verbs, coords, fresh: false, open: false }
+    }
+
+    fn end_ring(&mut self) -> Result<(), Error> {
+        if self.open {
+            self.verbs.push(CLOSE)?;
+        }
+        self.open = false;
+        Ok(())
+    }
+
+    fn add(&mut self, verb: u8, points: &[Point]) -> Result<(), Error> {
+        self.verbs.push(verb)?;
+        for p in points {
+            self.coords.push(p.x)?;
+            self.coords.push(p.y)?;
+        }
+        Ok(())
+    }
+}
+
+impl PathSink for RingPath<'_, '_> {
+    fn start_ring(&mut self) -> Result<(), Error> {
+        self.end_ring()?;
+        self.fresh = true;
+        Ok(())
+    }
+
+    fn add_line(&mut self, p: Point) -> Result<(), Error> {
+        let verb = if self.fresh { MOVE } else { LINE };
+        (self.fresh, self.open) = (false, true);
+        self.add(verb, &[p])
+    }
+
+    fn add_quad(&mut self, c: Point, p: Point) -> Result<(), Error> {
+        self.add(QUAD, &[c, p])
+    }
 }
 
 impl Placed<'_, '_> {
-    fn begin(&mut self) -> Result<(), Error> {
+    fn begin_ring(&mut self) -> Result<(), Error> {
         self.budget.spend(cost::FLATTEN_POINT)?;
-        self.sink.begin()
+        match &mut self.to {
+            To::Loops(sink) => sink.begin(),
+            To::Path(rings) => rings.start_ring(),
+        }
     }
 
     fn point(&mut self, p: Point) -> Result<(), Error> {
@@ -547,11 +649,24 @@ impl Placed<'_, '_> {
         if self.quarter {
             d.y = quarter(d.y);
         }
-        self.sink.point(Point::new(d.x + self.at.x, d.y + self.at.y))
+        self.pass_on(d)
+    }
+
+    /// 描く座標の点を渡す。
+    fn pass_on(&mut self, d: Point) -> Result<(), Error> {
+        let p = Point::new(d.x + self.at.x, d.y + self.at.y);
+        match &mut self.to {
+            To::Loops(sink) => sink.point(p),
+            To::Path(rings) => rings.add_line(p),
+        }
     }
 
     /// 線か曲線の、始めの点を除く点を渡す。
     fn bend(&mut self, seg: &PathSeg) -> Result<(), Error> {
+        if let (To::Path(rings), &PathSeg::Quad(_, c, b)) = (&mut self.to, seg) {
+            self.budget.spend(cost::FLATTEN_CURVE)?;
+            return rings.add_quad(self.l.apply_vec(c), self.l.apply_vec(b));
+        }
         if let (true, &PathSeg::Quad(a, c, b)) = (self.quarter, seg) {
             self.budget.spend(cost::FLATTEN_CURVE)?;
             return self.snapped([a, c, b]);
@@ -618,10 +733,10 @@ impl Placed<'_, '_> {
         self.put(Point::new(b.x, quarter(b.y)))
     }
 
-    /// 描く座標の点を渡す。
+    /// 払ってから、描く座標の点を渡す。
     fn put(&mut self, d: Point) -> Result<(), Error> {
         self.budget.spend(cost::FLATTEN_POINT)?;
-        self.sink.point(Point::new(d.x + self.at.x, d.y + self.at.y))
+        self.pass_on(d)
     }
 
     /// 曲線の弦の終わりの点。
@@ -667,6 +782,8 @@ struct Side {
     /// 角の作り方と、尖りの限り
     join: Join,
     limit: f64,
+    /// 滑らかな所でも、内側の縁を頂点に通して、帯が裏返らないようにするか（合成の太字の塗り。線はしない）
+    cover: bool,
     /// 最初の区間の始めの点と向き
     first: Option<(Point, Point)>,
     /// 前の区間の終わりの向き
@@ -699,7 +816,9 @@ impl Side {
         let back = !sharp && along < 0.0 && bend.abs() <= BACK;
         if bend * self.h > 0.0 && !back {
             // 広げる側へ曲がる（内側の角）：帯が裏返らないように、頂点を通す
-            out.point(p)?;
+            if self.cover || sharp && !same_direction(u, v) {
+                out.point(p)?;
+            }
         } else if sharp && self.join == Join::Round {
             return self.arc(p, u, v, out);
         } else if sharp && self.join == Join::Miter && (1.0 + along) * (self.limit * self.limit) >= 2.0 {

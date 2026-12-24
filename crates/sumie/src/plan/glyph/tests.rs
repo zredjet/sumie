@@ -199,7 +199,7 @@ fn grid_follows_the_line_of_text() {
         // b と a のどちらも小さい（つぶれた字）なら、横が先
         (t(0.0, 0.0, s, -s), Grid::Across),
     ] {
-        assert_eq!(Grid::of(&l), Some(want), "{l:?}");
+        assert_eq!(Grid::of(&l, PLAIN), Some(want), "{l:?}");
     }
 }
 
@@ -223,7 +223,15 @@ fn only_sizes_up_to_256_snap() {
         (upright(f64::NAN), false),
         (upright(f64::INFINITY), false),
     ] {
-        assert_eq!(Grid::of(&l).is_some(), want, "{l:?}");
+        assert_eq!(Grid::of(&l, PLAIN).is_some(), want, "{l:?}");
+    }
+    // 合成の斜体は、傾けたあとの長さ：1/4 の傾きなら、上限は 256 ÷ √(1 + 1/16) ≈ 248.354
+    for (size, want) in [(248.35, true), (248.36, false)] {
+        let turned = Transform { a: 0.0, b: size, c: size, d: 0.0, e: 0.0, f: 0.0 };
+        for l in [upright(size), turned] {
+            assert_eq!(Grid::of(&l, synth(0.25, 0.0)).is_some(), want, "{l:?}");
+            assert!(Grid::of(&l, synth(0.0, 0.04)).is_some(), "{l:?}");
+        }
     }
 }
 
@@ -504,8 +512,8 @@ fn widened_curves_land_on_the_measured_rows() {
         for (from, to, want) in [(a, b, want.to_vec()), (b, a, want.iter().rev().copied().collect())] {
             let (b, mut out) = (budget(), Rings::default());
             let at = Point::new(0.0, 0.0);
-            let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, sink: &mut out };
-            placed.begin().unwrap();
+            let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out) };
+            placed.begin_ring().unwrap();
             placed.bend(&PathSeg::Quad(from, k, to)).unwrap();
             let got = &out.0[0];
             assert_eq!(got.len(), want.len() + 1, "{got:?}");
@@ -522,8 +530,8 @@ fn widened_curves_land_on_the_measured_rows() {
 fn widened_curves_are_cut_where_they_turn() {
     let (b, mut out) = (budget(), Rings::default());
     let at = Point::new(0.0, 0.0);
-    let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, sink: &mut out };
-    placed.begin().unwrap();
+    let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out) };
+    placed.begin_ring().unwrap();
     // 先は (8, 6)
     placed.bend(&PathSeg::Quad(Point::new(0.0, 0.0), Point::new(8.0, 12.0), Point::new(16.0, 0.0))).unwrap();
     let got = &out.0[0];
@@ -617,7 +625,7 @@ fn curves_widen_whole_when_one_quad_is_enough() {
         let shape = GlyphShape::stroke(&b, path, PLAIN, &l, (0.02, Join::Miter, 4.0)).unwrap();
         let seg = path.segments().nth(1).unwrap();
         let (u, v) = seg_tangents(&seg).unwrap();
-        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, first: None, last: None };
+        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, cover: true, first: None, last: None };
         shape.widened(&pen, &seg, (unit(u), unit(v))).is_some()
     };
     assert!(turn(30.0, 60.0) && turn(80.0, 60.0));
@@ -641,6 +649,38 @@ fn bold_corners_are_mitred_up_to_the_limit() {
     // 行って戻る線は、両側を覆う四角になる
     let line = |w: &mut PathWriter<'_, '_>| polygon(w, &[(0.0, 0.0), (1.0, 0.0)]);
     assert!((bold_area(&line, 0.02) - 0.04).abs() < 1e-3);
+}
+
+/// 合成の太字の縁の道：曲線は曲線のまま、輪郭ごとに外側と内側の閉じた輪 1 つずつ。`scale` を掛けた em の座標で、縁は太さの半分だけ離れる。
+#[test]
+fn bold_outlines_keep_their_curves() {
+    let b = budget();
+    let of = |build: &dyn Fn(&mut PathWriter<'_, '_>), s: Synth| {
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        build(&mut PathWriter::new(&mut verbs, &mut coords));
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let (mut v, mut c) = (MVec::new(&b), MVec::new(&b));
+        GlyphShape::outline(&b, path, s, &upright(300.0), 10.0, &mut RingPath::new(&mut v, &mut c)).unwrap();
+        (v.as_slice().to_vec(), c.as_slice().to_vec())
+    };
+    let round = |w: &mut PathWriter<'_, '_>| circle(w, (0.5, 0.5), 0.3, true);
+    let (verbs, coords) = of(&round, synth(0.0, 0.04));
+    let count = |v: u8| verbs.iter().filter(|&&x| x == v).count();
+    assert_eq!((count(MOVE), count(CLOSE)), (2, 2));
+    assert!(count(QUAD) >= 8 && count(CUBIC) == 0, "{verbs:?}");
+    // 輪の始めの点（輪郭の始めの点から、縁の分だけ離れる）
+    let half = f64::from(synth(0.0, 0.04).bold) / 65536.0 / 2.0;
+    let path = PathRef { verbs: &verbs, coords: &coords };
+    let far: Vec<f64> = path
+        .segments()
+        .filter_map(|seg| match seg {
+            PathSeg::Move(p) => Some((math::hypot(p.x - 5.0, p.y - 5.0) - 3.0) / 10.0),
+            _ => None,
+        })
+        .collect();
+    assert!((far[0] - half).abs() < 1e-3 && (far[1] + half).abs() < 1e-3, "{far:?} {half}");
+    // 太字でなければ、何も足さない
+    assert_eq!(of(&round, PLAIN), (Vec::new(), Vec::new()));
 }
 
 #[test]

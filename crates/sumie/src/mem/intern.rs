@@ -120,6 +120,11 @@ where
         Interner { data: MVec::new(budget), spans: MVec::new(budget), forks: MVec::new(budget), root: LEAF }
     }
 
+    /// 数えている確保の量。
+    pub(crate) fn counted_bytes(&self) -> u64 {
+        self.data.counted_bytes().saturating_add(self.spans.counted_bytes()).saturating_add(self.forks.counted_bytes())
+    }
+
     fn fork(&self, at: u32) -> Option<&Fork> {
         usize::try_from(at).ok().and_then(|k| self.forks.get(k))
     }

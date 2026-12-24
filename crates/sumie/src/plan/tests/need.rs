@@ -49,7 +49,8 @@ fn try_plan_area(t: &Tree, main: Area) -> Result<Plan, Error> {
     let px = t.pixel_size(1.0)?;
     let lim = &opts.limits;
     let eb = Budget::new(Stage::Estimate, lim.estimate_work, lim.estimate_bytes, &Never);
-    let (est, tot) = t.estimate_body(&opts, q, main, &eb)?;
+    let tb = Budget::new(Stage::Plan, lim.plan_work, lim.estimate_bytes, &Never);
+    let (est, tot) = t.estimate_body(&opts, q, main, &eb, &tb)?;
     let pb = Budget::new(Stage::Plan, est.plan.work, est.plan.peak_bytes, &Never);
     let mut plan = t.plan_in(&pb, px, &main, tot, &opts, q)?;
     crate::render::render_tiles(&mut plan, &pb)?;

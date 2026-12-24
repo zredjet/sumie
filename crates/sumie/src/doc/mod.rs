@@ -177,6 +177,15 @@ impl Watch {
         }
     }
 
+    /// 同じ段の勘定を 2 つの Budget に分けたもの（どちらも同時に生きる。手間も山も和）。
+    pub(crate) fn beside(&self, other: &Watch) -> Watch {
+        Watch {
+            work: self.work.saturating_add(other.work),
+            peak: self.peak.saturating_add(other.peak),
+            ..self.then(other)
+        }
+    }
+
     /// この段のあとに `next` の段を続けた勘定（手間は `next`、山は大きい方、確保の合計と回数は和。範囲の見積もりと描く段。
     /// M4 の単位 D2）。
     pub(crate) fn then(&self, next: &Watch) -> Watch {
