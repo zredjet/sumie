@@ -447,12 +447,47 @@ fn a_dropped_line_still_counts_in_the_dashes() {
         }
     }
     // 落とした線分だけの破線は、その線分の向き（始め・途中・終わり）
-    for (s, dot) in [("l.00003 .00004", "l.0003 .0004"), ("l.00005 0", "h.0005"), ("l0 -.00005", "v-.0005")] {
+    // 短い線分が続いて曲がっても、両端は合計の向き
+    for (s, dot) in [
+        ("l.00003 .00004", "l.0003 .0004"),
+        ("l.00005 0", "h.0005"),
+        ("l0 -.00005", "v-.0005"),
+        ("h.00003v-.00003", "l.0003 -.0003"),
+        ("v-.00003h.00003", "l.0003 -.0003"),
+        ("h.00003v-.00004h.00003", "l.0006 -.0004"),
+    ] {
         let at = caps("square", "5 15");
         let lone = "stroke-width=\"6\" stroke-linecap=\"square\"";
         let a = path(&format!("M10 10l24 32{s}"), &at, "");
         let b = format!("{}{}", path("M10 10l24 32", &at, ""), path(&format!("M34 42{dot}"), lone, ""));
         assert!(furthest(&a, &b) <= 4, "{s}");
+    }
+    // 角のすぐ手前で始まり、短い線分の中で終わる部分も、合計の向きの 1 本の線（途中・最後）
+    let solid = |d: &str| path(d, "stroke-width=\"12\" stroke-linecap=\"square\"", "");
+    let wide = |d: &str, dash: &str| {
+        path(d, &format!("stroke-width=\"12\" stroke-linecap=\"square\" stroke-dasharray=\"{dash}\""), "")
+    };
+    let head = solid("M10 15H25");
+    for (d, dash, dot) in [
+        ("M10 15H35.00003v.00005", "15 10", "l.0003 .0005"),
+        ("M10 15H35.00003v.00005V45", "15 10 .00005 500", "l.0003 .0002"),
+    ] {
+        let want = format!("{head}{}", solid(&format!("M35 15{dot}")));
+        assert!(furthest(&wide(d, dash), &want) <= 4, "{d}");
+    }
+    // 短い線分のちょうど終わりで終わる部分は残した角で終わり、角からの近さも残した角から測る
+    for (dash, want) in [("27.0000505 500", "M10 15H37"), ("27.00008 500", "M10 15H37v.0005")] {
+        assert!(furthest(&wide("M10 15H37v.00005V45", dash), &solid(want)) <= 4, "{dash}");
+    }
+    // 角で始まる破線の部分は、前に落とした線分があっても、残した角から次の弦の向きで始まる（閉じの線分が行き過ぎても）
+    for (d, want) in [
+        ("M10 10L34 42l.00003 -.00004H55", "M10 10L34 42H55"),
+        ("M30 14l12 16h-24l12.00003 -16.00004z", "M30 14l12 16h-24z"),
+    ] {
+        for cap in ["butt", "square", "round"] {
+            let at = caps(cap, "5 3");
+            assert!(furthest(&path(d, &at, ""), &path(want, &at, "")) <= 4, "{d} {cap}");
+        }
     }
     // 閉じの線分の中の境：位相を短い線分の長さだけ進めた、短い線分のない形と同じで、始めの角をつながない
     let of = |d: &str, off: &str| path(d, &format!("{} stroke-dashoffset=\"{off}\"", caps("butt", "7 3")), "");

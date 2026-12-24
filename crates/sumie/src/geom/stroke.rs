@@ -1126,8 +1126,9 @@ pub(crate) fn dash_polyline(
     let mut acc = 0.0f64;
     // 直前に進んだ落とした線分の終わり（次の弦の長さはそこから測る。元の道の長さと同じにする）
     let mut walked: Option<Point> = None;
-    // 今の部分が落とした線分（と、弦の終わりの同じくらい短い残り）の中だけにあるとき、その最後の線分の向きと終わりの点
-    let mut loose: Option<(Point, Point)> = None;
+    // 今の部分が落とした線分（と、弦の終わりの同じくらい短い残り）の中だけにあるとき、いまの終わりの点。そのまま終われば、
+    // 部分の始めの点からここまでの 1 本の線になる（Chrome と同じ：短い線分が続いても、両端の向きは合計の向き）
+    let mut loose: Option<Point> = None;
     // 閉じた部分パスの最初の部分が、落とした閉じの線分の手前までの全体か、始めの点の落とした線分だけか
     let (mut head_ends, mut head_loose) = (false, false);
     // 落とした線分の中で始まった部分が弦 k に入る：弦の頭の点から始め直す
@@ -1152,36 +1153,35 @@ pub(crate) fn dash_polyline(
             chord = chord.saturating_add(1);
         }
         budget.spend(cost::OP_STEP)?;
+        // 弦の頭と終わりの点（残した点）と、進む線の本当の両端 a・b：落とした線分は直前の線分の終わりか残した点から（間に f32
+        // で同じ点になる線分があっても、長さ 0 の部分の両端がずれない）、弦は直前の落とした線分の終わりから、閉じの弦のあとに
+        // 落とした線分があればその始めまで
+        let corner = pts.get(k).copied().unwrap_or(first);
+        let end = pts.get(ring_next(k, np)).copied().unwrap_or(first);
+        let from = walked.take();
         let (a, b) = match skip {
-            // 残した点か、直前に歩いた線分の終わりから（間に f32 で同じ点になる線分があっても、長さ 0 の部分の両端がずれない）
-            Some(s) => (walked.or_else(|| pts.get(k).copied()).unwrap_or(s.a), s.b),
+            Some(s) => {
+                walked = Some(s.b);
+                (from.unwrap_or(if k >= np { s.a } else { corner }), s.b)
+            }
             None => {
-                let (Some(&a), Some(&b)) = (pts.get(k), pts.get(ring_next(k, np))) else { continue };
-                (a, b)
+                let last = k.saturating_add(1) == np;
+                (from.unwrap_or(corner), skips.peek().filter(|s| last && s.at == np as u64).map_or(end, |s| s.a))
             }
         };
-        // 弦の本当の終わり：閉じの弦のあとに落とした線分があれば、その始めの点
-        let to = if skip.is_none() && k.saturating_add(1) == np {
-            skips.peek().filter(|s| s.at == np as u64).map_or(b, |s| s.a)
-        } else {
-            b
-        };
-        let seg = dash_seg_len(dashes.metric, if skip.is_some() { a } else { walked.unwrap_or(a) }, to);
-        walked = skip.map(|_| b);
+        let seg = dash_seg_len(dashes.metric, a, b);
         if !seg.is_finite() {
             break;
         }
-        let skip_dir = skip.and_then(|_| direction(a, b));
-        let skip_end = skip_dir.map(|d| (d, b));
         // 曲線の中の弦か（短くても落とさない。全体がごく小さい部分パス（`wide` でない）の弦も）
         let curved = line.flag_at(k) == INTERIOR || line.flag_at(ring_next(k, np)) == INTERIOR;
-        // 落とした線分の向きか、弦の向き（始める部分の端の向き）
+        // 弦の向き（始める部分の端の向き。落とした線分の中では決めない）
         let start_at = |u: f64| -> Result<(Option<Point>, Option<Point>), Error> {
-            if skip.is_some() { Ok((skip_dir, None)) } else { Ok((tangent(k, u)?, behind_of(k)?)) }
+            if skip.is_some() { Ok((None, None)) } else { Ok((tangent(k, u)?, behind_of(k)?)) }
         };
+        let skip_end = skip.map(|s| s.b);
         if skip.is_some() && on && buf.len() == 1 {
             // 部分の始めの点からまだ弦を進んでいない（部分パスの頭か、落とした線分の中で始まった）
-            buf.start_dir = buf.start_dir.or(skip_dir);
             loose = skip_end;
         }
         let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -1270,23 +1270,23 @@ pub(crate) fn dash_polyline(
             // 部分パスの始めの点は除く）
             if u > 0.0 && (same32(at, a) || (k > 0 && same_len32(acc + t0, acc))) {
                 u = 0.0;
-                at = a;
+                at = if skip.is_some() { a } else { corner };
             }
             if on {
-                let past_corner = u > 0.0 && !curved && buf.len() > 1 && line.wide && dashes.is_near(a, at);
+                let past_corner = u > 0.0 && !curved && buf.len() > 1 && line.wide && dashes.is_near(corner, at);
                 if loose.is_none() && (skip.is_some() || past_corner) {
                     // 落とした線分の中か、角のすぐ先で終わる部分は、残した点で、前の弦の向きで終わる
-                    buf.push(if k >= np { first } else { pts.get(k).copied().unwrap_or(first) }, false)?;
+                    buf.push(corner, false)?;
                     buf.end_dir = tangent(k.saturating_sub(1), 1.0)?;
                     head_ends = holding && k == np;
                 } else if loose.is_some() && (skip.is_some() || u == 0.0) {
-                    // 落とした線分だけの部分
+                    // 落とした線分だけの部分：始めから終わりまでの 1 本の線（端の向きもその向き）
                     head_loose = holding;
-                    buf.push(at, false)?;
-                    buf.end_dir = loose.map(|(d, _)| d);
+                    buf.push(if u == 0.0 { a } else { at }, false)?;
+                    (buf.start_dir, buf.first_behind) = (None, None);
                 } else {
                     if loose.is_some() {
-                        enter_chord(buf, k, a)?;
+                        enter_chord(buf, k, corner)?;
                     }
                     buf.push(at, false)?;
                     // 区間の頭（角）で終わる部分は、前の区間の向きで終わる
@@ -1331,16 +1331,15 @@ pub(crate) fn dash_polyline(
         if on && skip.is_none() {
             budget.spend(cost::OUTLINE_POINT)?;
             if loose.take().is_some() {
-                enter_chord(buf, k, a)?;
+                enter_chord(buf, k, corner)?;
             }
-            let from = if buf.len() == 1 { buf.pts.last().copied() } else { None };
-            match (from, direction(a, b)) {
+            match buf.pts.last() {
                 // 角のすぐ手前で始まった部分は、次の弦から始め直す（部分パスの頭からの弦が短いのは、ごく小さい曲線だけで、
                 // 落とさない）
-                (Some(p), Some(d)) if !curved && line.wide && (k > 0 || p != first) && dashes.is_near(p, to) => {
-                    loose = Some((d, b))
+                Some(&p) if buf.len() == 1 && !curved && line.wide && (k > 0 || p != first) && dashes.is_near(p, b) => {
+                    loose = Some(b);
                 }
-                _ => buf.push_flag(b, line.flag_at(ring_next(k, np)))?,
+                _ => buf.push_flag(end, line.flag_at(ring_next(k, np)))?,
             }
         }
     }
@@ -1368,12 +1367,12 @@ pub(crate) fn dash_polyline(
         return Ok(());
     }
     // 落とした線分だけの、最後の部分：最初の部分につなぐなら、最初の部分だけを描く
-    if let Some((d, p)) = loose
+    if let Some(p) = loose
         && on
         && !(hold_head && !head.is_empty() && !ends_at_start)
     {
         buf.push(p, false)?;
-        buf.end_dir = Some(d);
+        (buf.start_dir, buf.first_behind) = (None, None);
         give(buf, buf_vertex, false, false, piece)?;
     } else if on && buf.len() > 1 {
         buf.end_dir = if closed { tangent(np.saturating_sub(1), 1.0)? } else { tangent(np.saturating_sub(2), 1.0)? };
