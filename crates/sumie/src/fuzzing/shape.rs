@@ -221,11 +221,8 @@ fn run_shape_texts<'b>(
         let before = budget.work();
         let shaped = shaper.shape_text(docs, &input)?;
         out.work = budget.work().saturating_sub(before);
-        let seen = SeenItem {
-            chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) },
-            rtl: false,
-            whole: false,
-        };
+        let seen =
+            SeenItem { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
         if let Some(what) = broken(set, &input, seen, &shaped, out) {
             return Ok(Check::Violation(what));
         }
@@ -284,7 +281,7 @@ fn run_shape_texts<'b>(
 pub struct JoinedText<'a> {
     /// 前の字・組む字・後ろの字（つなぎの形が見る）
     pub parts: [&'a [char]; 3],
-    /// 前でつながりが切れる字（`x`・`y` を書いた字。全体の字の番号）
+    /// 前でつながりが切れる字（`x`・`y` を書いた字。全体の字の番号）。組む字の中では、初めの字だけ（途中の字では、組みが分かれるはず）
     pub cuts: &'a [u32],
     /// 文字の種類の名前
     pub script: [u8; 4],
@@ -369,9 +366,7 @@ fn run_shape_joined<'b>(
         let before = budget.work();
         let shaped = shaper.shape_whole(docs, &input, whole)?;
         out.work = budget.work().saturating_sub(before);
-        if let Some(what) =
-            broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl, whole: true }, &shaped, out)
-        {
+        if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
             return Ok(Check::Violation(what));
         }
         let later = shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0);
@@ -457,15 +452,13 @@ fn longest_cluster(input: &TextInput<'_>) -> u64 {
 struct SeenItem {
     chars: TextRange,
     rtl: bool,
-    /// 書体を選ばずに 1 つの区切りにした（中の、組みを切る字でも分けない）
-    whole: bool,
 }
 
 impl SeenItem {
     /// 字 `at` の前の字と、`at` の字を、一緒に組みうるか。
     fn joins(self, input: &TextInput<'_>, at: u32) -> bool {
         let cut = || usize::try_from(at).ok().and_then(|at| input.chars.get(at)).is_none_or(|c| c.placed || c.apart);
-        self.chars.from < at && at < self.chars.to && (self.whole || !cut())
+        self.chars.from < at && at < self.chars.to && !cut()
     }
 }
 
@@ -578,7 +571,7 @@ fn broken(
         if own.iter().any(|g| over(g, most)) {
             return Some("`trak` の量を足す回数が、並びと隣の足す字形の数より多い");
         }
-        // ずれのない字形の回数は、前の字形の数（送りを消して左へ戻した字形では、1 つ少ない）
+        // ずれのない字形の回数は、前の字形の数を超えない（送りを消して左へ戻した字形では、1 つ少ない）
         let mut before = 0usize;
         for g in own {
             let still = g.pos.x_offset == 0 && g.pos.y_offset == 0;

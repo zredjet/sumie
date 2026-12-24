@@ -41,7 +41,7 @@ fn run(set: &FontSet, case: &JoinCase, cancel: &dyn Cancel) -> (ShapeOutcome, He
 /// 1 件を回して確かめる：決まりを破らない、数えた確保 = ヒープの確保、返し忘れなし（崩れたら、組を出して落とす）。
 fn check_case(what: &str, set: &FontSet, case: &JoinCase) -> ShapeOutcome {
     let (out, heap) = run(set, case, &Never);
-    if out.check != Check::Ok {
+    if out.check != Check::Ok || out.ahead != 0 {
         let parts = case.parts.each_ref().map(|p| p.iter().map(|&c| format!("{:X}", u32::from(c))).collect::<Vec<_>>());
         eprintln!("{:?} 右から左 {} {:?} {parts:?}", str::from_utf8(&case.script), case.rtl, case.features);
     }
@@ -50,6 +50,8 @@ fn check_case(what: &str, set: &FontSet, case: &JoinCase) -> ShapeOutcome {
     assert_heap_within(&heap, out.counted_peak, 0, what);
     assert_eq!(heap.total, out.charged_total, "{what}：数えない確保");
     assert!(heap.count <= out.charges, "{what}：確保の回数 {} > 数えた {}", heap.count, out.charges);
+    // 後ろの字形にちょうど重なって付くこともありうるが、ここの種の組にはない（`trak` を数える向きの間違いは、ここで見える）
+    assert_eq!(out.ahead, 0, "{what}：付いていない字形の `trak` の回数が、前の字形の数より多い");
     out
 }
 
