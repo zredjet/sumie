@@ -957,8 +957,16 @@ struct Job {
     no: usize,
 }
 
-/// 1 書体の結果：名前・比べた入力の数と断った数（`--filter` で外した書体と相手が扱わない書体は None）・違い（種類と行）。
-type Done = Result<(String, Option<(Counted, usize)>, Vec<(&'static str, String)>), String>;
+/// 1 書体の結果。
+struct Done {
+    name: String,
+    /// 比べた入力の数と断った数（`--filter` で外した書体と相手が扱わない書体は None）
+    compared: Option<(Counted, usize)>,
+    /// 違い（種類と行）
+    bad: Vec<(&'static str, String)>,
+    /// 画面に出す行
+    notes: Vec<String>,
+}
 
 /// 照らしの組み立て。
 struct Plan<'a> {
@@ -983,7 +991,7 @@ struct Plan<'a> {
     items: bool,
 }
 
-fn one(job: &Job, plan: &Plan<'_>) -> Done {
+fn one(job: &Job, plan: &Plan<'_>) -> Result<Done, String> {
     let at = format!("{}#{}", job.file.display(), job.index);
     let bytes = Arc::new(std::fs::read(&job.file).map_err(|e| format!("{at}：{e}"))?);
     let bytes = hide_tables(&bytes, job.index, plan.method);
@@ -993,7 +1001,7 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
         .english_or_first()
         .map_or_else(|| at.clone(), |s| s.chars().collect::<String>());
     if plan.filter.is_some_and(|f| !name.contains(f)) {
-        return Ok((name, None, Vec::new()));
+        return Ok(Done { name, compared: None, bad: Vec::new(), notes: Vec::new() });
     }
     // `hb-shape` にはファイルで渡すので、使わない方の表を隠したときは、その写しを書く
     let hidden = std::env::temp_dir().join(format!("sumie-shape-diff-{}-{}.font", std::process::id(), job.no));
@@ -1014,7 +1022,7 @@ fn one(job: &Job, plan: &Plan<'_>) -> Done {
     done
 }
 
-fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Done {
+fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &Plan<'_>) -> Result<Done, String> {
     // 記号の位置は GPOS が決める。なければ、本家は形の大きさから置く（組む本体の仕事なので、`ot` では送りまでを比べる）
     let unplaced = plan.method == ShapeMethod::OpenType && font.table_data(Tag::new(b"GPOS")).is_none();
     // AAT の方式で `kerx` がなければ、本家は GDEF の記号の字形（ArialMT の U+02DE など）の送りを 0 にして、形の大きさから置く（H が作る）
@@ -1041,12 +1049,13 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
     };
     let [own, against] = plan.directions;
     let (Some(a), Some(b)) = (shaped(plan.base.as_ref(), own)?, shaped(plan.other.as_ref(), against)?) else {
-        println!("{name}（{at}）：相手が扱わない書体");
-        return Ok((name, None, Vec::new()));
+        let notes = vec![format!("{name}（{at}）：相手が扱わない書体")];
+        return Ok(Done { name, compared: None, bad: Vec::new(), notes });
     };
+    let mut notes = Vec::new();
     if plan.text.is_some() {
         for (a, b) in a.iter().zip(&b) {
-            println!("{name}\n  正   {}\n  相手 {}", describe(a), describe(b));
+            notes.push(format!("{name}\n  正   {}\n  相手 {}", describe(a), describe(b)));
         }
     }
     let mut bad = Vec::new();
@@ -1072,9 +1081,10 @@ fn compare(name: String, at: &str, font: &FontRef<'_>, face: &Face<'_>, plan: &P
         }
     }
     if later > 0 {
-        println!("{name}：{later} / {} は、字の並びを裏返して組む区切りなので、まだ組まない", inputs.len());
+        let all = inputs.len();
+        notes.push(format!("{name}：{later} / {all} は、字の並びを裏返して組む区切りなので、まだ組まない"));
     }
-    Ok((name, Some((counted, later)), bad))
+    Ok(Done { name, compared: Some((counted, later)), bad, notes })
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -1151,6 +1161,9 @@ fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
     if arg(args, "--text").is_some() && arg(args, "--texts").is_some() {
         return Err("--text と --texts は、どちらか 1 つ".into());
     }
+    if items && ["--text", "--texts"].iter().any(|a| arg(args, a).is_some()) {
+        return Err("--items は、入力を作る照らしだけ（決めた文と一緒に使えない）".into());
+    }
     let lines = match arg(args, "--texts") {
         Some(p) => {
             let all = std::fs::read_to_string(p).map_err(|e| format!("{p}：{e}"))?;
@@ -1192,7 +1205,7 @@ fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
             });
         }
     });
-    let mut results: Vec<(usize, Done)> = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut results: Vec<(usize, Result<Done, String>)> = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|(k, _)| *k);
     let mut lines = String::new();
     let (mut faces, mut empty, mut inputs, mut failed) = (0usize, 0usize, 0usize, 0usize);
@@ -1200,13 +1213,18 @@ fn run_to(args: &[String], say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let mut counts = Vec::new();
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for (_, r) in results {
-        match r {
+        let Done { name, compared, bad, notes } = match r {
+            Ok(done) => done,
             Err(e) => {
                 failed += 1;
                 say(&format!("読めない：{e}"));
+                continue;
             }
-            Ok((name, None, _)) => left_out += usize::from(plan.filter.is_none_or(|f| name.contains(f))),
-            Ok((name, Some((counted, later)), bad)) => {
+        };
+        notes.iter().for_each(|n| say(n));
+        match compared {
+            None => left_out += usize::from(plan.filter.is_none_or(|f| name.contains(f))),
+            Some((counted, later)) => {
                 let n = counted.inputs;
                 counts.push(counted);
                 faces += usize::from(n > 0);
@@ -1355,18 +1373,36 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
-    /// AAT の試験の書体を右から左に組んでも、harfrust と全部同じ（左から右に書く文字なので、裏返して組む道）。向きを違えると見つかり、右から左を
-    /// まだ組めない方式と縦は断る。
+    /// AAT の試験の書体を右から左に組んでも、harfrust と全部同じ（左から右に書く文字なので、裏返して組む道）。方式を決めなければ、
+    /// どれも断った入力になる。向きを違えると見つかり、受け取らない組（OpenType だけの右から左と、縦）は誤り。
     #[test]
     fn right_to_left_aat_matches_harfrust_on_the_test_fonts() {
         let aat = format!("{TEST_FONTS}/../aat");
         let base = ["--fonts", &aat, "--against", "sumie", "--random", "2", "--jobs", "4", "--method"];
         let with = |more: &[&str]| run(&args(&[&base[..], more].concat()));
         with(&["aat", "--direction", "rtl"]).unwrap();
+        assert!(with(&["auto", "--direction", "rtl"]).unwrap_err().contains("組んだ入力が 1 つもない"));
         assert!(with(&["aat", "--direction", "rtl", "--against-direction", "ltr"]).unwrap_err().contains("違い"));
-        for (method, direction) in [("ot", "rtl"), ("auto", "rtl"), ("aat", "ttb")] {
+        for (method, direction) in [("ot", "rtl"), ("auto", "ttb"), ("aat", "ttb")] {
             assert!(with(&[method, "--direction", direction]).unwrap_err().contains("受け取らない"));
         }
+    }
+
+    /// AAT の方式の右から左でも、[`RTL_MORE`] の文字（メンデ文字など）は、本来の向きなので裏返さない（字を持つ `morx` の書体を組み立てる）。
+    #[test]
+    fn right_to_left_aat_keeps_the_order_of_other_scripts() {
+        use sumie_testkit::font_gen::aat::{self, Chain};
+        let text = "\u{1e800}\u{1e801}\u{1e802}";
+        let one = aat::lookup(6, &[(2, 1)], 2, 6);
+        let chain = Chain { default: 1, subtables: vec![(aat::BOTH | 4, 1, one)], ..Chain::default() };
+        let font = sumie_testkit::font_gen::item::char_font("Mende", "Regular", 400, text);
+        let bytes = Arc::new(font.table(b"morx", aat::morx(&[chain])).build());
+        let face = Face { file: Path::new(""), index: 0, bytes: &bytes };
+        let input = Input { text: text.into(), direction: Direction::Rtl, ..Input::default() };
+        let of = |e: &dyn Engine| e.shape(&face, std::slice::from_ref(&input)).unwrap().unwrap().remove(0);
+        let ours = of(&Sumie { method: ShapeMethod::Aat });
+        assert_eq!(ours.iter().map(|g| (g.glyph, g.cluster)).collect::<Vec<_>>(), [(3, 2), (1, 1), (1, 0)]);
+        assert_eq!(ours, of(&Harfrust));
     }
 
     /// 方式を書体から選んでも（`auto`）、AAT の表を持つ自作の書体の全部と、OpenType の書体 1 つで、harfrust と同じ。
@@ -1587,6 +1623,36 @@ mod tests {
         assert!(scripts.contains("morx のない書体 Arab 1・") && scripts.contains("morx の書体 なし"), "{scripts}");
     }
 
+    /// 相手が断った入力は、違いにも、比べた数にも、文字ごとの数にも入れずに、断った数として出す。全部を断ったら誤り。
+    #[test]
+    fn refused_inputs_are_not_counted() {
+        let texts = std::env::temp_dir().join(format!("sumie-refused-{}.txt", std::process::id()));
+        std::fs::write(&texts, "abc\nسلام\n١٢٣\n(ب)\n").unwrap();
+        let mut lines = Vec::new();
+        let base = ["--fonts", TEST_FONTS, "--filter", "Amiri-Regular", "--against", "sumie", "--direction", "ltr"];
+        let mut go = |more: &[&str]| {
+            lines.clear();
+            let r = run_to(&args(&[&base[..], more].concat()), &mut |l| lines.push(l.to_owned()));
+            (r, lines.join("\n"))
+        };
+        let (r, said) = go(&["--texts", texts.to_str().unwrap()]);
+        r.unwrap();
+        assert!(said.contains("：2 / 4 は、字の並びを裏返して組む区切り"), "{said}");
+        assert!(
+            said.contains("・書体 1・入力 2・違い 0 ") && said.contains("断った入力 2（全部を断った書体 0）"),
+            "{said}"
+        );
+        // アラビア文字の字のある入力は、どちらも断った
+        assert!(said.contains("morx のない書体 なし") && said.contains("確かめていない文字：Arab・"), "{said}");
+        let (r, said) = go(&["--text", "سلام"]);
+        assert!(r.unwrap_err().contains("組んだ入力が 1 つもない"));
+        assert!(said.contains("・書体 0・入力 0・") && said.contains("断った入力 1（全部を断った書体 1）"), "{said}");
+        std::fs::remove_file(&texts).unwrap();
+        for more in [["--text", "a"], ["--texts", "ない"]] {
+            assert!(go(&[&more[..], &["--items"]].concat()).0.unwrap_err().contains("決めた文と一緒に使えない"));
+        }
+    }
+
     /// 右から左に書く文字の種類は、どれも、終わりの行で数える文字か [`RANGES`] にある（文字の種類の向きは harfrust の推し量り）。
     #[test]
     fn every_right_to_left_script_is_counted() {
@@ -1615,7 +1681,8 @@ mod tests {
         }
     }
 
-    /// `rtl` には、ほかの右から左の文字と、左から右に書くモンゴル文字・パスパ文字の並びも入る（字を持つ書体は `tests/fonts/` にないので、組み立てる）。
+    /// 左から右に書くモンゴル文字・パスパ文字の並びは、どの向きにも入り、`rtl` には、ほかの右から左の文字も入る（字を持つ書体は `tests/fonts/` に
+    /// ないので、組み立てる）。
     #[test]
     fn other_scripts_are_added_only_for_right_to_left() {
         use sumie_testkit::font_gen::item::char_font;
@@ -1630,7 +1697,7 @@ mod tests {
             all.map(|(s, _)| s.0).collect::<Vec<_>>().join(" ")
         };
         assert_eq!(seen(Direction::Rtl), "Mong Phag Tfng Hung Mend");
-        assert_eq!((seen(Direction::Auto), seen(Direction::Ltr)), (String::new(), String::new()));
+        assert_eq!([Direction::Auto, Direction::Ltr].map(seen), ["Mong Phag", "Mong Phag"]);
         // つながらない字だけの入力は、アラビア文字を確かめたことにならない
         let arab = |text: &str| {
             let mut c = Counted::new(false);

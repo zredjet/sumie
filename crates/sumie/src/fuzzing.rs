@@ -6042,7 +6042,8 @@ fn ot_run<'b>(
         }
         head = g.cluster;
         if invisible(c) {
-            // 記号の並べ替えを止めている CGJ（分解と並べ替えをしていない並びで、Unicode のクラスのまま比べる仮の写し）
+            // 記号の並べ替えを止めている CGJ。組む本体では、文字の種類ごとに直したクラスで正規化が決める（`norm_flags::HOLDS`）。ここは正規化を
+            // 通らず、Unicode のクラスのまま比べる：`ot-diff` の字（ラテン文字とターナ文字）に、クラスを直す字はない
             let after = if c == '\u{34f}' { next.map_or(0, |n| props(n).ccc()) } else { 0 };
             let stops = after != 0 && before > after;
             g.flags = IGNORABLE

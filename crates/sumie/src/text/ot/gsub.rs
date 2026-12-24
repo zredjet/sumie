@@ -317,7 +317,7 @@ impl Target for Run<'_, '_> {
                     }
                     let next = match second {
                         Some(next) => next,
-                        None => cx.second(self, props)?,
+                        None => cx.follower(self, props)?,
                     };
                     second = Some(next);
                     if next != Second::Any && u16_at(rule, 4).map(|v| Second::Only(GlyphId(v))) != Some(next) {

@@ -202,7 +202,7 @@ pub(super) enum Role {
     Around,
 }
 
-/// 当てる並びの 2 つ目になりうる字形（[`Cx::second`]）。
+/// 当てる並びの 2 つ目になりうる字形（[`Cx::follower`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Second {
     /// 後ろに字形がない
@@ -318,7 +318,7 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
 
     /// 今の字形の後ろの、`props` で飛ばさない初めの字形（合字の候補と文脈の規則の 2 つ目の値は、これに合わなければ当たらない）。見えない字なら、
     /// 合わないときに飛ばされうるので、決まらない。
-    pub(super) fn second<V: View>(&mut self, v: &V, props: LookupProps) -> Result<Second, Stop> {
+    pub(super) fn follower<V: View>(&mut self, v: &V, props: LookupProps) -> Result<Second, Stop> {
         let mut k = 1usize;
         while let Some(g) = v.ahead(k) {
             self.take_steps(1)?;
@@ -637,10 +637,10 @@ impl<'c, 'b, 'a> Cx<'c, 'b, 'a> {
             let Some(rule) = table_at(set, 0, i) else { continue };
             // 規則は中身の終わりまで続く切り出しなので、長さの差が中身の頭からの位置
             let at = d.len().saturating_sub(rule.len());
-            if let Some(want) = Parts::second(d, at, chained) {
+            if let Some(want) = Parts::second_value(d, at, chained) {
                 let next = match second {
                     Some(next) => next,
-                    None => match (self.second(t, props)?, wants) {
+                    None => match (self.follower(t, props)?, wants) {
                         (Second::Only(id), [_, Want::Class(c), _]) => {
                             Second::Only(GlyphId(glyph_class(self.budget, c, id)?))
                         }
@@ -720,7 +720,7 @@ struct Parts<'a> {
 
 impl<'a> Parts<'a> {
     /// 中身 `d` の `at` から読む規則の、当てる並びの 2 つ目の値（1 つ目は今の字形なので書いていない）。並びが 1 つか、途中で切れていれば `None`。
-    fn second(d: &[u8], at: usize, chained: bool) -> Option<u16> {
+    fn second_value(d: &[u8], at: usize, chained: bool) -> Option<u16> {
         // 前の文脈（数と、2 バイトずつの値）か、記録の数を飛ばす
         let (count, values) = if chained {
             let input = usize::from(u16_at(d, at)?).saturating_mul(2).saturating_add(at).saturating_add(2);

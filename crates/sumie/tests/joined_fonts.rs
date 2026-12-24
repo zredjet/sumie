@@ -433,6 +433,21 @@ fn bare_marks(out: &mut Vec<Case>) {
             out.push(Case::new(&format!("ヘブライ文字の合成（GPOS は{name}）"), &font, b"Hebr", true, text));
         }
     }
+    // `GPOS` に `hebr` の組がなければ、`GPOS` を当てない
+    for tag in [b"DFLT", b"latn", b"arab", b"hebr"] {
+        for feature in [b"mark", b"kern", b"liga"] {
+            for table in [vec![], vec![(1, KernPairs::Sorted(vec![(1, 2, -40), (2, 1, 25)]))]] {
+                let list = if feature == b"mark" { empty() } else { vec![pairs(&[(1, 2, -5)])] };
+                let gpos = Some(layout(&[tag], &[(feature, &[0])], list));
+                let name = [tag, feature].map(|t| str::from_utf8(t).unwrap()).join(" ");
+                let name = format!("ヘブライ文字の GPOS {name}{}", if table.is_empty() { "" } else { " と kern" });
+                let font = Spec { gdef: mark.clone(), gpos, kern: table, ..Spec::default() }.tables(letters(chars, 0));
+                for text in ["\u{5e9}\u{5b0}\u{5d0}\u{5b7}", "\u{5d0}\u{5bc}\u{5e9}"] {
+                    out.push(Case::new(&name, &font, b"Hebr", true, text));
+                }
+            }
+        }
+    }
     let boxes = [[50, 0, 250, 400], [40, -100, 280, 700], [10, 500, 90, 620], [20, -200, 120, -90], [60, 0, 90, 20]];
     for (script, [a, b, m, n, k]) in [
         (b"Arab", ['ب', 'ل', '\u{64b}', '\u{650}', '\u{651}']),

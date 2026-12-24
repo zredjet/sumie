@@ -218,7 +218,8 @@ fn run_shape_texts<'b>(
         let before = budget.work();
         let shaped = shaper.shape_text(docs, &input)?;
         out.work = budget.work().saturating_sub(before);
-        let seen = Seen { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
+        let seen =
+            SeenItem { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
         if let Some(what) = broken(set, &input, seen, &shaped, out) {
             return Ok(Check::Violation(what));
         }
@@ -356,7 +357,7 @@ fn run_shape_joined<'b>(
         let before = budget.work();
         let shaped = shaper.shape_whole(docs, &input, whole)?;
         out.work = budget.work().saturating_sub(before);
-        if let Some(what) = broken(set, &input, Seen { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
+        if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
             return Ok(Check::Violation(what));
         }
         let later = shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0);
@@ -428,7 +429,7 @@ fn longest_cluster(input: &TextInput<'_>) -> u64 {
 
 /// 組んだ字の範囲と、向き。
 #[derive(Clone, Copy)]
-struct Seen {
+struct SeenItem {
     chars: TextRange,
     rtl: bool,
 }
@@ -437,7 +438,7 @@ struct Seen {
 fn broken(
     set: &crate::FontSet,
     input: &TextInput<'_>,
-    seen: Seen,
+    seen: SeenItem,
     shaped: &ShapedText<'_>,
     out: &mut ShapeOutcome,
 ) -> Option<&'static str> {
