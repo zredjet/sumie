@@ -7,6 +7,7 @@ use sumie_testkit::chacha::ChaCha;
 use super::super::text::{PlanGlyph, PlanShape};
 use super::super::{CELLS_PER_EDGE, edges_box, item_bounds};
 use super::*;
+use crate::error::{Error, Resource, Stage};
 use crate::raster::{Edge, ONE, PixelBox};
 use crate::style::{ParseOptions, StyleDefaults};
 use crate::{FontKey, FontLimits, FontSet, FontSource, RenderLimits, Resources};
@@ -100,7 +101,7 @@ fn only_reachable_letters_make_shapes() {
     assert_eq!(plan.text.shapes.as_slice().len(), 4);
 }
 
-/// 字 1 つずつの歩きを払い、番号を付ける並べ替えの確保も見積もりに入る（描く所にかからない字だけの文書で見る）。
+/// 字 1 つずつの歩きを払い、字ごとの組の番号の確保も見積もりに入る（描く所にかからない字だけの文書で見る）。
 #[test]
 fn every_letter_is_paid_for() {
     let f = noto();
@@ -110,8 +111,79 @@ fn every_letter_is_paid_for() {
     };
     let ((few, fw), (many, mw)) = (of(100), of(20_100));
     assert!(many.work - few.work >= 20_000 * cost::GLYPH_MAKE && mw.work - fw.work >= 20_000 * cost::GLYPH_MAKE);
-    // 組の番号と、並べ替えの鍵とその一時の領域
-    assert!(mw.peak - fw.peak >= 20_000 * 24, "{} {}", fw.peak, mw.peak);
+    // 字ごとの組の番号
+    assert!(mw.peak - fw.peak >= 20_000 * 4, "{} {}", fw.peak, mw.peak);
+    assert!(many.peak_bytes - few.peak_bytes >= 20_000 * 4, "{} {}", few.peak_bytes, many.peak_bytes);
+}
+
+/// 見た目の違う文字が交互に続いても、同じ見た目の字の型は 1 度だけ作る（ふつうの面でも、局所の面を挟んでも）。
+#[test]
+fn looks_in_turn_share_shapes() {
+    let f = noto();
+    let looks = [
+        "stroke=\"red\"",
+        "stroke=\"red\" stroke-width=\"3\"",
+        "transform=\"rotate(20)\"",
+        "transform=\"rotate(20)\" filter=\"url(#b)\"",
+        "stroke=\"red\" stroke-dasharray=\"5 2\"",
+    ];
+    let of = |rounds: usize| {
+        let row = |i: usize| format!("<text y=\"40\" {}>ag</text>", looks[i % looks.len()]);
+        let rows: String = (0..rounds * looks.len()).map(row).collect();
+        let body = format!("<filter id=\"b\"><feGaussianBlur stdDeviation=\"1\"/></filter>{rows}");
+        let (_, tot, plan, _) = planned(&f, &body);
+        (tot.shapes, plan.text.shapes.as_slice().len(), tot.glyphs)
+    };
+    let ((shapes, made, one), (again, made_again, all)) = (of(1), of(5));
+    // 2 字ずつ、線が 3 つと、塗りが 3 つ（塗りの見た目は、線の値に依らない。回した局所の面の中は、同じ変形でも別に作る）
+    assert_eq!((shapes, made), (12, 12));
+    assert_eq!((again, made_again, all), (shapes, made, one * 5));
+}
+
+/// 計画だけが途中の文字を飛ばしても、作る型の数は見積もりの内。
+#[test]
+fn skipped_texts_do_not_add_shapes() {
+    let f = noto();
+    let mut r = ChaCha::from_u64(31);
+    let looks = ["", "stroke=\"red\"", "stroke=\"red\" stroke-width=\"3\"", "transform=\"scale(.9)\""];
+    // 色のない側・見えない塗りは、計画だけが飛ばす
+    let hidden = ["", "", "fill-opacity=\"0\"", "stroke-opacity=\"0\"", "fill-opacity=\"0\" stroke-opacity=\"0\""];
+    let mut fewer = 0;
+    for _ in 0..300 {
+        let body: String = (0..r.range(3, 9))
+            .map(|_| {
+                let (look, hide) = (looks[r.below(4) as usize], hidden[r.below(5) as usize]);
+                format!("<text y=\"40\" {look} {hide}>{}</text>", ["a", "g", "ag"][r.below(3) as usize])
+            })
+            .collect();
+        let (_, tot, plan, _) = planned(&f, &body);
+        let made = plan.text.shapes.as_slice().len() as u64;
+        assert!(made <= tot.shapes, "{made} > {}：{body}", tot.shapes);
+        fewer += u32::from(made < tot.shapes);
+    }
+    assert!(fewer > 50, "{fewer}");
+}
+
+/// 文字の分の手間は、計画の段の上限で払う：見積もりの段の手間の上限には当たらない。確保は、見積もりの段の上限で払う。
+#[test]
+fn letters_are_paid_from_the_plan_limits() {
+    let f = noto();
+    // 1 つずつ違う角度の札
+    let label = |i: u32| format!("<text y=\"40\" transform=\"rotate({i})\" stroke=\"red\">agRS</text>");
+    let t = tree_of(&f, &(0..60).map(label).collect::<String>());
+    let of = |limits: RenderLimits| t.estimate(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never);
+    let full = of(RenderLimits::DEFAULT).unwrap();
+    let small = 1 << 18;
+    assert!(full.plan.work > small * 8);
+    assert_eq!(of(RenderLimits { estimate_work: small, ..RenderLimits::DEFAULT }), Ok(full));
+    let refused = |limits| match of(limits) {
+        Err(Error::Limit(l)) => (l.resource, l.stage),
+        r => panic!("{r:?}"),
+    };
+    let plan_work = full.plan.work / 2;
+    assert_eq!(refused(RenderLimits { plan_work, ..RenderLimits::DEFAULT }), (Resource::Work, Stage::Plan));
+    let few = RenderLimits { estimate_bytes: 10_000, ..RenderLimits::DEFAULT };
+    assert_eq!(refused(few), (Resource::Memory, Stage::Estimate));
 }
 
 /// タイルを描く順が見積もりと計画で違っても、計画の作る型の数は見積もりの内。
@@ -182,10 +254,21 @@ fn regions_are_drawn_within_their_estimates() {
     let stops: String =
         (0..200).map(|i| format!("<stop offset=\"{}\" stop-color=\"#{:03x}\"/>", f64::from(i) / 200.0, i)).collect();
     let paint = format!("<radialGradient id=\"g\" color-interpolation=\"linearRGB\">{stops}</radialGradient>");
+    let clipped = |text: &str| {
+        format!("<clipPath id=\"c\"><path d=\"M0 0L90 9L70 90L5 60z\"/></clipPath><g clip-path=\"url(#c)\">{text}</g>")
+    };
+    // 斜めに並ぶ 2,000 字の、続きの箱の角（箱の中だが、どの字にもかからない）
+    let slant = format!("<text font-size=\".05\" y=\".1\" transform=\"rotate(45)\">{}</text>", "a".repeat(2_000));
     for (body, rect) in [
-        (format!("<text font-size=\"2\" y=\"4\">{}</text>", "a".repeat(60)), [80, 80, 1, 1]),
+        (slant, [35, 1, 1, 1]),
         (format!("<text font-size=\"2\" y=\"4 80\" stroke=\"red\">{}</text>", "a".repeat(3_000)), [80, 0, 9, 1]),
         (format!("{paint}<text x=\"-150\" y=\"300\" font-size=\"4000\" fill=\"url(#g)\">I</text>"), [0, 0, 90, 90]),
+        // 切り抜きの下の字（重ねる層の数だけ、行を直に掛ける）
+        (clipped(&format!("<text x=\"-150\" y=\"300\" font-size=\"4000\">{}</text>", "I".repeat(60))), [0, 0, 90, 90]),
+        (
+            clipped(&format!("<text font-size=\"9\" y=\"8\" letter-spacing=\"-4\">{}</text>", "a".repeat(900))),
+            [3, 2, 80, 9],
+        ),
         (format!("{paint}<text x=\"-3\" y=\"120\" font-size=\"250\" fill=\"url(#g)\">I</text>"), [25, 0, 12, 90]),
         (format!("{paint}<text x=\"-3\" y=\"120\" font-size=\"250\" fill=\"url(#g)\">I</text>"), [0, 0, 90, 90]),
     ] {
@@ -196,6 +279,42 @@ fn regions_are_drawn_within_their_estimates() {
         let drawn = plan.render_region(PixelRect { x, y, width, height }, &mut out, &Never);
         assert!(drawn.is_ok(), "{drawn:?}：{}", body.len());
     }
+}
+
+/// 局所の面の中身の箱は、字の絵（線と合成の太字で広がる分も）を含み、広すぎない。字の形がなければ空。
+#[test]
+fn ink_boxes_hold_the_letters() {
+    let f = noto();
+    let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+    let id = Transform::IDENTITY;
+    let of = |rest: &str| {
+        let t = tree_of(&f, &format!("<text x=\"25\" y=\"55\" {rest}</text>"));
+        let Some(n) = t.nodes.as_slice().first() else { return (PixelBox::EMPTY, PixelBox::EMPTY) };
+        let got = t.text_ink(n, &n.transform, &id, &b).unwrap();
+        // 絵のある画素の箱
+        let plan = t.plan(&OPEN, &Never).unwrap();
+        let mut px = vec![0u8; 90 * 90 * 4];
+        plan.render(&mut PixmapMut::new(&mut px, 90, 90, 360).unwrap(), &Never).unwrap();
+        let mut seen = PixelBox::EMPTY;
+        for (i, _) in px.as_chunks::<4>().0.iter().enumerate().filter(|(_, p)| p[3] > 0) {
+            let (x, y) = ((i % 90) as i64, (i / 90) as i64);
+            seen = seen.union(&PixelBox { x0: x, y0: y, x1: x + 1, y1: y + 1 });
+        }
+        (got, seen)
+    };
+    for rest in [
+        ">g",
+        "font-weight=\"bold\">g",
+        "font-weight=\"bold\" font-style=\"italic\">ag",
+        "stroke=\"red\" stroke-width=\"6\" stroke-linejoin=\"round\">g",
+        "font-size=\"20\" transform=\"translate(9 -9) scale(1.5 1)\">ag",
+    ] {
+        let (got, seen) = of(rest);
+        assert!(!seen.is_empty(), "{rest}");
+        let out = [seen.x0 - got.x0, seen.y0 - got.y0, got.x1 - seen.x1, got.y1 - seen.y1];
+        assert!(out.iter().all(|d| (0..=4).contains(d)), "{rest}：{got:?} {seen:?}");
+    }
+    assert!(of("> ").0.is_empty());
 }
 
 /// 上限の「描く節の数」は、文字では字の数で数える。

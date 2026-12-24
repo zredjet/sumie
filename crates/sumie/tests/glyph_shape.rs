@@ -122,7 +122,8 @@ fn shapes_have_the_pinned_bits() {
     assert_eq!(cubic.len(), 3);
     for (name, set, glyphs) in fonts().into_iter().map(|(name, set)| (name, set, (1..900).step_by(29))).chain(cubic) {
         for (n, glyph) in glyphs.enumerate() {
-            let size = [9.5, 16.0, 40.0, 256.0][n % 4];
+            // 傾けても寄せる大きさまで（合成の斜体は 248.35 px まで）
+            let size = [9.5, 16.0, 40.0, 248.0][n % 4];
             for (k, linear) in linears(size).into_iter().enumerate() {
                 let (slant, bold) = SYNTHS[(n / 4 + k) % 4];
                 let origin = [300.3 + 0.37 * f64::from(glyph), 200.7 - 0.61 * f64::from(glyph)];
@@ -136,7 +137,7 @@ fn shapes_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["0faf8b757eef9356", "13461dd07b469f2a"]);
+    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["780604096f741ecf", "ac6d34c05f770fd9"]);
 }
 
 fn number(rng: &mut ChaCha) -> f64 {

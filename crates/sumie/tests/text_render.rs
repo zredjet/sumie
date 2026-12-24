@@ -200,6 +200,8 @@ fn styled_letters_snap_too() {
         "stroke=\"#000\" stroke-dasharray=\"4 2\"",
         "font-weight=\"bold\"",
         "font-weight=\"bold\" font-style=\"italic\" stroke=\"red\"",
+        // 角の限りが大きくても、型の本当の大きさで決める
+        "stroke=\"#000\" stroke-width=\"2\" stroke-miterlimit=\"200000\"",
     ] {
         let base = draw(&f, &at(10.0, 60.0, rest));
         assert!(ink(&base) > 20.0, "{rest}");
@@ -221,6 +223,60 @@ fn repeated_letters_share_one_shape() {
         let (few, many) = (held(4), held(16));
         assert!(many > few && many - few <= 36 * 2 * 16 + 512, "{rest}：{few} → {many}");
     }
+}
+
+/// 寄せない大きな字も、寄せる字と同じ形（割り方だけが違う）：合成の太字と斜体の塗りと、細い線。境は、傾けたあとの大きさで 256 px。
+#[test]
+fn large_letters_keep_their_styles() {
+    let f = noto();
+    for (rest, limit) in [
+        ("font-weight=\"bold\"", 256.0),
+        ("font-style=\"italic\"", 248.35),
+        ("font-weight=\"bold\" font-style=\"italic\"", 248.35),
+        ("fill=\"none\" stroke=\"#000\" stroke-width=\".3\"", 256.0),
+        ("fill=\"none\" stroke=\"#000\" stroke-width=\".3\" font-style=\"italic\"", 248.35),
+    ] {
+        let of =
+            |size: f64, x: f64| draw(&f, &format!("<text x=\"{x}\" y=\"150\" font-size=\"{size}\" {rest}>a</text>"));
+        let (small, large) = (of(limit, 0.0), of(limit + 0.01, 0.0));
+        assert!(of(limit, 0.1) == small && of(limit + 0.01, 0.1) != large, "{rest}");
+        let off = (ink(&small) - ink(&large)).abs() / ink(&small);
+        // 1 画素より細い線は、寄せない字では図形の細い線の描き方になる
+        let (far, more) = if rest.contains("stroke") { (110, 0.15) } else { (72, 0.02) };
+        assert!(most(&small, &large) <= far && off < more, "{rest}：{} {off}", most(&small, &large));
+    }
+}
+
+/// `textLength` と `lengthAdjust="spacingAndGlyphs"` で伸ばした字は、線も同じだけ横に伸びる：横に伸ばす変形の字と同じ絵。
+#[test]
+fn stretched_letters_stretch_their_strokes() {
+    let f = noto();
+    for rest in [
+        "",
+        "stroke=\"red\" stroke-width=\"5\"",
+        "fill=\"none\" stroke=\"#000\" stroke-width=\"5\" stroke-dasharray=\"9 5\"",
+    ] {
+        // Noto Sans の「H」の送りは 741/1000 em
+        let long = 0.741 * 80.0 * 2.0;
+        let set = format!(
+            "<text x=\"10\" y=\"90\" font-size=\"80\" textLength=\"{long}\" lengthAdjust=\"spacingAndGlyphs\" {rest}>H</text>"
+        );
+        let turned = format!("<text transform=\"translate(10 90) scale(2 1)\" font-size=\"80\" {rest}>H</text>");
+        let plain = format!("<text x=\"10\" y=\"90\" font-size=\"80\" {rest}>H</text>");
+        let [set, turned, plain] = [set, turned, plain].map(|b| draw(&f, &b));
+        assert!(most(&set, &turned) <= 2 && most(&set, &plain) > 200, "{rest}：{}", most(&set, &turned));
+    }
+}
+
+/// かけらの始まりは、画面の 1/64 px に切り捨てる前に f32 に丸める：f64 の積の誤差で、1/4 px の境の字が隣の刻みへ動かない。
+#[test]
+fn places_are_rounded_before_they_are_cut() {
+    let f = noto();
+    // 44.375 × 1.4 = 62.125（刻みの境。f64 の積は、わずかに下）
+    let scaled = draw(&f, "<g transform=\"scale(1.4)\"><text x=\"44.375\" y=\"30\" font-size=\"20\">H</text></g>");
+    let of = |x: f64| draw(&f, &format!("<text x=\"{x}\" y=\"42\" font-size=\"28\">H</text>"));
+    let off = [62.25, 62.0].map(|x| most(&scaled, &of(x)));
+    assert!(off[0] <= 1 && off[1] > 8, "{off:?}");
 }
 
 /// 続く節の見た目（変形の線形の部分・線の太さ・角・端・破線）が違えば、同じ字でも型を使い回さない：2 つの文字の絵は、1 つずつ描いた
@@ -261,6 +317,37 @@ fn looks_do_not_share_shapes() {
     }
 }
 
+/// 同じ破線の並びを受け継ぐ文字でも、長さを解く文脈（破線の始まり・外の svg の大きさ・行の高さ・画面の単位の線）が違えば、型を使い回さない。
+#[test]
+fn shared_dashes_are_solved_for_each_text() {
+    let f = noto();
+    let whole = "width=\"160\" height=\"160\"";
+    for (dash, view, upper, lower) in [
+        ("9 5", [whole; 2], "", "stroke-dashoffset=\"4\""),
+        ("9 5", [whole; 2], "stroke-width=\"3\"", "stroke-width=\"6\" vector-effect=\"non-scaling-stroke\""),
+        ("5% 3%", [whole, "width=\"90\" height=\"60\""], "", ""),
+        ("5% 3%", ["width=\"160\" height=\"60\"", "width=\"90\" height=\"60\""], "", ""),
+        ("5% 3%", ["width=\"60\" height=\"160\"", "width=\"60\" height=\"90\""], "", ""),
+        ("1lh .5lh", [whole; 2], "style=\"line-height:.3\"", "style=\"line-height:.2\""),
+    ] {
+        let part = |k: usize, rest: &str| {
+            let text = format!("<text x=\"5\" y=\"30\" font-size=\"20\" {rest}>Mk</text>");
+            format!("<svg y=\"{}\" overflow=\"visible\" {}><g transform=\"scale(2)\">{text}</g></svg>", 80 * k, view[k])
+        };
+        let of = |parts: &str| {
+            draw(
+                &f,
+                &format!("<g fill=\"none\" stroke=\"#000\" stroke-width=\"3\" stroke-dasharray=\"{dash}\">{parts}</g>"),
+            )
+        };
+        let (a, b) = (part(0, upper), part(1, lower));
+        let [both, a, b] = [format!("{a}{b}"), a, b].map(|p| of(&p));
+        let half = SIDE * SIDE * 2;
+        assert!(both[..half] == a[..half] && both[half..] == b[half..], "{dash} {lower}");
+        assert!(ink(&a) > 50.0 && ink(&b) > 50.0 && a[..half] != b[half..], "{dash} {lower}");
+    }
+}
+
 /// 半透明の塗りや線は 1 字ずつ重なって濃くなり、`opacity` は文字の全体に 1 度だけ掛かる。
 #[test]
 fn overlapping_letters_darken_only_with_paint_opacity() {
@@ -280,23 +367,40 @@ fn overlapping_letters_darken_only_with_paint_opacity() {
     assert!(peak("fill-opacity=\".5\" stroke-opacity=\".5\" stroke=\"#000\" stroke-width=\"6\"", "20") >= 190);
 }
 
-/// 塗りの全部のあとに線の全部を重ねる（`paint-order` で逆）。
+/// かけらごとに、塗りの全部のあとに線の全部を重ねる（`paint-order` で逆）。
 #[test]
 fn strokes_lie_over_every_fill() {
     let f = noto();
-    let red = |rest: &str| {
+    // 1 本目の「I」の右の線と、それに重なる 2 本目の「I」の塗り。重なる所は、塗りの全部が先なら 1 本目の線の色、1 字ずつなら 2 本目の塗りの色
+    let mark = |place: &str, rest: &str| {
         let body = format!(
-            "<text x=\"20 34\" y=\"100\" font-size=\"90\" fill=\"#00f\" stroke=\"red\" stroke-width=\"10\" {rest}>II</text>"
+            "<text {place} y=\"155\" font-size=\"200\" fill=\"#00f\" stroke=\"red\" stroke-width=\"5\" {rest}>II</text>"
         );
-        draw(&f, &body).as_chunks::<4>().0.iter().filter(|p| p[0] > 250 && p[3] == 255).count()
+        let p = draw(&f, &body);
+        let row = p[100 * SIDE * 4..].as_chunks::<4>().0[..SIDE].to_vec();
+        // 左から、変わり目ごとの色
+        let mut out = String::new();
+        for px in row {
+            let c = match px {
+                [r, _, b, 255] if r > 250 && b < 5 => 'r',
+                [r, _, b, 255] if r < 5 && b > 250 => 'b',
+                _ => continue,
+            };
+            if !out.ends_with(c) {
+                out.push(c);
+            }
+        }
+        out
     };
-    let (over, under) = (red(""), red("style=\"paint-order:stroke\""));
-    assert!(over > under * 3 / 2 && under > 0, "{over} {under}");
-    // 寄せる塗りと、寄せない線（とがる角の限りが大きく、箱が大きすぎる）が混ざっても、順は同じ
-    let far = "stroke-miterlimit=\"100000\"";
-    assert!(red(far).abs_diff(over) * 20 < over, "{} {over}", red(far));
-    let far = "stroke-miterlimit=\"100000\" style=\"paint-order:stroke\"";
-    assert!(red(far).abs_diff(under) * 20 < under, "{} {under}", red(far));
+    // 1 つのかけら（字間で寄せる）は、塗りの全部のあとに線の全部。字ごとのかけらは、かけらごとに塗りと線（2 本目の塗りが 1 本目の線を隠す）
+    for (place, over, under) in
+        [("x=\"20\" letter-spacing=\"-58.8\"", "rbrbrbr", "rbr"), ("x=\"20 29\"", "rbrbr", "rbrbr")]
+    {
+        assert_eq!(mark(place, ""), over, "{place}");
+        assert_eq!(mark(place, "style=\"paint-order:stroke\""), under, "{place}");
+        // 破線でも、順は同じ
+        assert_eq!(mark(place, "stroke-dasharray=\"900 1\""), over, "{place}");
+    }
 }
 
 /// 細い線の墨は、太さに比例する（1 画素より細くても、本当の太さの外形を塗る）。
@@ -370,6 +474,15 @@ fn letters_look_the_same_in_every_place() {
                      </marker><path d=\"M0 0L0 1\" marker-start=\"url(#a)\"/>"
             ),
         ),
+        (
+            "marker の文脈の塗り",
+            0,
+            format!(
+                "<marker id=\"a\" markerUnits=\"userSpaceOnUse\" markerWidth=\"160\" markerHeight=\"160\">\
+                     <g fill=\"context-stroke\">{text}</g></marker><path d=\"M0 0L0 1\" stroke=\"#000\" \
+                     stroke-width=\".001\" marker-start=\"url(#a)\"/>"
+            ),
+        ),
         ("filter", 0, format!("<filter id=\"a\" {units} {boxed}><feOffset/></filter><g filter=\"url(#a)\">{text}</g>")),
         (
             "feImage",
@@ -384,6 +497,45 @@ fn letters_look_the_same_in_every_place() {
         let d = most(&base, &draw(&f, &body));
         assert!(d <= off, "{name}：{d}");
     }
+}
+
+/// marker の中の字は、塗りと線のどちらも、文脈の塗りと線で塗れる。
+#[test]
+fn letters_in_markers_take_the_context_paints() {
+    let f = noto();
+    let of = |fill: &str, stroke: &str| {
+        let text = format!("<text x=\"10\" y=\"60\" stroke-width=\"3\" fill=\"{fill}\" stroke=\"{stroke}\">Rag</text>");
+        draw(
+            &f,
+            &format!(
+                "<marker id=\"a\" markerUnits=\"userSpaceOnUse\" markerWidth=\"160\" markerHeight=\"160\">{text}</marker>\
+                 <path d=\"M0 0L0 1\" fill=\"#0a0\" stroke=\"#00f\" stroke-width=\".001\" marker-start=\"url(#a)\"/>"
+            ),
+        )
+    };
+    assert!(of("context-fill", "context-stroke") == of("#0a0", "#00f"));
+    assert!(of("context-stroke", "context-fill") == of("#00f", "#0a0"));
+    assert!(of("#0a0", "#00f") != of("#00f", "#0a0"));
+}
+
+/// 同じ pattern で塗る字が離れて続いても、どの字の所の絵もタイルに入る：1 字ずつの絵を足したものと同じ。
+#[test]
+fn tiles_cover_every_letter() {
+    let f = noto();
+    let of = |text: &str| {
+        draw(
+            &f,
+            &format!(
+                "<pattern id=\"p\" patternUnits=\"userSpaceOnUse\" width=\"400\" height=\"300\"><rect width=\"80\" \
+                 height=\"300\" fill=\"red\"/><rect x=\"80\" width=\"320\" height=\"300\" fill=\"#00f\"/></pattern>\
+                 <text y=\"60\" fill=\"url(#p)\" {text}</text>"
+            ),
+        )
+    };
+    let (both, left, right) = (of("x=\"5 120\">HI"), of("x=\"5\">H"), of("x=\"120\">I"));
+    let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
+    assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
+    assert!(right.as_chunks::<4>().0.contains(&[0, 0, 255, 255]));
 }
 
 /// 範囲の描画は、どこで切っても全体の切り出しと同じ。
@@ -471,16 +623,72 @@ fn synthetic_styles_reach_the_stroke() {
         ink(&line("stroke-width=\"2\" font-weight=\"bold\"")),
     );
     assert!(bold > thin * 1.8 && bold < wide * 1.2, "{thin} {bold} {wide}");
-    let slanted = "font-style=\"italic\"";
-    let fill = draw(&f, &format!("<text x=\"20\" y=\"110\" font-size=\"100\" {slanted}>I</text>"));
-    // 塗りの縁（α が半ば）の画素は、2 px の線がほとんど覆う
-    let edge = line(&format!("stroke-width=\"3\" {slanted}"));
-    let (mut on, mut all) = (0, 0);
-    for (a, e) in alpha(&fill).into_iter().zip(alpha(&edge)) {
-        if (64..192).contains(&a) {
-            all += 1;
-            on += u32::from(e > 200);
+    // 塗りの縁（α が半ば）の画素は、線がほとんど覆う（寄せる字・破線を通る字・256 px を超える寄せない字）
+    for (size, rest) in [
+        (100, "stroke-width=\"3\""),
+        (100, "stroke-width=\"3\" stroke-dasharray=\"40 .01\""),
+        (300, "stroke-width=\"3\""),
+    ] {
+        let of = |rest: &str| {
+            draw(&f, &format!("<text x=\"20\" y=\"150\" font-size=\"{size}\" font-style=\"italic\" {rest}>I</text>"))
+        };
+        let (fill, edge) = (of(""), of(&format!("fill=\"none\" stroke=\"#000\" {rest}")));
+        let (mut on, mut all) = (0, 0);
+        for (a, e) in alpha(&fill).into_iter().zip(alpha(&edge)) {
+            if (64..192).contains(&a) {
+                all += 1;
+                on += u32::from(e > 200);
+            }
         }
+        assert!(all > 100 && on * 10 >= all * 9, "{size} {rest}：{on} / {all}");
     }
-    assert!(all > 100 && on * 10 >= all * 9, "{on} / {all}");
+}
+
+/// 曲がりの半径より太い線は、丸い所の中に穴を残し、角のある所は中まで塗る（図形の線と同じ。ADR-99 (2)）。寄せる字でも寄せない字でも、
+/// 同じ輪郭の図形の線と穴の大きさが揃う。
+#[test]
+fn thick_strokes_leave_holes_in_round_parts() {
+    let f = noto();
+    for size in [60, 250, 260] {
+        // 真ん中の画素：Noto Sans の「.」は丸、「l」は縦の棒
+        let middle = |c: char, by: f64| {
+            let (w, y) = (by * f64::from(size), 80.0 + f64::from(size) * if c == '.' { 0.06 } else { 0.35 });
+            let text = format!(
+                "<text x=\"80\" y=\"{y}\" font-size=\"{size}\" text-anchor=\"middle\" fill=\"none\" stroke=\"#000\" \
+                 stroke-width=\"{w}\">{c}</text>"
+            );
+            alpha(&draw(&f, &text))[80 * SIDE + 80]
+        };
+        // 太さの半分（0.15 em）は、点の半径（約 0.065 em）より大きい：裏返った縁の内側に穴が残る
+        assert_eq!((middle('.', 0.3), middle('l', 0.3)), (0, 255), "{size}");
+    }
+}
+
+/// 合成の太字の線：256 px までは太字の幅だけ太い 1 本、超えれば、太らせた輪郭の 3 本（元と両側）に書いた太さで引く。
+#[test]
+fn large_bold_strokes_follow_three_outlines() {
+    let f = noto();
+    let of = |size: i32, x: i32, rest: &str| {
+        draw(
+            &f,
+            &format!(
+                "<text x=\"{x}\" y=\"180\" font-size=\"{size}\" font-weight=\"bold\" fill=\"none\" stroke=\"#000\" {rest}>I</text>"
+            ),
+        )
+    };
+    // 縦の棒を横に切った、墨の続きの数
+    let runs = |p: &[u8]| {
+        let row = &alpha(p)[90 * SIDE..91 * SIDE];
+        row.iter().zip(row.iter().skip(1)).filter(|&(&a, &b)| a < 32 && b >= 32).count()
+    };
+    assert_eq!((runs(&of(250, 20, "")), runs(&of(300, 20, ""))), (2, 6));
+    assert_eq!(runs(&of(300, 20, "stroke-dasharray=\"400 1\"")), 6);
+    // 元の輪郭がキャンバスの外でも、外側の輪郭の線は届く
+    let whole = of(300, 60, "stroke-linejoin=\"round\"");
+    let edge = alpha(&whole)[90 * SIDE..91 * SIDE].iter().position(|&a| a > 0).unwrap();
+    let far = of(300, 60 + (SIDE - edge) as i32 - 3, "stroke-linejoin=\"round\"");
+    let (a, b) = (alpha(&whole), alpha(&far));
+    let dx = SIDE - edge - 3;
+    let off = (0..SIDE * SIDE).filter(|i| i % SIDE >= dx).map(|i| (a[i - dx] - b[i]).abs()).max();
+    assert!(off <= Some(4) && ink(&far) > 50.0, "{edge} {off:?} {}", ink(&far));
 }

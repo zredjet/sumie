@@ -2755,8 +2755,10 @@ impl Tree {
             return Err(Error::limit(Resource::RenderNodes, nodes, lim.render_nodes, Stage::Estimate));
         }
         let budget = Budget::new(Stage::Estimate, lim.estimate_work, lim.estimate_bytes, cancel);
-        let r = self.estimate_body(opts, q, Area::canvas(px), &budget);
-        *watch = crate::doc::Watch::of(&budget);
+        // 文字の分の手間は、計画の段の上限で払う（`plan::text` の頭。ADR-263 (4) と同じ考え）
+        let texts = Budget::new(Stage::Plan, lim.plan_work, lim.estimate_bytes, cancel);
+        let r = self.estimate_body(opts, q, Area::canvas(px), &budget, &texts);
+        *watch = crate::doc::Watch::of(&budget).beside(&crate::doc::Watch::of(&texts));
         let (est, tot) = r?;
         Ok((est, px, tot))
     }
@@ -2768,7 +2770,7 @@ impl Tree {
         scale: f64,
         q: Quality,
         main: Area,
-        budget: &Budget<'_>,
+        (budget, texts): (&Budget<'_>, &Budget<'_>),
         tot: &mut Totals,
     ) -> Result<EstTables, Error> {
         let est_budget = budget_ref(budget);
@@ -2777,7 +2779,7 @@ impl Tree {
             keys: SortedMap::new(est_budget),
             tiles: MVec::new(est_budget),
             levels: SortedMap::new(est_budget),
-            text: text::EstText::new(self, tot, est_budget)?,
+            text: text::EstText::new(self, tot, budget_ref(texts))?,
         };
         // filter の幾何の一時の置き場の容量（層のプリミティブと入力の数の最大。M4 の単位 D2・E1d）
         let fx_caps = fx::fx_caps(self, est_budget)?;
@@ -2872,7 +2874,7 @@ impl Tree {
         Ok(EstTables { tile_px, tile_peak, tile_tables, est_tables, level_px, level_peak, level_tables })
     }
 
-    /// 見積もりの本体（`budget` は見積もりの段のもの。`main` は描く木の描く先の箱：公開の道はキャンバスの全体。試験は合成した
+    /// 見積もりの本体（`budget` は見積もりの段のもの、`texts` は文字の分を払うもの。`main` は描く木の描く先の箱：公開の道はキャンバスの全体。試験は合成した
     /// 要る範囲を渡す。ADR-204）。全体を描く段の見積もり（出力を透明にする手間・行の置き場・背景）は要る範囲の全体を描く分で、
     /// 要る範囲に含まれる範囲の見積もりはそれを超えない（FR-OUT-06）。
     fn estimate_body(
@@ -2881,12 +2883,13 @@ impl Tree {
         q: Quality,
         main: Area,
         budget: &Budget<'_>,
+        texts: &Budget<'_>,
     ) -> Result<(RenderEstimate, Totals), Error> {
         let scale = opts.scale;
         let lim = &opts.limits;
         let mut tot = Totals::default();
         let EstTables { tile_px, tile_peak, tile_tables, est_tables, level_px, level_peak, level_tables } =
-            self.est_jobs(scale, q, main, budget, &mut tot)?;
+            self.est_jobs(scale, q, main, (budget, texts), &mut tot)?;
         let n_levels = tot.levels;
         // 描く節の数（pattern のタイルの中身の描き直しを含む。見積もりのタイル ⊇ 計画のタイル。requirements.md の上限の
         // 「描く節の数」。ADR-150）
@@ -3196,7 +3199,7 @@ impl Tree {
         let Some(n) = nodes.get(op.a as usize) else { return Ok(()) };
         tot.drawn = tot.drawn.saturating_add(self.drawn_count(n));
         if n.shape == SHAPE_GLYPHS {
-            return self.est_text(op, n, st, open, q, budget, tot, et);
+            return self.est_text(op, n, st, open, q, tot, et);
         }
         let b = bound_node(self, n, &frame, area, q, budget)?;
         let t_node = drawable(n, &frame);

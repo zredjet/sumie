@@ -6,13 +6,17 @@
 //! - 寄せない字（256 px を超える字・箱からはみ出す字）は、字ごとに、図形と同じふつうの項目にする
 //! - 塗りと線の順は、かけら（[`crate::tree::text::GlyphPiece`]）ごとに、塗りの全部 → 線の全部（`paint-order` で逆にもなる）
 //! - 文字の線は、描く太さが 1 画素以下でも、細い線の描き方（ADR-183）でなく本当の太さの外形を塗り、頂点の縦を 1/4 画素に四捨五入する
-//!   （Chrome と同じ。寄せない字は図形と同じ）。合成の太字の字の線は、太らせる前の輪郭に、線の太さと太字の幅の和の太さで引く
+//!   （Chrome と同じ。寄せない字は図形と同じ）。合成の太字の字の線は、寄せる字なら太らせる前の輪郭に、線の太さと太字の
+//!   幅の和の太さで引き、寄せない字なら、太らせる前の輪郭と、外と内へ広げた輪郭の 3 本に、書いた太さで引く（[`GlyphShape::outline`]）
 //! - 見積もりは、計画と同じ歩き（[`walk_text`]）で同じ型を作って数え、辺は捨てる。閉じた式では、字形ごと・線ごとの点の数を小さく抑えられない。
-//!   見積もり自身の手間と確保は、見積もりの段の上限が守る
-//! - 型の覚えは、塗りと線のそれぞれに、直前の見た目（変形の線形の部分と、線の太さなど）の 1 代だけ。計画の要る範囲は見積もりより狭い
-//!   ことがあるが、通る節の並びの一部だけを通っても、作る型は増えない（たくさん覚える表は、捨てる順でこれが崩れる）
+//!   見積もり自身の確保は、見積もりの段の上限が守る
+//! - 型の覚えは、1 つの仕事（描く木・タイル）の間、捨てない：見た目（節の変形の線形の部分と、線の太さなど）・輪郭・線形の変形の組に、前もって
+//!   番号を付け（木だけで決まる。[`Bench::prepare`]）、組ごとに覚える。計画は見積もりの歩く節の一部だけを通ることがあるが、捨てる順がないので、
+//!   作る型は見積もりより増えない
+//! - 見積もりの、文字の分の手間は、計画の段の上限（`plan_work`）で払う：計画と同じ仕事なので、見積もりの段の上限で払うと、計画できる文書を
+//!   見積もりだけで断る（木を作る段の見積もりと同じ。ADR-263 (4)）。確保は見積もりの段の上限のまま
 
-use super::glyph::{self, GlyphShape, Grid};
+use super::glyph::{self, GlyphShape, Grid, RingPath};
 use super::{
     Area, DrawFrame, DrawItem, EdgeSink, EstAt, EstLayer, EstTiles, HAIR_SEGMENT, HAIR_STEP, ITEM_CLIP_PAINT,
     ITEM_PAINT, NO_SHADER, PlanAt, PlanCx, PlanLayer, Quality, RULE_GLYPHS, RULE_HAIR, SHADER_WORK, Settled,
@@ -21,16 +25,19 @@ use super::{
     shader_cost, stroke_edges, stroke_mode,
 };
 use crate::budget::Budget;
-use crate::error::Error;
+use crate::error::{Error, LimitError, Resource, Stage};
 use crate::geom::flatten::BOX;
 use crate::geom::stroke::PolyBuf;
 use crate::geom::{PathRef, Point, Rect, Transform};
 use crate::math;
-use crate::mem::{Frozen, MVec, Plain, stable_sort};
+use crate::mem::{Frozen, Interner, MVec, Plain, lower_bound, stable_sort};
 use crate::raster::{Edge, ONE, PixelBox, floor_div};
 use crate::text::GlyphItem;
 use crate::tree::text::{OutlineRec, PieceItem};
-use crate::tree::{HAS_FILL, HAS_STROKE, OP_CLIP_PAINT, OP_PAINT, Op, PAINT_FIRST, PAINT_SECOND, PathNode, Tree};
+use crate::tree::{
+    HAS_FILL, HAS_STROKE, HAS_VP, OP_CLIP_PAINT, OP_PAINT, Op, PAINT_FIRST, PAINT_SECOND, PATH_LENGTH_ZERO, PathNode,
+    Tree,
+};
 
 /// 字の型 1 つ：原点に置いた字形（塗りか線）の辺。
 #[repr(C)]
@@ -83,6 +90,15 @@ impl PlanShape {
             x1: floor(x1, x).saturating_add(1),
             y1: floor(y1.saturating_add(ONE - 1), y),
         }
+    }
+
+    /// 辺の本当の箱（描く座標。型の原点が 0。辺がなければ空）。
+    fn frame(&self) -> Rect {
+        if self.edges[1] == 0 {
+            return Rect::EMPTY;
+        }
+        let [x0, y0, x1, y1] = self.span.map(|v| f64::from(v) / ONE as f64);
+        Rect { x0, y0, x1, y1 }
     }
 
     /// 置いた型 1 つを、画素の箱 `b` の中に描く手間の上限（[`GLYPH_DRAW`] のほか。塗る画素ごとの被覆と塗りの色は別。空の箱は 0）。
@@ -156,13 +172,13 @@ pub(super) fn held_text(glyphs: u64, shapes: u64) -> u64 {
         .saturating_add(shapes.saturating_mul(size_of::<PlanShape>() as u64))
 }
 
-/// 組（輪郭と線形の変形）1 つの、塗りか線の覚え。
+/// 組（見た目・輪郭・線形の変形）1 つの覚え。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Case {
     /// 型の箱（描く座標。字の原点が 0）
     frame: Rect,
-    /// 覚えたときの代（[`Epoch::no`]。今の代と違えば、覚えは使えない）
+    /// 覚えたときの代（[`Look::epoch`]。今の代と違えば、覚えは使えない）
     epoch: u32,
     /// 型の番号（まだ作っていなければ [`UNMADE`]）
     shape: u32,
@@ -175,7 +191,7 @@ impl Plain for Case {}
 
 const UNMADE: u32 = u32::MAX;
 
-/// 組 1 つの、塗りと線の覚え。
+/// 組 1 つの覚え（描く先が、ふつうの面・局所の面）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Cases([Case; 2]);
@@ -204,45 +220,133 @@ fn grid_from(code: u32) -> Option<Grid> {
     }
 }
 
-/// 見た目の代：型を使い回せる、続く節の並びの番号と、その見た目のビット。
+/// 見た目（節の変形の線形の部分と、線なら太さ・角・端・破線）1 つの、描く先（ふつうの面・局所の面）ごとの代。
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
-struct Epoch {
-    no: u32,
-    key: Option<[u64; 15]>,
+struct Look {
+    /// 代の番号（0 はまだない）と、その仕事の番号
+    epoch: u32,
+    job: u32,
+    /// その代の、描く座標への変形の線形の部分
+    linear: [f64; 4],
 }
 
-impl Epoch {
-    const START: Epoch = Epoch { no: 0, key: None };
+impl Plain for Look {}
 
-    fn renew(&mut self, key: [u64; 15], b: &Budget<'_>) -> Result<(), Error> {
-        if self.key != Some(key) {
-            self.no = self.no.checked_add(1).ok_or_else(|| b.too_large())?;
-            self.key = Some(key);
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct Looks([Look; 2]);
+
+impl Plain for Looks {}
+
+/// 字形の並びの節 1 つの、塗りと線の、見た目の番号（[`NO_LOOK`] は描かない側）と、組の番号の並び（[`Bench::slots`]）の始め。
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+struct TextSlots {
+    node: u32,
+    looks: [u32; 2],
+    slots: [u32; 2],
+}
+
+impl Plain for TextSlots {}
+
+const NO_LOOK: u32 = u32::MAX;
+
+/// 数の、上と下の 32 ビット。
+fn halves(v: f64) -> [u32; 2] {
+    let b = v.to_bits();
+    [(b >> 32) as u32, b as u32]
+}
+
+/// 節の見た目の鍵（語の並び。`dashes` は破線の並びの番号）。
+fn look_key(n: &PathNode, side: usize, dashes: u32) -> ([u32; 30], usize) {
+    let mut key = [0u32; 30];
+    let mut at = key.iter_mut();
+    let mut put = |v: [u32; 2]| {
+        for x in v {
+            if let Some(k) = at.next() {
+                *k = x;
+            }
         }
-        Ok(())
+    };
+    let t = &n.transform;
+    for v in [t.a, t.b, t.c, t.d] {
+        put(halves(v));
+    }
+    if side == 0 {
+        return (key, 8);
+    }
+    put(halves(n.stroke_width));
+    put(halves(n.miter_limit));
+    put([u32::from(n.cap), u32::from(n.join)]);
+    if n.dashes[1] == 0 {
+        return (key, 14);
+    }
+    // 破線の長さを解く文脈は、破線があるときだけ効く
+    put([dashes, n.pad]);
+    for v in [n.dash_offset, n.path_length, n.font_size, n.line_height, n.viewport[0], n.viewport[1]] {
+        put(halves(v));
+    }
+    put([u32::from(n.flags & (HAS_VP | PATH_LENGTH_ZERO)), 0]);
+    (key, 30)
+}
+
+/// 破線の並びに番号を付ける表：同じ中身の並びは、置き場が違っても（要素ごとに書いた属性）同じ番号。
+struct DashKeys<'b> {
+    /// 置き場の範囲と、その並びの番号（同じ範囲の中身は 1 度だけ読む）
+    spans: Interner<'b, u32>,
+    of_span: MVec<'b, u32>,
+    lists: Interner<'b, u32>,
+    words: MVec<'b, u32>,
+}
+
+impl<'b> DashKeys<'b> {
+    fn new(b: &'b Budget<'b>) -> DashKeys<'b> {
+        DashKeys { spans: Interner::new(b), of_span: MVec::new(b), lists: Interner::new(b), words: MVec::new(b) }
+    }
+
+    fn number(&mut self, tree: &Tree, n: &PathNode, b: &Budget<'_>) -> Result<u32, Error> {
+        let (span, first) = self.spans.number(&n.dashes)?;
+        if first {
+            self.words.clear();
+            for l in tree.dash_list(n) {
+                b.spend(cost::OP_STEP)?;
+                for w in halves(l.value) {
+                    self.words.push(w)?;
+                }
+                self.words.push(l.unit as u32)?;
+            }
+            let no = self.lists.number(self.words.as_slice())?.0;
+            self.of_span.push(no)?;
+        }
+        Ok(self.of_span.get(span as usize).copied().unwrap_or(0))
+    }
+
+    fn counted_bytes(&self) -> u64 {
+        self.spans
+            .counted_bytes()
+            .saturating_add(self.of_span.counted_bytes())
+            .saturating_add(self.lists.counted_bytes())
+            .saturating_add(self.words.counted_bytes())
     }
 }
 
-/// 組の番号を付ける並べ替えの要素。
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-struct PairKey {
-    outline: u32,
-    linear: u32,
-    at: u32,
-}
-
-impl Plain for PairKey {}
-
 /// 字の型を作る所（見積もりと計画が同じに使う）。
 pub(super) struct Bench<'b> {
-    /// 字形の項目（[`crate::tree::text::TextParts::glyphs`]）ごとの、組の番号
-    pairs: MVec<'b, u32>,
+    /// 字形の並びの節（木の節の番号の順）
+    texts: MVec<'b, TextSlots>,
+    /// 見た目と字形の並びの組ごとに続く、字ごとの組の番号
+    slots: MVec<'b, u32>,
+    looks: MVec<'b, Looks>,
     cases: MVec<'b, Cases>,
     pub(super) shapes: MVec<'b, PlanShape>,
-    /// 塗りと線の代
-    epochs: [Epoch; 2],
-    /// 線を引く輪郭の座標（傾けて、文字の大きさを掛けたもの）
+    /// いまの仕事の番号と、配った代の数
+    job: u32,
+    epochs: u32,
+    /// 番号を付ける間だけ使った表の量
+    numbering: u64,
+    /// 線を引く輪郭（傾けて、文字の大きさを掛けたもの。命令は、合成の太字の縁を足すときだけ使う）
+    verbs: MVec<'b, u8>,
     coords: MVec<'b, f64>,
     /// 型の辺を捨てるか（見積もり）と、捨てた数
     drop_edges: bool,
@@ -254,10 +358,15 @@ pub(super) struct Bench<'b> {
 impl<'b> Bench<'b> {
     pub(super) fn new(b: &'b Budget<'b>) -> Bench<'b> {
         Bench {
-            pairs: MVec::new(b),
+            texts: MVec::new(b),
+            slots: MVec::new(b),
+            looks: MVec::new(b),
             cases: MVec::new(b),
             shapes: MVec::new(b),
-            epochs: [Epoch::START; 2],
+            job: 0,
+            epochs: 0,
+            numbering: 0,
+            verbs: MVec::new(b),
             coords: MVec::new(b),
             drop_edges: true,
             dropped: 0,
@@ -265,78 +374,111 @@ impl<'b> Bench<'b> {
         }
     }
 
-    /// 木の字形の項目の組に番号を付ける（文字のない木では何も取らない）。`shapes` は型の表の容量（計画。見積もりは伸ばし、辺を捨てる）。
+    /// 木の字形の並びの節の、見た目と組に番号を付ける（文字のない木では何も取らない）。`shapes` は型の表の容量（計画。見積もりは伸ばし、
+    /// 辺を捨てる）。
+    ///
+    /// 番号は木だけで決まり、見積もりと計画で同じ（描く順や、計画だけが飛ばす字に依らない）。
     #[inline(never)]
     pub(super) fn prepare(&mut self, tree: &Tree, shapes: Option<u64>, b: &'b Budget<'b>) -> Result<(), Error> {
         self.drop_edges = shapes.is_none();
-        let items = tree.text.glyphs.as_slice();
-        if items.is_empty() {
+        if tree.text.glyphs.is_empty() {
             return Ok(());
         }
         if let Some(n) = shapes {
             self.shapes = MVec::with_capacity(b, usize::try_from(n).map_err(|_| b.too_large())?)?;
         }
-        let mut keys: MVec<'_, PairKey> = MVec::with_capacity(b, items.len())?;
-        for (i, g) in items.iter().enumerate() {
-            let at = u32::try_from(i).map_err(|_| b.too_large())?;
-            keys.push(PairKey { outline: g.outline.0, linear: g.linear.0, at })?;
-        }
-        stable_sort(b, keys.as_mut_slice(), |x, y| (x.outline, x.linear) < (y.outline, y.linear))?;
-        self.pairs = MVec::with_capacity(b, items.len())?;
-        self.pairs.resize_to(items.len(), 0)?;
-        let mut last = None;
-        for k in keys.as_slice() {
+        let number = |n: usize| u32::try_from(n).map_err(|_| b.too_large());
+        let mut keys: Interner<'_, u32> = Interner::new(b);
+        let mut runs: Interner<'_, u32> = Interner::new(b);
+        let mut starts: MVec<'_, u32> = MVec::new(b);
+        let mut pairs: Interner<'_, u32> = Interner::new(b);
+        let mut dashes = DashKeys::new(b);
+        for (i, n) in tree.nodes.as_slice().iter().enumerate() {
             b.spend(cost::OP_STEP)?;
-            if last != Some((k.outline, k.linear)) {
-                self.cases.push(Cases::NEW)?;
-                last = Some((k.outline, k.linear));
+            let Some(run) = tree.glyph_run(n) else { continue };
+            let mut at = TextSlots { node: number(i)?, looks: [NO_LOOK; 2], slots: [0; 2] };
+            for (side, (look, slots)) in at.looks.iter_mut().zip(&mut at.slots).enumerate() {
+                if n.flags & if side == 0 { HAS_FILL } else { HAS_STROKE } == 0 {
+                    continue;
+                }
+                b.spend(cost::OP_STEP.saturating_mul(4))?;
+                let dash = if side == 1 && n.dashes[1] != 0 { dashes.number(tree, n, b)? } else { 0 };
+                let (key, len) = look_key(n, side, dash);
+                let (no, new) = keys.number(key.get(..len).unwrap_or(&[]))?;
+                if new {
+                    self.looks.push(Looks([Look { epoch: 0, job: 0, linear: [0.0; 4] }; 2]))?;
+                }
+                *look = no;
+                // 同じ見た目の、同じ字形の並び（`use` の写し）は 1 度だけ
+                let (r, new) = runs.number(&[no, n.verbs[0], n.verbs[1]])?;
+                if new {
+                    starts.push(number(self.slots.len())?)?;
+                    for g in run.glyphs {
+                        let (pair, new) = pairs.number(&[no, g.outline.0, g.linear.0])?;
+                        if new {
+                            self.cases.push(Cases::NEW)?;
+                        }
+                        self.slots.push(pair)?;
+                    }
+                }
+                *slots = starts.get(r as usize).copied().unwrap_or(0);
             }
-            let no = u32::try_from(self.cases.len().saturating_sub(1)).map_err(|_| b.too_large())?;
-            if let Some(p) = self.pairs.get_mut(k.at as usize) {
-                *p = no;
-            }
+            self.texts.push(at)?;
         }
+        self.numbering = [
+            keys.counted_bytes(),
+            runs.counted_bytes(),
+            starts.counted_bytes(),
+            pairs.counted_bytes(),
+            dashes.counted_bytes(),
+        ]
+        .iter()
+        .fold(0u64, |a, &b| a.saturating_add(b));
         Ok(())
     }
 
     /// 仕事（描く木・タイル）の始め：前の仕事の型を使わない（タイルを描く順は見積もりと計画で違いうる）。
     pub(super) fn start_job(&mut self) {
-        for e in &mut self.epochs {
-            e.key = None;
-        }
+        self.job = self.job.saturating_add(1);
     }
 
-    /// 節の見た目に入る（前の節と同じなら、型を使い回す）。
-    fn enter_look(&mut self, look: &TextLook<'_>, b: &Budget<'_>) -> Result<(), Error> {
-        b.spend(cost::OP_STEP.saturating_mul(4))?;
-        let (t, n) = (&look.t, look.n);
-        let bits = |v: f64| v.to_bits();
-        let two = |a: u32, b: u32| (u64::from(a) << 32) | u64::from(b);
-        let [ka, kb, kc, kd] = [t.a, t.b, t.c, t.d].map(bits);
-        let [fill, stroke] = &mut self.epochs;
-        fill.renew([ka, kb, kc, kd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], b)?;
-        if n.flags & HAS_STROKE == 0 {
-            return Ok(());
+    /// 節の見た目に入る：同じ仕事で同じ見た目の節を描いていれば、その型を使い回す。計画の歩く節は見積もりの一部なので、覚えを途中で
+    /// 捨てなければ、作る型は見積もりより増えない（使った順で捨てる覚えは、途中の節が抜けるとこれが崩れる）。局所の面（filter）と marker の中は、
+    /// 同じ見た目でも描く先の変形が変わりうるので、変われば代を改める。
+    fn enter_look(&mut self, look: &TextLook<'_>, b: &Budget<'_>) -> Result<Entered, Error> {
+        b.spend(cost::OP_STEP.saturating_mul(4).saturating_add(cost::search(self.texts.len() as u64)))?;
+        let i = lower_bound(self.texts.as_slice(), |t| t.node < look.node);
+        let mut out = Entered { place: usize::from(look.frame.local), epochs: [0; 2], slots: [0; 2] };
+        let Some(at) = self.texts.get(i).filter(|t| t.node == look.node) else { return Ok(out) };
+        let linear = [look.t.a, look.t.b, look.t.c, look.t.d];
+        for ((&no, &start), (epoch, slot)) in
+            at.looks.iter().zip(&at.slots).zip(out.epochs.iter_mut().zip(&mut out.slots))
+        {
+            let Some(l) = self.looks.get_mut(no as usize).and_then(|l| l.0.get_mut(out.place)) else { continue };
+            if l.epoch == 0 || l.job != self.job || l.linear.map(f64::to_bits) != linear.map(f64::to_bits) {
+                self.epochs = self.epochs.checked_add(1).ok_or_else(|| b.too_large())?;
+                *l = Look { epoch: self.epochs, job: self.job, linear };
+            }
+            (*epoch, *slot) = (l.epoch, start as usize);
         }
-        let (width, miter) = (bits(n.stroke_width), bits(n.miter_limit));
-        let ends = two(u32::from(n.cap), u32::from(n.join));
-        // 破線の長さを解く文脈は、破線があるときだけ効く
-        let [list, offset, unit, font, height, vw, vh, how] = if n.dashes[1] == 0 {
-            [0; 8]
-        } else {
-            let v = [n.dash_offset, n.path_length, n.font_size, n.line_height, n.viewport[0], n.viewport[1]].map(bits);
-            let [offset, unit, font, height, vw, vh] = v;
-            [two(n.dashes[0], n.dashes[1]), offset, unit, font, height, vw, vh, two(u32::from(n.flags), n.pad)]
-        };
-        let line = [ka, kb, kc, kd, width, miter, ends, list, offset, unit, font, height, vw, vh, how];
-        stroke.renew(line, b)
+        Ok(out)
     }
+}
+
+/// 入った節（[`Bench::enter_look`]）：描く先（ふつうの面が 0・局所の面が 1）と、塗りと線の、代と組の番号の並びの始め。
+#[derive(Debug, Clone, Copy)]
+struct Entered {
+    place: usize,
+    epochs: [u32; 2],
+    slots: [usize; 2],
 }
 
 /// 描く字形の並びの節 1 つ（描く先の座標系への変形 `t`・描く先の枠と箱）。
 struct TextLook<'t> {
     tree: &'t Tree,
     n: &'t PathNode,
+    /// 木の節の番号
+    node: u32,
     t: Transform,
     frame: DrawFrame,
     area: Area,
@@ -390,13 +532,13 @@ fn em_ratio(v: i32) -> f64 {
 }
 
 impl Letter<'_> {
-    /// 字の線（`at` は寄せない字の原点。`None` は型：いつも外形を塗る）。
+    /// 字の線（`at` は寄せない字の原点。`None` は型：いつも外形を塗る）。型の、合成の太字の線は、太字の幅だけ太い 1 本。寄せない字は、
+    /// 太らせた輪郭のそれぞれに、書いた太さで引く（[`GlyphShape::outline`]）。
     fn nib(&self, look: &TextLook<'_>, at: Option<Point>) -> Nib {
         let k = self.size;
         let o = at.unwrap_or(Point::new(0.0, 0.0));
         let map = Transform { a: self.l.a / k, b: self.l.b / k, c: self.l.c / k, d: self.l.d / k, e: o.x, f: o.y };
-        // 合成の太字は、太字の幅だけ太い線にする
-        let bold = math::max(em_ratio(self.rec.synth.bold), 0.0) * k;
+        let bold = if at.is_some() { 0.0 } else { math::max(em_ratio(self.rec.synth.bold), 0.0) * k };
         let n = PathNode { stroke_width: look.n.stroke_width + bold, ..*look.n };
         let mode = match at {
             Some(_) => stroke_mode(&n, &map, &look.frame),
@@ -417,10 +559,10 @@ impl Letter<'_> {
 }
 
 impl<'b> Bench<'b> {
-    /// 字形の項目 `at` 番の `g` の、塗り（`side` 0）か線（1）を作る（型があれば使い回す）。
+    /// 節の `at` 番目の字 `g` の、塗り（`side` 0）か線（1）を作る（型があれば使い回す）。
     fn make_glyph(
         &mut self,
-        look: &TextLook<'_>,
+        (look, entered): (&TextLook<'_>, &Entered),
         side: usize,
         (at, g): (usize, &GlyphItem),
         cut: &mut Cut<'_, 'b>,
@@ -439,9 +581,11 @@ impl<'b> Bench<'b> {
             return Ok(Made::Nothing);
         }
         let letter = Letter { rec, path, l, size };
-        let pair = self.pairs.get(at).map_or(usize::MAX, |&n| n as usize);
-        let Some(case) = self.case_of(look, side, pair, &letter) else { return Ok(Made::Nothing) };
-        let placed = grid_from(case.grid).and_then(|k| k.place_glyph(p, &case.frame));
+        let start = entered.slots.get(side).copied().unwrap_or(0);
+        let pair = self.slots.get(start.saturating_add(at)).map_or(usize::MAX, |&n| n as usize);
+        let Some(case) = self.case_of(look, side, (pair, entered), &letter) else { return Ok(Made::Nothing) };
+        let grid = grid_from(case.grid);
+        let placed = grid.and_then(|k| k.place_glyph(p, &Rect::EMPTY));
         let by = placed.map_or(p, |[x, y]| Point::new(f64::from(x) / ONE as f64, f64::from(y) / ONE as f64));
         // 要る範囲にかからない字は、型も作らない
         let (f, need) = (&case.frame, look.area.need);
@@ -449,39 +593,56 @@ impl<'b> Bench<'b> {
             return Ok(Made::Nothing);
         }
         let start = cut.edges.len();
-        let Some([x, y]) = placed else {
-            let hair = self.trace(look, side, &letter, Some(p), cut, b)?;
-            return Ok(if cut.edges.len() == start { Made::Nothing } else { Made::Own(start, hair) });
-        };
-        let shape = if case.shape == UNMADE {
-            self.trace(look, side, &letter, None, cut, b)?;
-            self.keep_shape((pair, side), start, cut.edges, b)?
-        } else {
-            case.shape
-        };
-        let g = PlanGlyph { shape, x, y };
-        let Some(&s) = self.shapes.get(shape as usize) else { return Ok(Made::Nothing) };
-        let bbox = s.placed_box(&g).intersect(&need);
-        Ok(if bbox.is_empty() { Made::Nothing } else { Made::Placed(g, s, bbox) })
+        if let Some([x, y]) = placed {
+            let shape = if case.shape == UNMADE {
+                self.trace(look, side, &letter, None, cut, b)?;
+                self.keep_shape((pair, entered.place), start, cut.edges, b)?
+            } else {
+                case.shape
+            };
+            let Some(&s) = self.shapes.get(shape as usize) else { return Ok(Made::Nothing) };
+            // 寄せられるかは、作った型の本当の箱で見る（とがる角の限りが大きい線は、上の箱が広すぎる）
+            if grid.is_some_and(|k| k.place_glyph(p, &s.frame()).is_some()) {
+                let g = PlanGlyph { shape, x, y };
+                let bbox = s.placed_box(&g).intersect(&need);
+                return Ok(if bbox.is_empty() { Made::Nothing } else { Made::Placed(g, s, bbox) });
+            }
+        }
+        let start = cut.edges.len();
+        let hair = self.trace(look, side, &letter, Some(p), cut, b)?;
+        Ok(if cut.edges.len() == start { Made::Nothing } else { Made::Own(start, hair) })
     }
 
     /// 組の覚え（今の代のものでなければ、型の箱と寄せ方を求める）。
-    fn case_of(&mut self, look: &TextLook<'_>, side: usize, pair: usize, letter: &Letter<'_>) -> Option<Case> {
-        let epoch = self.epochs.get(side)?.no;
-        let slot = self.cases.get_mut(pair)?.0.get_mut(side)?;
+    fn case_of(
+        &mut self,
+        look: &TextLook<'_>,
+        side: usize,
+        (pair, entered): (usize, &Entered),
+        letter: &Letter<'_>,
+    ) -> Option<Case> {
+        let epoch = *entered.epochs.get(side)?;
+        let slot = self.cases.get_mut(pair)?.0.get_mut(entered.place)?;
         if slot.epoch != epoch {
             let (l, bounds) = (&letter.l, &letter.rec.bounds);
+            // 寄せるには大きすぎる輪郭の字は、型も作らない
+            let grid = Grid::of(l, letter.rec.synth)
+                .filter(|k| k.place_glyph(Point::new(0.0, 0.0), &glyph::frame_of(l, bounds, 0.0)).is_some());
             let frame = if side == 0 {
                 glyph::fill_frame(l, bounds, letter.rec.synth)
             } else {
                 let nib = letter.nib(look, None);
                 let pen = pen_of(&nib.n, &nib.map, &nib.mode, look.q);
+                let far = pen.half * nib.mode.sigma * reach_factor(&pen);
+                // 寄せない字の、合成の太字の縁に引く線
+                let edge = glyph::bold_reach(letter.rec.synth) * letter.size;
+                let line = look.n.stroke_width / 2.0 * reach_factor(&pen);
                 // 寄せない字の細い線は、太さの半分より外の画素にも届く
-                let by = math::max(pen.half * nib.mode.sigma * reach_factor(&pen), 1.0);
+                let by = math::max(math::max(far, (edge + line) * nib.mode.sigma), 1.0);
                 let f = glyph::frame_of(l, bounds, 0.0);
                 Rect { x0: f.x0 - by, y0: f.y0 - by, x1: f.x1 + by, y1: f.y1 + by }
             };
-            *slot = Case { frame, epoch, shape: UNMADE, grid: grid_code(Grid::of(l)), pad: 0 };
+            *slot = Case { frame, epoch, shape: UNMADE, grid: grid_code(grid), pad: 0 };
         }
         Some(*slot)
     }
@@ -530,10 +691,17 @@ impl<'b> Bench<'b> {
         // 線を引く座標の輪郭：傾けてから、文字の大きさを掛ける
         let (k, size) = (em_ratio(rec.synth.slant), letter.size);
         self.coords.clear();
+        self.verbs.clear();
         let mut it = path.coords.iter();
         while let (Some(&x), Some(&y)) = (it.next(), it.next()) {
             self.coords.push((x + k * y) * size)?;
             self.coords.push(y * size)?;
+        }
+        let mut verbs = path.verbs;
+        if at.is_some() && rec.synth.bold > 0 {
+            self.verbs.append_slice(path.verbs)?;
+            GlyphShape::outline(b, path, rec.synth, l, size, &mut RingPath::new(&mut self.verbs, &mut self.coords))?;
+            verbs = self.verbs.as_slice();
         }
         let nib = letter.nib(look, at);
         let parts = StrokeParts {
@@ -547,7 +715,7 @@ impl<'b> Bench<'b> {
             grid: look.frame.hair_grid(look.area),
             quarter: at.is_none(),
         };
-        let path = PathRef { verbs: path.verbs, coords: self.coords.as_slice() };
+        let path = PathRef { verbs, coords: self.coords.as_slice() };
         stroke_edges(look.tree, &nib.n, path, &nib.map, &nib.mode, look.q, parts, cut.edges, b)?;
         Ok(nib.mode.hair.then_some(nib.mode.alpha))
     }
@@ -555,7 +723,7 @@ impl<'b> Bench<'b> {
     /// 置き場の番号 `start` から後ろの辺を、組 `pair` の型にする。見積もりでは、数えた辺を捨てる。
     fn keep_shape(
         &mut self,
-        (pair, side): (usize, usize),
+        (pair, place): (usize, usize),
         start: usize,
         edges: &mut MVec<'_, Edge>,
         b: &Budget<'_>,
@@ -571,7 +739,7 @@ impl<'b> Bench<'b> {
             self.dropped = self.dropped.saturating_add(n);
             edges.truncate(start);
         }
-        if let Some(c) = self.cases.get_mut(pair).and_then(|c| c.0.get_mut(side)) {
+        if let Some(c) = self.cases.get_mut(pair).and_then(|c| c.0.get_mut(place)) {
             c.shape = no;
         }
         Ok(no)
@@ -580,9 +748,13 @@ impl<'b> Bench<'b> {
     /// 確保した量。
     fn bytes(&self) -> u64 {
         [
-            self.pairs.counted_bytes(),
+            self.texts.counted_bytes(),
+            self.slots.counted_bytes(),
+            self.looks.counted_bytes(),
             self.cases.counted_bytes(),
+            self.numbering,
             self.shapes.counted_bytes(),
+            self.verbs.counted_bytes(),
             self.coords.counted_bytes(),
         ]
         .iter()
@@ -630,11 +802,11 @@ fn walk_text<'b>(
     b: &Budget<'_>,
 ) -> Result<(), Error> {
     let Some(run) = look.tree.glyph_run(look.n) else { return Ok(()) };
-    bench.enter_look(look, b)?;
+    let entered = bench.enter_look(look, b)?;
     let mut batch = Batch::EMPTY;
     for piece in run.pieces {
         b.spend(cost::OP_STEP)?;
-        let mut first = piece.glyphs[0] as usize;
+        let mut first = (piece.glyphs[0] as usize).saturating_sub(look.n.verbs[0] as usize);
         for item in run.piece_items(piece) {
             let glyphs = match item {
                 PieceItem::Glyphs(glyphs) => glyphs,
@@ -649,7 +821,7 @@ fn walk_text<'b>(
                 let side = usize::from(what == HAS_STROKE);
                 for (k, g) in glyphs.iter().enumerate() {
                     b.spend(cost::GLYPH_MAKE)?;
-                    let made = bench.make_glyph(look, side, (first.saturating_add(k), g), cut, b)?;
+                    let made = bench.make_glyph((look, &entered), side, (first.saturating_add(k), g), cut, b)?;
                     // 続きを切る：塗りと線の変わり目と、寄せない字の前
                     let cuts = match made {
                         Made::Nothing => false,
@@ -712,6 +884,8 @@ pub(super) struct EstText<'b> {
     bufs: [PolyBuf<'b>; 5],
     dash_scaled: MVec<'b, f64>,
     glyphs: u64,
+    /// 文字の分を払う所（計画の段の手間の上限と、見積もりの段の確保の上限）
+    b: &'b Budget<'b>,
 }
 
 impl<'b> EstText<'b> {
@@ -719,7 +893,7 @@ impl<'b> EstText<'b> {
     pub(super) fn new(tree: &Tree, tot: &mut Totals, b: &'b Budget<'b>) -> Result<EstText<'b>, Error> {
         let start = b.work();
         let mut bench = Bench::new(b);
-        bench.prepare(tree, None, b)?;
+        bench.prepare(tree, None, b).map_err(as_estimate)?;
         tot.plan_work = tot.plan_work.saturating_add(b.work().saturating_sub(start));
         Ok(EstText {
             bench,
@@ -727,6 +901,7 @@ impl<'b> EstText<'b> {
             bufs: [PolyBuf::new(b), PolyBuf::new(b), PolyBuf::new(b), PolyBuf::new(b), PolyBuf::new(b)],
             dash_scaled: MVec::new(b),
             glyphs: 0,
+            b,
         })
     }
 
@@ -753,12 +928,12 @@ impl<'b> EstText<'b> {
             }
         }
         tot.max_dashes = tot.max_dashes.max(self.dash_scaled.capacity() as u64);
-        if self.bench.pairs.is_empty() {
+        if self.bench.texts.is_empty() {
             return;
         }
-        // 計画が取る置き場（組の番号・覚え・型・置いた字・並べ替え・線を引く座標）の分
+        // 計画が見積もりと別に取る置き場（型・置いた字・線を引く座標など）の分
         tot.plan_work = tot.plan_work.saturating_add(cost::ALLOC_STEP.saturating_mul(4));
-        // 見積もりの段が伸ばす置き場の山（伸ばす間は、古い領域も生きる）と、組に番号を付ける並べ替えの領域
+        // 伸ばす置き場の山（伸ばす間は、古い領域も生きる）。計画の番号の表も同じ
         let point = (size_of::<Point>() as u64).saturating_add(1);
         let points = poly.saturating_add(scratch).saturating_add(dash).saturating_add(device).saturating_add(head);
         tot.text_bytes = self
@@ -767,10 +942,15 @@ impl<'b> EstText<'b> {
             .saturating_add(self.edges.counted_bytes())
             .saturating_add(self.dash_scaled.counted_bytes())
             .saturating_add(points.saturating_mul(point))
-            .saturating_mul(2)
-            .saturating_add(
-                (self.bench.pairs.len() as u64).saturating_mul(size_of::<PairKey>() as u64).saturating_mul(2),
-            );
+            .saturating_mul(2);
+    }
+}
+
+/// 見積もりの、文字の分の誤り：確保の上限は、見積もりの段のもの。
+fn as_estimate(e: Error) -> Error {
+    match e {
+        Error::Limit(l) if l.resource == Resource::Memory => Error::Limit(LimitError { stage: Stage::Estimate, ..l }),
+        e => e,
     }
 }
 
@@ -1033,19 +1213,19 @@ impl Tree {
         st: &EstAt<'_>,
         open: &mut MVec<'_, EstLayer>,
         q: Quality,
-        b: &Budget<'_>,
         tot: &mut Totals,
         et: &mut EstTiles<'_>,
     ) -> Result<(), Error> {
+        let b = et.text.b;
         let start = b.work();
         let Some(t) = drawable(n, &st.frame) else { return Ok(()) };
         if st.frame.ink {
             tot.plan_work = tot.plan_work.saturating_add(super::ink_work(n));
         }
-        let look = TextLook { tree: self, n, t, frame: st.frame, area: st.area, q };
+        let look = TextLook { tree: self, n, node: op.a, t, frame: st.frame, area: st.area, q };
         let (order, count) = sides(n, op, [true; 2]);
         let (text, tiles) = et.split();
-        let EstText { bench, edges, bufs: [poly, scratch, dashbuf, devbuf, head], dash_scaled, glyphs } = text;
+        let EstText { bench, edges, bufs: [poly, scratch, dashbuf, devbuf, head], dash_scaled, glyphs, .. } = text;
         let mut cut = Cut { edges, poly, scratch, dashbuf, devbuf, head, dash_scaled };
         let mut out = EstOut {
             look: &look,
@@ -1058,9 +1238,9 @@ impl Tree {
             node: op.a,
             tint: None,
             glyphs,
-            b: super::budget_ref(b),
+            b,
         };
-        walk_text(&look, order.get(..count).unwrap_or(&[]), bench, &mut cut, &mut out, b)?;
+        walk_text(&look, order.get(..count).unwrap_or(&[]), bench, &mut cut, &mut out, b).map_err(as_estimate)?;
         // 計画は、見積もりの歩きが払った手間の内で同じ型と項目を作る
         tot.plan_work = tot.plan_work.saturating_add(b.work().saturating_sub(start));
         Ok(())
@@ -1083,7 +1263,7 @@ impl Tree {
         }
         let colors = [0usize, 1].map(|side| super::context_color(n, side, st.ctx));
         let (order, count) = sides(n, op, colors.map(|c| c.is_some_and(|c| c[3] > 0.0)));
-        let look = TextLook { tree: self, n, t, frame: st.frame, area: st.area, q };
+        let look = TextLook { tree: self, n, node: op.a, t, frame: st.frame, area: st.area, q };
         let mut cut = Cut {
             edges: &mut *cx.edges,
             poly: &mut *cx.poly,
@@ -1119,7 +1299,13 @@ impl Tree {
 
 impl Tree {
     /// 字形の並びの節の、局所の面の中身の箱（[`super::ink_box`]。手間は [`super::ink_work`] の内：字ごとに輪郭の箱を写す）。
-    fn text_ink(&self, n: &PathNode, t: &Transform, user: &Transform, b: &Budget<'_>) -> Result<PixelBox, Error> {
+    pub(super) fn text_ink(
+        &self,
+        n: &PathNode,
+        t: &Transform,
+        user: &Transform,
+        b: &Budget<'_>,
+    ) -> Result<PixelBox, Error> {
         b.spend(cost::OP_STEP)?;
         let mut r = Rect::EMPTY;
         for g in self.glyph_run(n).map_or(&[][..], |run| run.glyphs) {
@@ -1134,7 +1320,8 @@ impl Tree {
                 r.add(Point::new(own.x1, own.y1));
             }
         }
-        Ok(super::ink_of(n, r, true, t, user))
+        // 角の見込み（線のとがり）は図形の節だけ
+        Ok(super::ink_of(n, r, false, t, user))
     }
 }
 
