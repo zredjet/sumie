@@ -328,3 +328,90 @@ fn letters_count_as_drawn_nodes() {
     };
     assert!(of(100) && !of(99));
 }
+
+/// 寄せない字の細い線の手間も、見積もりに入る（ほかの項の少ない文書で見る）。
+#[test]
+fn hairlines_are_in_the_estimate() {
+    let f = noto();
+    for rest in ["", "stroke-dasharray=\"3 2\"", "stroke-linecap=\"round\"", "transform=\"rotate(3)\""] {
+        let text = "font-size=\"300\" y=\"90\" fill=\"none\" stroke=\"red\" stroke-width=\".2\"";
+        let (est, _, plan, _) = planned(&f, &format!("<text {text} {rest}>ga</text>"));
+        let whole = plan.estimate_region(PixelRect { x: 0, y: 0, width: 90, height: 90 }, &Never).unwrap();
+        assert!(whole.work > 2_000 && whole.work <= est.render.work, "{rest}：{} > {}", whole.work, est.render.work);
+    }
+}
+
+/// 局所の面の中の箱を求める手間も、見積もりに入る（描く所にかからない字の多い文字で見る。`planned` が払いと比べる）。
+#[test]
+fn boxes_of_layers_are_paid_for() {
+    let f = noto();
+    let of = |n: usize| {
+        let body = format!(
+            "<filter id=\"b\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"90\" height=\"90\">\
+             <feGaussianBlur stdDeviation=\"1\"/></filter><g transform=\"rotate(9)\"><text filter=\"url(#b)\" \
+             y=\"40\" x=\"5 900\" font-size=\"1\">{}</text></g>",
+            "a".repeat(n)
+        );
+        planned(&f, &body).3.work
+    };
+    assert!(of(20_000) > of(10) + 19_000 * cost::GLYPH_MAKE);
+}
+
+/// 計画の手間の見積もりの余りは、中身をくり返しても減らない：決まった余りに隠れた、項目に比例する漏れを見つける。
+#[test]
+fn repeated_contents_keep_the_margin() {
+    let f = noto();
+    let defs = "<defs><linearGradient id=\"g\"><stop stop-color=\"red\"/><stop offset=\"1\"/></linearGradient>\
+        <radialGradient id=\"r\"><stop stop-color=\"red\"/><stop offset=\"1\"/></radialGradient>\
+        <pattern id=\"p\" width=\"9\" height=\"9\" patternUnits=\"userSpaceOnUse\"><rect width=\"5\" height=\"5\"/>\
+        </pattern><filter id=\"b\"><feGaussianBlur stdDeviation=\"1\"/></filter>\
+        <clipPath id=\"c\"><rect width=\"60\" height=\"60\"/></clipPath>\
+        <mask id=\"m\"><rect width=\"60\" height=\"60\" fill=\"#fff\"/></mask></defs>";
+    for (text, inner) in [
+        ("fill=\"url(#g)\"", "a"),
+        ("fill=\"url(#g)\" stroke=\"url(#g)\"", "Label"),
+        ("fill=\"url(#r)\"", "a"),
+        ("fill=\"url(#p)\" stroke=\"url(#g)\"", "ab"),
+        ("stroke=\"url(#g)\" stroke-dasharray=\"3 1\"", "a"),
+        ("fill=\"url(#g)\" stroke=\"#00f\" stroke-width=\".4\" font-size=\"300\"", "a"),
+        ("fill=\"url(#g)\" font-size=\"300\" font-weight=\"bold\"", "a"),
+        ("fill=\"url(#g)\"", "a<tspan fill=\"#000\">b</tspan>c"),
+        ("fill=\"url(#g)\" stroke=\"red\" paint-order=\"stroke\"", "a<tspan dx=\"3\" dy=\"1\">b</tspan>"),
+        ("fill=\"url(#g)\" fill-opacity=\".5\" opacity=\".5\"", "ab"),
+        ("fill=\"url(#g)\" filter=\"url(#b)\"", "a"),
+        ("fill=\"url(#g)\" clip-path=\"url(#c)\"", "a"),
+        ("fill=\"url(#g)\" mask=\"url(#m)\"", "a"),
+        ("stroke=\"red\" text-rendering=\"geometricPrecision\"", "a b"),
+        // 縦横の倍率が違う所で回した字は、細い線の濃さが 1 字ずつ違う
+        (
+            "fill=\"none\" stroke=\"url(#g)\" stroke-width=\".6\" font-size=\"300\" transform=\"scale(1 .4)\" \
+             rotate=\"0 15 30 45 60 75 90\" dx=\"0 -150 -150 -150 -150 -150 -150\"",
+            "abcdefg",
+        ),
+    ] {
+        let margin = |n: u32| {
+            let row = |i: u32| format!("<text x=\"{}\" y=\"{}\" {text}>{inner}</text>", i % 7 * 9, 20 + i % 5 * 9);
+            let (est, _, _, w) = planned(&f, &format!("{defs}{}", (0..n).map(row).collect::<String>()));
+            est.plan.work - w.work
+        };
+        let (few, many) = (margin(35), margin(140));
+        assert!(many >= few, "{text} {inner}：{few} → {many}");
+    }
+}
+
+/// 描く段は、範囲の中に絵のない字にも、1 字ずつ手間を払う。
+#[test]
+fn drawing_pays_for_every_letter() {
+    let f = noto();
+    let of = |n: usize| {
+        // 下の端の点だけが範囲に入る字と、上のほうに重ねた字
+        let list = |first: &str, rest: &str| format!("{first}{}", rest.repeat(n));
+        let body = format!("<text x=\"{}\" y=\"{}\">.{}</text>", list("80", " 5"), list("88", " 30"), "a".repeat(n));
+        let plan = planned(&f, &body).2;
+        let rect = crate::PixelRect { x: 40, y: 60, width: 1, height: 1 };
+        let (mut px, mut w) = ([0u8; 4], crate::doc::Watch::default());
+        plan.render_region_watch(rect, &mut PixmapMut::new(&mut px, 1, 1, 4).unwrap(), &Never, &mut w).unwrap();
+        w.work
+    };
+    assert!(of(300) >= of(100) + 200 * cost::GLYPH_DRAW);
+}

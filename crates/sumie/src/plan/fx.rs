@@ -23,8 +23,8 @@
 
 use super::{
     Area, DrawFrame, EstLayer, EstTiles, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN, ITEM_IMAGE_END,
-    LAYER_ITEM_WORK, LEVEL_REQ_WORK, PlanCx, PlanLayer, SHADER_WORK, Totals, UNLIMITED, est_target, image, layer_item,
-    plan_target, push_cost,
+    LAYER_ITEM_WORK, LEVEL_REQ_WORK, PlanCx, PlanLayer, SHADER_SPEND, SHADER_WORK, Totals, UNLIMITED, est_target,
+    image, layer_item, plan_target, push_cost,
 };
 use crate::budget::Budget;
 use crate::cost;
@@ -1098,7 +1098,7 @@ fn raster_of(tree: &Tree, p: &PlanPrim) -> Option<(u32, image::Src, Transform)> 
 }
 
 /// data: の画像の feImage の塗り（段を引くか足し、塗りを積む。描けなければ None。[`super::push_image`] と同じ型。払うのは
-/// [`LEVEL_REQ_WORK`] と [`SHADER_WORK`] の内）。
+/// [`LEVEL_REQ_WORK`] と [`SHADER_WORK`]）。
 fn push_raster(
     tree: &Tree,
     p: &PlanPrim,
@@ -1135,7 +1135,7 @@ fn push_raster(
             *x = li;
         }
     }
-    b.spend(SHADER_WORK)?;
+    b.spend(SHADER_SPEND)?;
     let at = u32::try_from(shaders.len()).map_err(|_| b.too_large())?;
     shaders.push(sh)?;
     Ok(Some(at))
