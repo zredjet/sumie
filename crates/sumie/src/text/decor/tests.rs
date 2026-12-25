@@ -122,6 +122,9 @@ fn heights_by_rule() {
     assert_eq!(of(over, 2.7, down, &even), (-18.0, -3.7));
     assert_eq!(of(under, 1.9, up, &odd), (-15.0 - 1.0 - 1.0, -2.9));
     assert_eq!(of(over, 1.9, down, &odd), (-15.0 - 1.0 - 1.0, -2.9));
+    // 下線を字の上に出すときの、箱の端の半端は切り上げる（字の大きさの奇数・端数）
+    assert_eq!(of(under, 1.9, up, &Extents::new(15.0, 4.0, 9.0, 20.0)).0, -16.0 - 1.0 - 1.0);
+    assert_eq!(of(under, 1.9, up, &Extents::new(15.0, 4.0, 9.0, 19.5)).0, -16.0 - 1.0 - 1.0);
     // 下の方が高い書体でも、奇数は奇数
     let deep = Extents::new(4.0, 15.0, 9.0, 19.0);
     assert_eq!(of(over, 1.9, down, &deep).0, -4.0 - 1.0 - 1.0);
@@ -283,14 +286,35 @@ fn dash_rows() {
     // −39.501 は −39.5 に切り捨てる（0 の側）：中心 −36 ちょうど
     assert_eq!(y(3.0, -39.501), -35.5);
     // 取り消し線：上の高さが 3 の倍数なら、中心がちょうど整数の行（太さの足し引きの丸めで 1 行ずれない）
-    for t in [1.1, 1.3, 1.7, 2.3, 2.9, 3.1, 3.7] {
-        for up in [3.0, 9.0, 15.0, 18.0, 27.0, 33.0] {
-            let e = Extents::new(up, 4.0, 10.0, 20.0);
-            let l = line(LineKind::Through, LineStyle::Dashed, Weight { t, zero: false }, PLAIN, &e).unwrap();
-            let Shape::Dashes(d) = l.shape(&run(0.0, 40.0, 100.0)) else { panic!() };
-            assert_eq!(d.y.floor(), 40.0 - up / 3.0, "太さ {t}・上 {up}");
+    // （太さの半分を引いて足し戻すと、(42, 5.38)・(45, 2.95) などで 1 行上になる）
+    for t in [1.1, 1.3, 2.95, 3.1, 5.38, 5.84, 5.88, 10.98] {
+        for up in [3.0, 9.0, 15.0, 18.0, 27.0, 33.0, 42.0, 45.0] {
+            for y in [30.0, 31.0, 40.0] {
+                let e = Extents::new(up, 4.0, 10.0, 20.0);
+                let l = line(LineKind::Through, LineStyle::Dashed, Weight { t, zero: false }, PLAIN, &e).unwrap();
+                let Shape::Dashes(d) = l.shape(&run(0.0, y, 100.0)) else { panic!() };
+                assert_eq!(d.y.floor(), y - up / 3.0, "太さ {t}・上 {up}");
+            }
         }
     }
+}
+
+/// 太さに端数がある点線・破線（自動の太さなど）：並べ方と、中心の行の偶奇は、四捨五入した太さで決まり、描く太さは丸めない。
+#[test]
+fn dashes_of_fractional_weights() {
+    let of = |style, size: f64, y: f64| dashes(style, weight(Thickness::Auto, size), &run(0.0, y, 100.0));
+    // 2.6 px は 3 px の並べ方
+    let d = of(LineStyle::Dotted, 26.0, 40.0);
+    assert_eq!((d.on, d.period, d.count, d.t, d.y), (3.0, 6.0, 17, 2.6, 43.5));
+    let d = of(LineStyle::Dashed, 26.0, 40.0);
+    assert_eq!((d.on, d.count, d.t, d.y), (6.0, 11, 2.6, 43.5));
+    // 2.4 px は 2 px
+    let d = of(LineStyle::Dotted, 24.0, 40.0);
+    assert_eq!((d.on, d.period, d.count, d.t, d.y), (2.0, 4.0, 25, 2.4, 43.0));
+    // 3.6 px は丸い点（4 px）
+    assert!(of(LineStyle::Dotted, 36.0, 40.0).round && !of(LineStyle::Dotted, 34.0, 40.0).round);
+    // 1 px に足りない線の中心は、1 px とみて寄せる：下線の上の端 1 ＋ .5
+    assert_eq!([40.45, 40.55].map(|y| of(LineStyle::Dotted, 7.0, y).y), [41.5, 42.5]);
 }
 
 /// 棒・点の並びの、別の書き方：数は 2 から順に全部試し、目安との差を整数の掛け算だけで比べる（同じなら多い方）。
@@ -499,6 +523,9 @@ fn bands() {
         (Dashed, px(-3.0), (1.5, 1.5)),
         (Dotted, px(4.0), (2.5, 5.5)),
         (Dashed, auto, (1.5, 2.5)),
+        // 点線・破線の帯は、四捨五入した太さから
+        (Dotted, weight(Thickness::Auto, 26.0), (2.0, 4.0)),
+        (Solid, weight(Thickness::Auto, 26.0), (2.5, 4.1)),
         // 波：0 の長さは、太さ 0 の波の帯（1 px の線で描いても）
         (Wavy, px(0.0), (1.5, 3.5)),
         (Wavy, px(1.0), (1.5, 5.5)),
@@ -512,6 +539,13 @@ fn bands() {
     assert_eq!(band(LineKind::Over, Double, px(2.0), 0.0), (-20.5, -16.5));
     // 実線は、小数のベースラインでも、そこから測れば同じ値。点線・破線は、整数の行に寄せた中心から
     assert_eq!(band(LineKind::Under, Solid, px(3.0), 40.3), (2.5, 4.5));
+    let steady = |style| band(LineKind::Under, style, weight(Thickness::Auto, 27.0), 0.0);
+    for y in [0.1, 40.3, 77.7, 1234.56, -9.9] {
+        for style in [Solid, Double] {
+            let b = band(LineKind::Under, style, weight(Thickness::Auto, 27.0), y);
+            assert_eq!([b.0.to_bits(), b.1.to_bits()], [steady(style).0.to_bits(), steady(style).1.to_bits()], "{y}");
+        }
+    }
     let (lo, hi) = band(LineKind::Under, Dotted, px(3.0), 40.75);
     assert!((40.75 + lo - 43.0).abs() < 1e-12 && (40.75 + hi - 45.0).abs() < 1e-12);
     for style in STYLES {
@@ -550,6 +584,7 @@ fn gaps() {
     assert_eq!(gap(px(13.0), 16.0, 1.0, Some(0.0)), (17.0, 53.0));
     assert_eq!(gap(px(40.0), 16.0, 1.0, Some(0.0)), (17.0, 53.0));
     assert_eq!(gap(px(4.0), 16.0, 1.5, Some(0.0)), (24.0, 46.0));
+    assert_eq!(gap(px(4.0), 16.0, -1.5, Some(0.0)), (24.0, 46.0));
     assert_eq!(gap(weight(Thickness::Auto, 27.0), 16.0, 1.0, None), (27.3, 42.7));
     // 余白 0 と、幅のない墨：切れ目なし
     let line = drawn(LineKind::Under, LineStyle::Dotted, px(0.0));
@@ -570,10 +605,15 @@ fn ends_sit_on_the_grid() {
     };
     assert_eq!(bars(1.51, 40.99, 10.01), (1.5, 1.5 + 10.0 + 1.0 / 64.0, 40.0 + 63.0 / 64.0));
     assert_eq!(bars(-1.51, -40.99, 10.0), (-1.5, 8.5, -40.0 - 63.0 / 64.0));
+    // 送りの和は、f32 にしてから切り上げる（f32 で落ちる端数では、1 目盛り伸びない）
+    assert_eq!(bars(0.0, 0.0, 100.0 + 1e-7).1, 100.0);
+    assert_eq!(bars(0.0, 0.0, 100.0 + 1e-5).1, 100.0 + 1.0 / 64.0);
     // 帯と、残る行も、升に載せた高さから
     for style in STYLES {
         let l = drawn(LineKind::Under, style, px(3.0));
-        assert_eq!((l.band(40.99), l.rows(40.99, 0.3)), (l.band(40.984_375), l.rows(40.984_375, 0.3)), "{style:?}");
+        for dy in [0.3, 0.012] {
+            assert_eq!((l.band(40.99), l.rows(40.99, dy)), (l.band(40.984_375), l.rows(40.984_375, dy)), "{style:?}");
+        }
         assert_eq!(l.shape(&run(3.99, 40.99, 50.99)), l.shape(&run(3.984_375, 40.984_375, 51.0)), "{style:?}");
     }
 }
@@ -612,6 +652,21 @@ fn ink_at_the_edges_of_the_band() {
     assert_eq!(of(&format!("{bar}M32 5.5L35 13H30Z")), Some((10.0, 32.0)));
     // 1 点の帯
     assert_eq!(ink_of("M20 -5L30 13L40 -5Z", 4.0, 4.0), Some((25.0, 35.0)));
+}
+
+/// 曲線が帯の端にちょうど触れる・ちょうどそこで始まる・終わる。
+#[test]
+fn ink_of_curves_at_the_edges() {
+    // 2 次の根：触れる（重なる根）・始めの点（0）・終わりの点（1 は次の線の始めで数える）・まっすぐ横
+    assert_eq!(quad_roots(1.0, -1.0, 0.25), [Some(0.5), Some(0.5)]);
+    assert_eq!(quad_roots(1.0, 0.0, 0.0), [Some(0.0), None]);
+    assert_eq!(quad_roots(0.0, 0.0, 0.0), [None, None]);
+    assert_eq!(quad_roots(1.0, 0.0, -1.0), [None, None]);
+    assert_eq!(quad_roots(0.0, 2.0, -1.0), [None, Some(0.5)]);
+    assert_eq!(quad_roots(1.0, 0.0, 1.0), [None, None]);
+    // 帯の上の端 (9, 2.5) から外へ出る 3 次曲線：始めの点を数える（前の線は、終わりの点を数えない）
+    assert_eq!(ink_of("M20 4H12V3L9 2.5C8 1 7 -3 20 -5Z", 2.5, 5.5), Some((9.0, 20.0)));
+    assert_eq!(ink_of("M20 4H12V3L9 2.5Q8 -3 20 -5Z", 2.5, 5.5), Some((9.0, 20.0)));
 }
 
 /// 帯の中の制御点は、曲線の上になくても数える。ただし、曲線が帯に入らない字は通らない。
@@ -991,4 +1046,68 @@ fn digest_is_the_same_everywhere() {
         out.as_slice().iter().for_each(|q| [q.x0, q.y0, q.x1, q.y1].into_iter().for_each(&mut put));
     }
     assert_eq!(format!("{h:016x}"), "65298b3650b603b5");
+}
+
+/// 途切れの切り抜きの範囲：実線は矩形そのもの、点線・破線・二重は、丸い端も入れて 1 px 広い。波は、左右と升の上下の端ちょうど。
+#[test]
+fn areas_cover_the_shapes() {
+    let area = |style, w: f64| {
+        let a = drawn(LineKind::Under, style, px(w)).shape(&run(10.0, 40.0, 60.0)).area();
+        (a.x0, a.y0, a.x1, a.y1)
+    };
+    assert_eq!(area(LineStyle::Solid, 4.0), (10.0, 42.0, 70.0, 46.0));
+    assert_eq!(area(LineStyle::Double, 4.0), (9.0, 41.0, 71.0, 52.0));
+    assert_eq!(area(LineStyle::Dashed, 4.0), (9.0, 41.0, 71.0, 47.0));
+    // 丸い点：1 つ目の中心は 12、丸は 10 から
+    assert_eq!(area(LineStyle::Dotted, 4.0), (9.0, 41.0, 71.0, 47.0));
+    assert_eq!(area(LineStyle::Dotted, 3.0), (9.0, 41.0, 71.0, 46.0));
+    assert_eq!(area(LineStyle::Wavy, 2.0), (10.0, 41.0, 70.0, 48.0));
+}
+
+/// 手間の係数の校正（`cargo test --release -p sumie --lib decor::tests::calibrate -- --ignored --nocapture`）。
+#[test]
+#[ignore = "計測"]
+fn calibrate() {
+    use std::time::Instant;
+    let say = |name: &str, run: &dyn Fn(&Budget<'_>)| {
+        let (mut best, mut work) = (f64::MAX, 0);
+        for _ in 0..30 {
+            let b = free();
+            let at = Instant::now();
+            run(&b);
+            best = best.min(at.elapsed().as_nanos() as f64);
+            work = b.work();
+        }
+        println!("{name}：{work} 単位・{best} ns・{:.3} ns/単位", best / work as f64);
+    };
+    for (name, seg) in [
+        ("線", "l3 9l3 -9"),
+        ("2 次", "q3 9 6 0q3 -9 6 0"),
+        ("3 次・交わり 6", "c30 60 -30 -60 9 9c-9 -60 9 60 9 -9"),
+        ("3 次・交わり 2", "c3 60 6 60 9 60c3 0 6 0 9 -60"),
+    ] {
+        let b = free();
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        let d = format!("M0 0{}Z", seg.repeat(2000));
+        path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        say(name, &|b| {
+            std::hint::black_box(ink(path, &ID, Band { lo: 2.5, hi: 5.5 }, b).unwrap());
+        });
+    }
+    let area = Rect { x0: 0.0, y0: 0.0, x1: 9000.0, y1: 40.0 };
+    for (name, n, lines) in [("切れ目 1 つ", 1u32, 1u32), ("切れ目 4 千", 4000, 1), ("外の線 20 本 × 200", 4000, 20)]
+    {
+        let cuts: Vec<Cut> = (0..n)
+            .map(|k| {
+                let (from, row) = (f64::from(k.wrapping_mul(7919) % n) * 2.0, f64::from(k % lines));
+                Cut::new(Gap { from, to: from + 1.0 }, (lines > 1).then_some((row, 40.0 - row)))
+            })
+            .collect();
+        say(name, &|b| {
+            let mut out = MVec::new(b);
+            keep(area, &cuts, &mut out, b).unwrap();
+            std::hint::black_box(out.len());
+        });
+    }
 }
