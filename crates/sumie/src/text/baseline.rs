@@ -5,7 +5,8 @@
 //! - 上と下の高さは、名前で選んだ書体のものを、画面の px で別々に四捨五入したもの（代わりの書体で描く字でも変わらない）。`x` の高さは丸めない
 //! - 基準線の高さは**字の直下の要素**の書体と大きさで決め、`baseline-shift` は書いた要素ごとの書体と大きさで決めて足す
 //! - 位置の答え（[`Placed::at`]。DOM の口が返す値）は丸めない。描くときだけ、`tspan`・`a`・`textPath` の中の横書きの字を、[`Placed::nudge`] だけ
-//!   縦に動かす（飾りの線も同じだけ動く）。丸めるのは箱のずれの和で、字の要素自身の `dominant-baseline` の分は入らない
+//!   縦に動かす（飾りの線も同じだけ動く）。丸めるのは箱のずれの和で、字の要素自身の `dominant-baseline` の分は入らない。和は、部分ごとに 1/64 px
+//!   の升に載せてから足す（基準線の高さは四捨五入、`baseline-shift` は 1 つずつ 0 の側へ切り捨て）
 //!
 //! どの値も Chrome 159 を測って決めた（ADR-242・ADR-253）。答えは、どんな入力でも有限（±2⁹⁶ の内）。
 
@@ -22,6 +23,16 @@ pub(crate) fn bounded(v: f64) -> f64 {
 /// 四捨五入（ちょうど .5 は大きい方へ）。
 pub(crate) fn round(v: f64) -> f64 {
     (v + 0.5).floor()
+}
+
+/// 1/64 px に、0 の側へ切り捨てる。
+pub(crate) fn cut64(v: f64) -> f64 {
+    (v * 64.0).trunc() / 64.0
+}
+
+/// 1/64 px に四捨五入する。
+fn near64(v: f64) -> f64 {
+    round(v * 64.0) / 64.0
 }
 
 /// 画面の px の、文字の大きさ。Chrome は大きさも倍率も f32 で持つので、f32 に丸めてから掛ける（積も f32）。`size` と `scale` は、文字の大きさ
@@ -95,7 +106,7 @@ impl Extents {
         }
     }
 
-    /// `baseline-shift` の動かす量（下が正）。書いた要素の書体と大きさの [`Extents`] で呼び、[`add_shift`] で足していく。
+    /// `baseline-shift` の動かす量（下が正）。書いた要素の書体と大きさの [`Extents`] で呼び、[`Shifts::add`] で足していく。
     pub(crate) fn shift(&self, shift: Shift) -> f64 {
         match shift {
             Shift::Sub => (self.up + self.down) / 2.0,
@@ -118,10 +129,25 @@ pub(crate) enum Shift {
     Percent(f64),
 }
 
-/// `baseline-shift` の積もりに 1 つ足す（外の要素から内の要素へ。`text` 自身のものも入れる）。
-#[allow(dead_code, reason = "D をつなぐ単位が使う")]
-pub(crate) fn add_shift(sum: f64, one: f64) -> f64 {
-    bounded(bounded(sum) + bounded(one))
+/// `baseline-shift` の積もり（画面の px。下が正）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shifts {
+    /// 丸めない和
+    sum: f64,
+    /// 1 つずつ 1/64 px へ切り捨ててから足した和（描くときの丸めに使う）
+    cut: f64,
+}
+
+impl Shifts {
+    /// 1 つも書いていない
+    pub(crate) const NONE: Shifts = Shifts { sum: 0.0, cut: 0.0 };
+
+    /// 1 つ足す（[`Extents::shift`] の答えを、外の要素から内の要素へ。`text` 自身のものも入れる）。
+    #[allow(dead_code, reason = "D をつなぐ単位が使う")]
+    pub(crate) fn add(self, one: f64) -> Shifts {
+        let one = bounded(one);
+        Shifts { sum: bounded(self.sum + one), cut: bounded(self.cut + cut64(one)) }
+    }
 }
 
 /// 字 1 つの基準線の決まり。どの値も、`auto` をほかの値に直してから渡す（`text` の `auto` は、横書きと寝かせる縦書きなら
@@ -134,8 +160,7 @@ pub(crate) struct Placing {
     pub(crate) own: Option<Baseline>,
     /// 字の直下の要素の `alignment-baseline`（`auto`・効かない値・`text` に書いたものは None）
     pub(crate) align: Option<Baseline>,
-    /// `baseline-shift` の積もり（[`add_shift`]）
-    pub(crate) shifts: f64,
+    pub(crate) shifts: Shifts,
     /// 描くときに丸めるか：横書きで、字が `tspan`・`a`・`textPath` の中にある（`text` の直下でない）
     pub(crate) snapped: bool,
 }
@@ -145,25 +170,39 @@ pub(crate) struct Placing {
 pub(crate) struct Placed {
     /// 丸めない位置（DOM の口の値）
     pub(crate) at: f64,
-    /// 描くときだけ足す量（−0.5 より大きく 0.5 以下。飾りの線の位置にも足す）
+    /// 字を描くときだけ足す量。およそ ±0.5 の内（升に載せる分だけ、部分 1 つにつき 1/64 まで広がる）。`tspan` などの中でなければ 0
     pub(crate) nudge: f64,
+    /// 飾りの線の位置：部分ごとに 1/64 px の升に載せて足したもの（丸める字なら `at` ＋ `nudge` と同じ）
+    line: f64,
+}
+
+impl Placed {
+    /// 飾りの線が乗るベースライン（`decor::Run::y`）。`y` は、`y`・`dy` で決まる点の画面の px で、これも 1/64 px へ切り捨てる。
+    #[allow(dead_code, reason = "D をつなぐ単位が使う")]
+    pub(crate) fn line_y(&self, y: f64) -> f64 {
+        bounded(cut64(bounded(y)) + self.line)
+    }
 }
 
 impl Placing {
     /// 字の直下の要素の書体と大きさの `extents` で、置き場を決める。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn place(&self, extents: &Extents) -> Placed {
-        let text = extents.drop(self.text);
-        let own = self.own.map(|k| extents.drop(k));
         // 位置と、丸める箱のずれの和（どちらも `baseline-shift` の前）。`alignment-baseline` は、字の要素の箱を `text` の基準線から外して合わせる。
         // そのとき、要素自身の `dominant-baseline` の分は箱のずれから引かれる（ふつうは `text` の値と同じで消える）
-        let (at, boxes) = match self.align.map(|k| extents.drop(k)) {
-            Some(align) => (align + if own.is_none() { text } else { 0.0 }, align + (text - own.unwrap_or(0.0))),
-            None => (own.unwrap_or(text), text),
+        let parts = |grid: fn(f64) -> f64| {
+            let text = grid(extents.drop(self.text));
+            let own = self.own.map(|k| grid(extents.drop(k)));
+            match self.align.map(|k| grid(extents.drop(k))) {
+                Some(align) => (align + if own.is_none() { text } else { 0.0 }, align + (text - own.unwrap_or(0.0))),
+                None => (own.unwrap_or(text), text),
+            }
         };
-        let shifts = bounded(self.shifts);
-        let moved = boxes + shifts;
-        Placed { at: bounded(at + shifts), nudge: if self.snapped { round(moved) - moved } else { 0.0 } }
+        let at = bounded(parts(|v| v).0 + self.shifts.sum);
+        let (on, boxes) = parts(near64);
+        let moved = boxes + self.shifts.cut;
+        let line = bounded(on - boxes + if self.snapped { round(moved) } else { moved });
+        Placed { at, nudge: if self.snapped { line - at } else { 0.0 }, line }
     }
 }
 

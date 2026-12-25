@@ -23,7 +23,7 @@ const KINDS: [Baseline; 7] = [
 ];
 
 fn placing(text: Baseline, own: Option<Baseline>, align: Option<Baseline>, shifts: f64, snapped: bool) -> Placing {
-    Placing { text, own, align, shifts, snapped }
+    Placing { text, own, align, shifts: Shifts::NONE.add(shifts), snapped }
 }
 
 /// Helvetica 40 px（上 31・下 9）の形：高さの 7 つの式。
@@ -74,12 +74,14 @@ fn x_height_order() {
 fn nudge_rounds_down_and_only_inside() {
     let e = Extents::new(10.0, 3.0, 7.0, 13.0);
     let at = |shifts, snapped| placing(Baseline::Central, None, None, shifts, snapped).place(&e);
-    assert_eq!(at(0.0, false), Placed { at: 3.5, nudge: 0.0 });
-    assert_eq!(at(0.0, true), Placed { at: 3.5, nudge: 0.5 });
+    assert_eq!(at(0.0, false), Placed { at: 3.5, nudge: 0.0, line: 3.5 });
+    assert_eq!(at(0.0, true), Placed { at: 3.5, nudge: 0.5, line: 4.0 });
     // 上へ 2.3 px：1.2 → 1
     let up = at(-2.3, true);
-    assert_eq!(up.at, 1.2000000000000002);
+    assert_eq!((up.at, up.line), (1.2000000000000002, 1.0));
     assert!((up.at + up.nudge - 1.0).abs() < 1e-15);
+    // `text` の直下の字の線は、丸めずに升に載るだけ（2.3 は 147/64 へ切り捨て）
+    assert_eq!((at(-2.3, false).nudge, at(-2.3, false).line), (0.0, 3.5 - 147.0 / 64.0));
     // 負の .5 も下へ（−3.5 → −3）
     let e = Extents::new(3.0, 10.0, 7.0, 13.0);
     let p = placing(Baseline::Central, None, None, 0.0, true).place(&e);
@@ -89,9 +91,50 @@ fn nudge_rounds_down_and_only_inside() {
     assert_eq!((p.at, p.nudge), (-3.5, 0.0));
 }
 
+/// 線が乗る高さは、`y` を 1/64 px へ（0 の側へ）切り捨て、ずれは部分ごとに升に載せる（`m6-d1/frac.py`：実線の縁の濃さ 400 例で外れ 0）。
+#[test]
+fn lines_sit_on_the_grid() {
+    let e = Extents::new(16.0, 4.0, 2.0 * 5.33, 20.0);
+    let p = placing(Baseline::Middle, None, None, 0.0, false).place(&e);
+    assert_eq!((p.at, p.line_y(60.0)), (5.33, 60.0 + 341.0 / 64.0));
+    assert_eq!(p.line_y(60.999), 60.0 + (63.0 + 341.0) / 64.0);
+    assert_eq!(p.line_y(-60.999), -60.0 - 63.0 / 64.0 + 341.0 / 64.0);
+    // 要素自身の値と `text` の値は、別々に載せる
+    let e = Extents::new(13.0, 4.0, 2.0 * 4.49, 17.0);
+    let p = placing(Baseline::Middle, Some(Baseline::Hanging), None, 0.0, true).place(&e);
+    assert_eq!(p.line_y(0.0), 4.0 + (666.0 - 287.0) / 64.0);
+    assert!((p.at - 10.4).abs() < 1e-12 && (p.at + p.nudge - p.line_y(0.0)).abs() < 1e-12);
+}
+
+/// 丸める和は、部分ごとに 1/64 px の升に載せて足す：基準線の高さは四捨五入、`baseline-shift` は 1 つずつ 0 の側へ切り捨て（Chrome の境は
+/// `m6-d1/unit64.py`・`unit64b.py`）。
+#[test]
+fn nudge_adds_the_parts_on_the_grid() {
+    let moved = |text, align, x_height: f64, up: f64, shifts: &[f64]| {
+        let shifts = shifts.iter().fold(Shifts::NONE, |sum, v| sum.add(*v));
+        let p = Placing { text, own: None, align, shifts, snapped: true }.place(&Extents::new(up, 4.0, x_height, 20.0));
+        p.at + p.nudge
+    };
+    let plain = |shifts: &[f64]| moved(Baseline::Alphabetic, None, 10.0, 16.0, shifts);
+    // 正も負も 0 の側へ：31.9/64 は 31/64、−32.9/64 は −32/64（−0.5 は 0 へ）
+    for (v, want) in [(31.9, 0.0), (32.0, 1.0), (-32.0, 0.0), (-32.9, 0.0), (-33.0, -1.0), (-96.9, -1.0), (-97.0, -2.0)]
+    {
+        assert!((plain(&[v / 64.0]) - want).abs() < 1e-12, "{v}/64");
+    }
+    // 1 つずつ：0.31（19.84/64）は 19/64 になる
+    assert!((plain(&[0.31, 2.5125 - 0.31]) - 2.0).abs() < 1e-12);
+    assert!((plain(&[0.31, 2.514_06 - 0.31]) - 3.0).abs() < 1e-12);
+    // 基準線の高さは四捨五入：x の高さの半分が 287.36/64 なら 4、287.68/64 なら 5
+    let middle = |half: f64| moved(Baseline::Middle, None, 2.0 * half, 16.0, &[]);
+    assert!((middle(4.49) - 4.0).abs() < 1e-12 && (middle(4.495) - 5.0).abs() < 1e-12);
+    // Georgia 27 px の middle（6.4995）は 7、Courier New 12.75 px の hanging と middle の和（8.8 ＋ 2.6957）は 12
+    assert!((middle(6.4995) - 7.0).abs() < 1e-12);
+    assert!((moved(Baseline::Middle, Some(Baseline::Hanging), 5.3914, 11.0, &[]) - 12.0).abs() < 1e-12);
+}
+
 /// 位置と丸める和（`m6-c1/check5/i5.py` で、Helvetica などの 37 px と 25 px・3 つの `text` の値・5 つの要素の値・4 つの `alignment-baseline`・
 /// 2 つのずれの 240 組を、Chrome の画素と照らして外れ 0 だった式）を、場合分けのまま書き下したもの。
-fn naive(e: &Extents, p: &Placing) -> (f64, f64) {
+fn naive(e: &Extents, p: &Placing, shift: f64) -> (f64, f64) {
     let h = |k: Baseline| match k {
         Baseline::Alphabetic => 0.0,
         Baseline::Middle => e.x_height() * 0.5,
@@ -107,14 +150,17 @@ fn naive(e: &Extents, p: &Placing) -> (f64, f64) {
         (None, None) => h(p.text),
         (None, Some(own)) => h(own),
     };
-    let boxes = match (p.align, p.own) {
-        (Some(a), None) => h(a) + h(p.text),
-        (Some(a), Some(own)) => h(a) + h(p.text) - h(own),
-        (None, _) => h(p.text),
+    // 描く位置は 1/64 px の升の数（整数）で
+    let near = |k: Baseline| (h(k) * 64.0 + 0.5).floor() as i64;
+    let cut = (shift * 64.0) as i64;
+    let (on, grid) = match (p.align, p.own) {
+        (Some(a), None) => (near(a) + near(p.text), near(a) + near(p.text)),
+        (Some(a), Some(own)) => (near(a), near(a) + near(p.text) - near(own)),
+        (None, None) => (near(p.text), near(p.text)),
+        (None, Some(own)) => (near(own), near(p.text)),
     };
-    let s = boxes + p.shifts;
-    let whole = if (s + 0.5).rem_euclid(1.0) == 0.0 { s + 0.5 } else { s.round() };
-    (place + p.shifts, if p.snapped { whole - s } else { 0.0 })
+    let line = if p.snapped { (grid + cut + 32).div_euclid(64) * 64 + on - grid } else { on + cut };
+    (place + shift, line as f64 / 64.0)
 }
 
 #[test]
@@ -134,9 +180,10 @@ fn placing_matches_the_case_by_case_form() {
         let align = (rng.below(2) > 0).then(|| kind(&mut rng));
         let e = Extents::new(up, down, x_height, 20.0);
         let p = placing(text, own, align, shifts, rng.below(4) > 0);
-        let (got, want) = (p.place(&e), naive(&e, &p));
-        assert!((got.at - want.0).abs() < 1e-9 && (got.nudge - want.1).abs() < 1e-9, "{p:?} {e:?} {got:?} {want:?}");
-        assert!(got.nudge > -0.5 && got.nudge <= 0.5);
+        let (got, want) = (p.place(&e), naive(&e, &p, shifts));
+        assert!((got.at - want.0).abs() < 1e-9 && got.line == want.1, "{p:?} {e:?} {got:?} {want:?}");
+        assert_eq!(got.nudge, if p.snapped { got.line - got.at } else { 0.0 });
+        assert!(got.nudge.abs() < 0.5 + 4.0 / 64.0);
         halves += u32::from(got.nudge == 0.5);
     }
     assert!(halves > 500, "四捨五入の境に当たった例が {halves}");
@@ -153,16 +200,20 @@ fn everything_stays_finite() {
                 assert!(e.drop(k).is_finite());
                 for shifts in wild {
                     let p = placing(k, Some(Baseline::Top), Some(Baseline::Central), shifts, true).place(&e);
-                    assert!(p.at.abs() <= FAR && p.nudge.abs() <= 0.5, "{a} {b} {k:?} {shifts} {p:?}");
+                    assert!(
+                        p.at.abs() <= FAR && p.nudge.is_finite() && p.line_y(a).abs() <= FAR,
+                        "{a} {b} {k:?} {shifts} {p:?}"
+                    );
                 }
             }
             for s in [Shift::Sub, Shift::Super, Shift::Length(a), Shift::Percent(a)] {
                 assert!(e.shift(s).abs() <= FAR);
             }
-            assert!(add_shift(a, b).abs() <= FAR && x_height(Some(a), b, a, b).is_finite());
+            let sum = Shifts::NONE.add(a).add(b);
+            assert!(sum.sum.abs() <= FAR && sum.cut.abs() <= FAR && x_height(Some(a), b, a, b).is_finite());
             assert!(x_height(None, a, b, a).is_finite());
         }
     }
-    assert_eq!(add_shift(FAR, FAR), FAR);
+    assert_eq!(Shifts::NONE.add(FAR).add(FAR), Shifts { sum: FAR, cut: FAR });
     assert_eq!(bounded(f64::NAN), 0.0);
 }

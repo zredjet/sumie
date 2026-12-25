@@ -231,16 +231,17 @@ fn lines_that_vanish() {
     }
 }
 
-/// 実線と二重は寄せない。
+/// 実線と二重は画素に寄せない（1/64 px の升に載るだけ：5.3 は 5 ＋ 19/64、40.7 は 40 ＋ 44/64、33.33 は 33 ＋ 22/64）。
 #[test]
 fn bars_are_not_snapped() {
+    let (x, y, len) = (5.0 + 19.0 / 64.0, 40.0 + 44.0 / 64.0, 33.0 + 22.0 / 64.0);
     let l = drawn(LineKind::Under, LineStyle::Solid, weight(Thickness::Auto, 27.0));
     let Shape::Bars(b) = l.shape(&run(5.3, 40.7, 33.33)) else { panic!() };
-    assert_eq!((b.from, b.to, b.top, b.t, b.second), (5.3, 5.3 + 33.33, 42.7, 2.7, None));
+    assert_eq!((b.from, b.to, b.top, b.t, b.second), (x, x + len, y + 2.0, 2.7, None));
     let l = drawn(LineKind::Over, LineStyle::Double, px(2.0));
     let Shape::Bars(b) = l.shape(&run(5.3, 40.7, 33.33)) else { panic!() };
-    assert_eq!((b.top, b.second), (40.7 - 18.0, Some(40.7 - 18.0 - 3.0)));
-    assert_eq!(Shape::Bars(b).area(), Rect { x0: 5.3, y0: 40.7 - 21.0, x1: 5.3 + 33.33, y1: 40.7 - 18.0 + 2.0 });
+    assert_eq!((b.top, b.second), (y - 18.0, Some(y - 18.0 - 3.0)));
+    assert_eq!(Shape::Bars(b).area(), Rect { x0: x - 1.0, y0: y - 22.0, x1: x + len + 1.0, y1: y - 18.0 + 3.0 });
 }
 
 fn dashes(style: LineStyle, w: Weight, r: &Run) -> Dashes {
@@ -403,7 +404,7 @@ fn wave(w: Weight, r: &Run) -> Wave {
 fn wave_form() {
     // 太さ 2：下線の上の端 1 ＋ ずれ 3 ＝ 4
     let v = wave(px(2.0), &run(5.4, 40.3, 60.0));
-    assert_eq!((v.half, v.amp, v.y, v.t, v.from, v.to), (5.5, 7.5, 44.5, 2.0, 5.4, 65.4));
+    assert_eq!((v.half, v.amp, v.y, v.t, v.from, v.to), (5.5, 7.5, 44.5, 2.0, 5.0 + 25.0 / 64.0, 65.0 + 25.0 / 64.0));
     let v = wave(weight(Thickness::Auto, 27.0), &run(5.4, 40.3, 60.0));
     // 太さ 2.7：floor(6.4) ＋ .5・floor(9.1) ＋ .5・round(40.296875 ＋ 2 ＋ 3.7) ＋ .5
     assert_eq!((v.half, v.amp, v.y, v.t), (6.5, 9.5, 46.5, 2.7));
@@ -430,9 +431,9 @@ fn wave_snapping() {
         assert!(whole(v.head + r.shift.x) && whole(v.y + r.shift.y - 0.5), "{r:?} {v:?}");
         let mid = r.y + 4.0;
         assert!((v.y - 0.5 - mid).abs() <= 0.5 + 1.0 / 64.0, "{r:?} {v:?}");
-        let phase = |v: &Wave| (v.head - r.x).rem_euclid(2.0 * v.half);
+        let phase = |v: &Wave| (v.head - v.from).rem_euclid(2.0 * v.half);
         let p = phase(&v);
-        assert!(p <= 0.5 || p >= 11.0 - 0.5 - 1e-9, "{r:?} {v:?}");
+        assert!(p <= 0.5 + 1e-9 || p >= 11.0 - 0.5 - 1e-9, "{r:?} {v:?}");
         let row = wave(px(2.0), &Run { snap: WaveSnap::Row, ..r });
         assert_eq!(row.y, v.y);
         let off = wave(px(2.0), &Run { snap: WaveSnap::Off, ..r });
@@ -457,16 +458,16 @@ fn waves_cover_the_line() {
         let v = wave(w, &r);
         let period = 2.0 * v.half;
         let end = v.head + v.count as f64 * period;
-        assert!(v.head <= r.x - v.t && v.head + period > r.x - v.t - 1e-9, "{v:?}");
+        assert!(v.head <= v.from - v.t && v.head + period > v.from - v.t - 1e-9, "{v:?}");
         assert!(end >= v.to + v.t - 1e-9 && end - period < v.to + v.t + 1e-9, "{v:?}");
         let [a, b, c, d] = v.cubic(1);
         assert_eq!([a.y, b.y, c.y, d.y], [v.y, v.y + v.amp, v.y - v.amp, v.y]);
         assert_eq!((a.x, d.x), (v.cubic(0)[3].x, v.cubic(2)[0].x));
         assert!((b.x - a.x - v.half).abs() < 1e-9 && b.x == c.x);
-        // 覆う矩形は、曲線のいちばん遠い所に、線の太さの半分を足したもの
+        // 覆う矩形は、曲線のいちばん遠い所に、線の太さの半分と 1 px を足したもの
         let top = (0..=4000).map(|k| cubic_at(a, b, c, d, f64::from(k) / 4000.0).y).fold(0.0, |m: f64, y| m.max(y));
         let area = Shape::Wave(v).area();
-        assert!((area.y1 - v.t / 2.0 - top).abs() < 1e-4 * v.amp && (area.x0, area.x1) == (v.from, v.to));
+        assert!((area.y1 - 1.0 - v.t / 2.0 - top).abs() < 1e-4 * v.amp && (area.x0, area.x1) == (v.from, v.to));
     }
 }
 
@@ -531,7 +532,7 @@ fn rows_left_for_later_lines() {
 fn gaps() {
     let ink = Ink { left: 14.0, right: 24.0 };
     let gap = |w, x, stretch, dx| {
-        let g = drawn(LineKind::Under, LineStyle::Solid, w).gap(ink, x, stretch, dx).unwrap();
+        let g = drawn(LineKind::Under, LineStyle::Solid, w).gap(ink, x, 0.0, stretch, dx).unwrap();
         (g.from, g.to)
     };
     assert_eq!(gap(px(4.0), 16.0, 1.0, Some(0.0)), (26.0, 44.0));
@@ -545,8 +546,29 @@ fn gaps() {
     assert_eq!(gap(weight(Thickness::Auto, 27.0), 16.0, 1.0, None), (27.3, 42.7));
     // 余白 0 と、幅のない墨：切れ目なし
     let line = drawn(LineKind::Under, LineStyle::Dotted, px(0.0));
-    assert_eq!(line.gap(Ink { left: 5.0, right: 5.0 }, 0.0, 1.0, Some(0.0)), None);
-    assert_eq!(line.gap(ink, 0.0, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
+    assert_eq!(line.gap(Ink { left: 5.0, right: 5.0 }, 0.0, 0.0, 1.0, Some(0.0)), None);
+    assert_eq!(line.gap(ink, 0.0, 0.0, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
+    // 線の頭は 1/64 px へ切り捨て、そこからの送りの和は丸めない
+    assert_eq!(line.gap(ink, 0.51, 0.0, 1.0, None), Some(Gap { from: 14.5, to: 24.5 }));
+    assert_eq!(line.gap(ink, 0.499, 0.01, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
+    assert_eq!(line.gap(ink, -0.51, 0.25, 1.0, None), Some(Gap { from: 13.75, to: 23.75 }));
+}
+
+/// どの種類の線も、頭とベースラインは 1/64 px へ（0 の側へ）切り捨て、長さは切り上げる（`m6-d1/frac.py`・`fracx.py`：実線の縁の濃さ 700 例）。
+#[test]
+fn ends_sit_on_the_grid() {
+    let bars = |x, y, len| match drawn(LineKind::Under, LineStyle::Solid, px(2.0)).shape(&run(x, y, len)) {
+        Shape::Bars(b) => (b.from, b.to, b.top - 1.0),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(bars(1.51, 40.99, 10.01), (1.5, 1.5 + 10.0 + 1.0 / 64.0, 40.0 + 63.0 / 64.0));
+    assert_eq!(bars(-1.51, -40.99, 10.0), (-1.5, 8.5, -40.0 - 63.0 / 64.0));
+    // 帯と、残る行も、升に載せた高さから
+    for style in STYLES {
+        let l = drawn(LineKind::Under, style, px(3.0));
+        assert_eq!((l.band(40.99), l.rows(40.99, 0.3)), (l.band(40.984_375), l.rows(40.984_375, 0.3)), "{style:?}");
+        assert_eq!(l.shape(&run(3.99, 40.99, 50.99)), l.shape(&run(3.984_375, 40.984_375, 51.0)), "{style:?}");
+    }
 }
 
 /// SVG の道のデータ（上が正の書体の座標でなく、下が正の px）の墨。
@@ -810,7 +832,7 @@ fn wild_values_stay_finite() {
                             assert!(top.is_finite() && bottom.is_finite() && top <= bottom);
                             let Some(band) = l.band(y) else { continue };
                             assert!(band.lo.is_finite() && band.hi.is_finite() && band.lo <= band.hi, "{band:?}");
-                            if let Some(g) = l.gap(Ink { left: -bounded(a).abs(), right: 3.0 }, c, a, Some(c)) {
+                            if let Some(g) = l.gap(Ink { left: -bounded(a).abs(), right: 3.0 }, c, y, a, Some(c)) {
                                 assert!(g.from.is_finite() && g.to.is_finite());
                                 let mut out = MVec::new(&b);
                                 let cuts = [Cut::new(g, None), Cut::new(g, Some((top, bottom)))];

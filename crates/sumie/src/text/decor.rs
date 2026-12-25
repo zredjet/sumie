@@ -16,7 +16,7 @@
 //!
 //! どの値も Chrome 159 を測って決めた（ADR-241・ADR-253）。答えは、どんな入力でも有限で、回る数は渡した長さだけで決まる。
 
-use super::baseline::{Baseline, Extents, bounded, round};
+use super::baseline::{Baseline, Extents, bounded, cut64, round};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -196,10 +196,10 @@ pub(crate) fn line(kind: LineKind, style: LineStyle, weight: Weight, rule: Rule,
 /// 線を引く範囲（1 つの続きの字）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Run {
-    /// 線の頭とアルファベットのベースライン（文字の座標。`y` は丸めて動いたあと）
+    /// 線の頭とアルファベットのベースライン（文字の座標。`y` は `baseline::Placed::line_y` の答え）。どちらも 1/64 px へ切り捨てて使う
     pub(crate) x: f64,
     pub(crate) y: f64,
-    /// 線の長さ（送りの和）
+    /// 線の長さ（送りの和。1/64 px へ切り上げて使う）
     pub(crate) len: f64,
     /// 点線・破線の頭を寄せるときに、頭から引いておく長さ：横書きは 0、縦書きは箱の端までの下の高さ（`sideways-lr` は上の高さ）
     pub(crate) lead: f64,
@@ -310,29 +310,26 @@ impl Shape {
         }
     }
 
-    /// 描く所を覆う矩形（途切れる線の、[`keep`] に渡す範囲。実線ならちょうど線の矩形）。
+    /// 途切れる線の、[`keep`] に渡す範囲。実線は線の矩形そのもので、残る矩形をそのまま塗る。ほかの形は、残る矩形を切り抜きに使うので、形の縁に
+    /// 切り抜きの縁が重ならない（縁の画素の被覆が 2 度掛からない）ように、形より 1 px 広い。波の左右だけは、線の端でちょうど切る。
     pub(crate) fn area(&self) -> Rect {
+        let around = |x0: f64, x1: f64, y0: f64, y1: f64| Rect { x0, y0: y0 - 1.0, x1, y1: y1 + 1.0 };
         match self {
             Shape::Empty => Rect::EMPTY,
-            Shape::Bars(b) => {
-                let second = b.second.unwrap_or(b.top);
-                Rect { x0: b.from, y0: math::min(b.top, second), x1: b.to, y1: math::max(b.top, second) + b.t }
+            Shape::Bars(Bars { from, to, top, t, second: None }) => Rect { x0: *from, y0: *top, x1: *to, y1: top + t },
+            Shape::Bars(Bars { from, to, top, t, second: Some(second) }) => {
+                around(from - 1.0, to + 1.0, math::min(*top, *second), math::max(*top, *second) + t)
             }
             Shape::Dashes(d) => {
                 let (r, cap) = (d.t / 2.0, if d.round { d.t / 2.0 } else { 0.0 });
-                Rect { x0: d.from - cap, y0: d.y - r, x1: d.to + cap, y1: d.y + r }
+                around(d.from - cap - 1.0, d.to + cap + 1.0, d.y - r, d.y + r)
             }
             Shape::Wave(w) => {
                 let r = w.amp * SWING + w.t / 2.0;
-                Rect { x0: w.from, y0: w.y - r, x1: w.to, y1: w.y + r }
+                around(w.from, w.to, w.y - r, w.y + r)
             }
         }
     }
-}
-
-/// 1/64 px に、0 の側へ切り捨てる。
-fn cut64(v: f64) -> f64 {
-    (v * 64.0).trunc() / 64.0
 }
 
 /// 送りの和を 1/64 px に切り上げる（`text::layout` のかけらの幅と同じに、f32 にしてから）。
@@ -344,22 +341,13 @@ fn raise64(v: f64) -> f64 {
 const SWING: f64 = 0.288_675_134_594_812_9;
 
 impl Line {
-    /// 点線・破線・波のベースライン（1/64 px へ切り捨てる）。
-    fn grid(&self, y: f64) -> f64 {
-        let y = bounded(y);
-        match self.style {
-            LineStyle::Solid | LineStyle::Double => y,
-            LineStyle::Dotted | LineStyle::Dashed | LineStyle::Wavy => cut64(y),
-        }
-    }
-
     /// 線の形を作る。
     pub(crate) fn shape(&self, run: &Run) -> Shape {
-        let (x, len, t) = (bounded(run.x), bounded(run.len), self.weight.t);
+        let (x, y, t) = (cut64(bounded(run.x)), cut64(bounded(run.y)), self.weight.t);
+        let len = raise64(bounded(run.len));
         if len <= 0.0 {
             return Shape::Empty;
         }
-        let y = self.grid(run.y);
         let top = y + self.top;
         match self.style {
             LineStyle::Solid => Shape::Bars(Bars { from: x, to: x + len, top, t, second: None }),
@@ -368,7 +356,7 @@ impl Line {
             LineStyle::Dotted | LineStyle::Dashed => {
                 let lead = bounded(run.lead);
                 let start = (x - lead).trunc();
-                let long = (cut64(x - lead) + raise64(len)).trunc() - start;
+                let long = (x - lead + len).trunc() - start;
                 if long <= 0.0 { Shape::Empty } else { Shape::Dashes(self.dashes(start + lead, long, y)) }
             }
         }
@@ -459,10 +447,9 @@ impl Line {
         Wave { from: x, to, head: head + first * 2.0 * half, y: y + 0.5, t, half, amp, count }
     }
 
-    /// 途切れを見る帯の、縮める前の上下の端（文字の座標）。
+    /// 途切れを見る帯の、縮める前の上下の端（文字の座標）。`y` は 1/64 px の升に載ったベースライン。
     fn reach(&self, y: f64) -> (f64, f64) {
         let t = self.weight.t;
-        let y = self.grid(y);
         match self.style {
             LineStyle::Solid => (y + self.top, y + self.top + t),
             LineStyle::Double => {
@@ -486,7 +473,7 @@ impl Line {
         if self.kind == LineKind::Through {
             return None;
         }
-        let y = bounded(y);
+        let y = cut64(bounded(y));
         // 実線と二重は `y` に依らない（引いて足し戻す丸めを、覚えの鍵に入れない）
         let (top, bottom) = match self.style {
             LineStyle::Solid | LineStyle::Double => self.reach(0.0),
@@ -502,15 +489,15 @@ impl Line {
     /// この線の切れ目が、後に描く線にも残る行（文字の座標。画面の行 `floor(上の端)` から `floor(下の端)` まで）。`dy` は [`Run::shift`] の縦。
     pub(crate) fn rows(&self, y: f64, dy: f64) -> (f64, f64) {
         let dy = bounded(dy);
-        let (top, bottom) = self.reach(y);
+        let (top, bottom) = self.reach(cut64(bounded(y)));
         ((top + dy).floor() - dy, (bottom + dy).floor() + 1.0 - dy)
     }
 
-    /// 字の墨から切れ目を作る。`x` は字の原点（文字の座標）、`stretch` は字を横に伸ばす倍率（余白も伸びる）、`dx` は [`Run::shift`] の横で、
-    /// 画面の画素に丸めない（斜めの字・道の上の字）なら None。
-    pub(crate) fn gap(&self, ink: Ink, x: f64, stretch: f64, dx: Option<f64>) -> Option<Gap> {
+    /// 字の墨から切れ目を作る。字の原点は、線の頭 `head`（[`Run::x`]。1/64 px へ切り捨てる）から `at` だけ先（送りの和。丸めない）。`stretch` は
+    /// 字を横に伸ばす倍率（余白も伸びる）、`dx` は [`Run::shift`] の横で、画面の画素に丸めない（斜めの字・道の上の字）なら None。
+    pub(crate) fn gap(&self, ink: Ink, head: f64, at: f64, stretch: f64, dx: Option<f64>) -> Option<Gap> {
         let margin = math::min(self.weight.t, MARGIN_MOST) * bounded(stretch).abs();
-        let x = bounded(x);
+        let x = cut64(bounded(head)) + bounded(at);
         let (from, to) = (x + ink.left - margin, x + ink.right + margin);
         let (from, to) = match dx.map(bounded) {
             Some(dx) => (round(from + dx) - dx, round(to + dx) - dx),
