@@ -66,7 +66,7 @@ fn estimate_stage<T>(
     }) else {
         return l;
     };
-    let l = l.str(&format!("{key}_ms"), format!("{ms:.3}")).int(&format!("{key}_self_work_min"), work);
+    let l = l.str(&format!("{key}_ms"), format!("{ms:.3}")).int(&format!("{key}_self_work_seen"), work);
     if work > 0 { l.str(&format!("{key}_ns_per_unit_max"), format!("{:.3}", ms * 1e6 / work as f64)) } else { l }
 }
 
