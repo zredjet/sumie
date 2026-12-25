@@ -205,7 +205,7 @@ fn rounded(v: f64) -> f64 {
 }
 
 /// skrifa が仮の点を取る字形：複合の字形に USE_MY_METRICS の部品があれば、その部品（入れ子ならその中も）。
-fn metrics_glyph(font: &FontRef<'_>, g: GlyphId) -> GlyphId {
+pub(crate) fn metrics_glyph(font: &FontRef<'_>, g: GlyphId) -> GlyphId {
     let (Ok(loca), Ok(glyf)) = (font.loca(None), font.glyf()) else { return g };
     let mut whole = g;
     for _ in 0..=1024 {
