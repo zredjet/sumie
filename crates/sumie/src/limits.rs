@@ -58,9 +58,10 @@ pub struct RenderLimits {
     pub canvas_pixels: u64,
     /// 描く節の数（pattern などの描き直しを含む。文字は、字形と飾りの線 1 つずつを 1 と数える）
     pub render_nodes: u64,
-    /// 見積もり自身の手間と確保（`Tree::estimate`・`Plan::estimate_region`）。文字の分は、計画と同じ仕事（字の型を作る）なので、手間を
-    /// `plan_work` で払い、`estimate_work` は効かない（描ける文書を見積もりだけで断らないため）。確保はこの上限。文字の多い文書の
-    /// `Tree::estimate` は、既定の上限だと数秒かかりうる（途中で中止できる）
+    /// 見積もり自身の手間と確保（`Tree::estimate`・`Plan::estimate_region`）。`Tree::estimate` が字の型を作る手間は、計画と同じ仕事なので、
+    /// `plan_work` で払う（描ける文書を見積もりだけで断らないため）。`estimate_work` に入る文字の分は、範囲の見積もりが字を 1 つずつ見る
+    /// 手間だけ。確保は、図形と文字の分をそれぞれ `estimate_bytes` で数える（合わせて 2 倍まで）。文字の多い文書の `Tree::estimate` は、
+    /// 既定の上限だと数秒かかりうる（途中で中止できる）
     pub estimate_work: u64,
     pub estimate_bytes: u64,
     /// 計画の手間（文字を見積もる手間も、この上限で払う）と、`Plan` が持ち続ける量
