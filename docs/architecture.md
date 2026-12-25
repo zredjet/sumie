@@ -1805,7 +1805,20 @@ M6 の単位ごとの決め（足す単位が、自分の行の下に書く）�
 
 - Y（向きの区切りと見た目の順の並べ）：まだ
 
-- D（装飾と基準線）：まだ
+- D（装飾と基準線。計算の部分まで。木・スタイル・組む本体・描く所につなぐのは、同じ単位の後半）：値を受けて値を返す計算だけで、式は Chrome 159 を測って決めた
+  （ADR-240 の計画の §5 と ADR-253）。どの答えも有限（±2⁹⁶ の内）。座標は文字の座標（文字の座標系の値に倍率を掛けた、画面の px）
+  - 基準線のずれ（`text::baseline`）：`Placing::place` が、`text` の基準線の種類・字の要素の `dominant-baseline`・`alignment-baseline`・`baseline-shift` の積もりから、
+    字の位置（`at`。丸めない。DOM の口の値）と、描くときだけ足す量（`nudge`。`tspan`・`a`・`textPath` の中の横書きの字だけ）と、線の乗る高さ（`line_y`）を返す
+  - 丸めの升：丸める和は、部分ごとに 1/64 px の升へ載せてから足す（基準線の高さは四捨五入、`baseline-shift` は 1 つずつ 0 の側へ切り捨て）。まとめて丸めると、境で 1 行ずれる
+  - 線の高さと太さ（`text::decor` の `weight`・`from_font`・`line`）：種類 3 × 形 5 と、字の要素の `dominant-baseline` で決まる 2 つの式（アルファベットの基準線から数えるもの・
+    字の真ん中から数えるもの。後のものは、言語の札で下線の側が替わる）
+  - 線の形（`Line::shape` → `Shape`）：長方形 1 つか 2 つ・点か棒の並び・波。並びは数と周期で持ち、点を確保しない（描く側が 1 つずつ取り出す）。数は長さに比例する
+    （点は 2 px に 1 つまで、波は 7 px に 1 つまで。0.5 px より細い点線・破線は、薄い通しの線にする）
+  - 途切れ：見る帯（`Line::band`）→ 字の輪郭が帯を通る所の左右の端（`ink`）→ 切れ目（`Line::gap`）→ 残る矩形（`keep`）。帯は字のベースラインから数えるので、`ink` の答えは
+    輪郭・変形・帯の組（`InkKey`）で覚えられる。`keep` は、線自身の切れ目と、先に描いた同じ種類の外の線の切れ目（`Line::rows` の行だけ）を抜き、重ならない矩形に分ける。
+    実線はその矩形を塗り、ほかの形はその中だけに描く
+  - 途切れない文字（`text::decor::noskip`）：Chrome を 1 字ずつ測った 139 の範囲（ADR-253）
+  - 手間は `cost::ink`・`cost::keep`、照らしの口は `fuzzing::decor_ops`
 
 - X2（`textPath` をつなぐ）：まだ
 
@@ -1873,7 +1886,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
 `mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・
-`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の
+`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`・`mutate_decor.rs`。種と回数を固定。`sumie-testkit` の
 ChaCha8）を持つ。
 
 ---

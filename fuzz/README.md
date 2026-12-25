@@ -29,6 +29,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 | `font_var` | 可変の書体の座標・高さ・送り・点の差分（`fvar`・`avar`・`gvar`・`HVAR`・`MVAR`）。入力の終わりの 20 バイトが書体の指定（太さ・幅・傾き・大きさ・代わりの書体か・`font-variation-settings` 2 つまで）で、1 件で最初の書体の 24 字形まで。座標の番号が（書体, 座標）と 1 対 1・指定を逆の順に読んでも同じ答え・既定の実体が差分なしと同じ・1 回の払い・返しすぎ・1 字形の手間が上限の内・どの答えも仕様から別に書いた読み（`sumie_testkit::font_gen::naive_var`）と同じ | `sumie::fuzzing::font_variations` |
 | `unicode` | 字のまとまりの区切り（UAX #29）・正準の分解と合成（UAX #15）・大文字への写し。頭の 2 バイトは旗（手間の上限・読み方・トルコ語）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びとして読む。区切りがすき間なく全部を覆うこと・規則を逐語に書いた別の口と同じ区切り・NFD・NFC（短い入力）・くり返しても変わらず互いに移り合うこと・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::unicode_ops` |
 | `bidi` | 双方向（UAX #9）の段と見た目の順（M6 の単位 B）。頭の 2 バイトは旗（手間の上限・読み方・段落の向き）と手間の上限で、残りを UTF-8 か、規則に当たりやすい 64 字の番号の並びか、段の並びとして読む。段が、規則を逐語に当てる別の口と同じ（192 字まで）・見た目の順が並べ替えになっていて、段ごとに裏返す別の口と同じ（512 個まで）・段の深さ・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::bidi_ops` |
+| `decor` | 飾りの線と基準線の計算（M6 の単位 D）。頭の 2 バイトは旗（手間の上限）と手間の上限で、残りから、書体の高さ・基準線のずれ・線 4 本まで・字の輪郭 12 個まで（狙った値・そのままの 8 バイトの数も混ぜる）を作る。答えが有限・点と棒と波の数が長さに見合う・墨の左右の端が、輪郭を細かく歩いて見た交わりを含む・残した矩形が、切れ目の端で分けた升を 1 つずつ見た答えと同じ・手間と確保 ≤ `cost` の式・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::decor_ops` |
 | `shape_aat` | AAT の組版（`morx`・`kerx`・`ankr`・Apple の `kern`・`trak`。M5 の単位 K・M6 の単位 M）。頭の 3 バイトで求める feature・大きさと向き（2 バイト目の上の 2 ビット：右から左か、文字の種類の本来の向きと逆か）・字の数（下の 5 ビット）と言語（上の 3 ビット）を選び、続きが字、残りが書体（`sumie_testkit::font_gen::aat::Case`）。字形の数が頭打ちの内・消した字形と挿入の印が残らない・まとまりが順に並び（向きで大きい順か小さい順）、入力の字を指す・手間が見積もりの式の内（留まり続ける状態機械でも）・1 回の払い・返しすぎ・同じ入力で同じ結果 | `sumie::fuzzing::aat_shape` |
 | `text_layout` | 字の位置（割り当て・並べ方・`text-anchor`・`textLength`）。入力のバイトから、字・要素の入れ子と位置の並び・組んだ結果（合字・記号・負の送りを含む）を作る。頭の 1 バイトは旗（手間の上限・でたらめな数・長い文・深い入れ子・前提を破った範囲）で、2 バイト目は手間の上限か、文の頭の空白の形。かけらとまとまりがすき間なく全部を覆うこと・数が有限・1 回の払い・手間と確保が見積もりの内・くり返しても位置と印のビットまで同じ・段 × 字の素朴な求め方と同じかけら・まとまり・字形の位置・区切りの大きさ（ふつうの大きさの数で、512 字・96 要素・`spacingAndGlyphs` 16 個・1 万倍の伸びまで。手間の上限で止まったものと、前提を破った範囲は照らさない。後のほうは、数が有限・払い・返しすぎだけを見る） | `sumie::fuzzing::text_layout_ops` |
 | `text` | 文字のある SVG を、書体の集まりといっしょに木を作る段まで通す（M5 の単位 T）。入力のバイトから、書体 1〜3 個（glyf・CFF・可変・組版の表つき・数バイト壊したもの）・代わりの並び・整った SVG（文字の置き場〔本体・use・型紙の種類・feImage の参照先〕と効果と値の文脈を混ぜたもの）を組む（`sumie_testkit::text_gen::text_case`）。`tree` と同じ確かめ（見積もり ≥ 実際・1 回の払い・返しすぎ・同じ入力で同じ木か同じ断り・見積もりの上限で作っても同じ木）と、`text` の箱の値が有限で向きが正しいこと。描く段は、文字を描く単位 P が足す | `sumie::fuzzing::text_ops` |
@@ -56,6 +57,7 @@ architecture.md §9）。種は `seeds/<対象>/`（コミットする）、育�
 `unicode` の種は `crates/sumie/tests/mutate_unicode.rs` の `seeds` と同じにする（`fuzz_seeds_match_unicode_seeds` が照らす。書き直すのは
 `cargo test -p sumie --test mutate_unicode -- --ignored`）。
 `bidi` の種は `crates/sumie/tests/mutate_bidi.rs` の `seeds` と同じにする（書き直すのは `cargo test -p sumie --test mutate_bidi -- --ignored`）。
+`decor` の種も同じ（`crates/sumie/tests/mutate_decor.rs`・`write_decor_seeds`）。
 `xml`・`dtd`・`css`・`values`・`document`・`path`・`stroke`・`tree`・`render`・`render_gen`・`font_sfnt` の種は `crates/sumie/tests/mutate.rs` の種つきの変異の試験も使う（`dtd` は DTD の、`css` は
 CSS の目印の字句で変異させる）。`tree`・`render`・`render_gen` の種は、上限を狙って安全に断る種として名前を挙げたもの（`TREE_UNREACHED`・`RENDER_UNREACHED`。いまは無い）を除いて、確かめの終わりまで届く。libFuzzer の既定の長さ（4096 バイト）
 では、長い名前・大きな実体のような長い入力の場合に届かないので、それは `crates/sumie/src/xml/tests.rs` の試験が受け持つ。
@@ -113,6 +115,8 @@ mkdir -p corpus/unicode
 cargo fuzz run -s none unicode corpus/unicode seeds/unicode -- -dict=dict/unicode.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/bidi
 cargo fuzz run -s none bidi corpus/bidi seeds/bidi -- -dict=dict/bidi.dict -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
+mkdir -p corpus/decor
+cargo fuzz run -s none decor corpus/decor seeds/decor -- -max_len=1024 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 mkdir -p corpus/shape_aat
 cargo fuzz run -s none shape_aat corpus/shape_aat seeds/shape_aat -- -dict=dict/sfnt.dict -max_len=8192 -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
 ```
