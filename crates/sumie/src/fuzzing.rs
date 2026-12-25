@@ -1220,6 +1220,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
     let dash = dash_sets.get(usize::from(head[2] % 5)).copied().unwrap_or(&[]);
     // 閉じた部分パスの全体が 1 本の破線に入るとき、始めの角をつながないか（計画は道の形で決める）
     let whole_open = (head[2] / 5) % 2 == 1;
+    let rect = (head[2] / 10) % 2 == 1;
     let offset = f64::from(head[3]) - 100.0;
     struct Count {
         loops: u64,
@@ -1248,7 +1249,7 @@ pub fn stroke_ops(data: &[u8]) -> Check {
         // 計画と同じ許し（ADR-97 (1)）と、計画と同じ部分パスの集め方（滑らかな点の印とつなぎ目の判定を含む）
         let pen = Pen { half, cap, join, miter_limit: limit, scale: 1.0, tol: 0.1, major: false };
         let dashes = Dashes::new(dash, offset, crate::geom::stroke::PHASE_SNAP, &b)?;
-        let dashes = dashes.map(|d| d.with_near(1.0 / 16384.0));
+        let dashes = dashes.map(|d| d.with_near(1.0 / 16384.0).with_rect(rect));
         let mut poly = PolyBuf::new(&b);
         poly.keep_skips = dashes.is_some();
         let mut scratch = PolyBuf::new(&b);

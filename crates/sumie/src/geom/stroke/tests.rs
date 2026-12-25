@@ -607,3 +607,37 @@ fn dash_boundaries_snap_to_corners_in_f32() {
     assert!(p.iter().all(|s| s.windows(2).all(|w| w[0] == w[1] || w[0].x == w[1].x || w[0].y == w[1].y)), "{p:?}");
     assert!(p.iter().any(|s| s[0] == Point::new(50.2, 40.7) || *s.last().unwrap() == Point::new(50.2, 40.7)), "{p:?}");
 }
+
+/// 始めの角のすぐ手前で始まる最後の部分に最初の部分をつなぐとき、落とす点も、写す点と同じだけ歩みを払う（ADR-262）。
+#[test]
+fn points_dropped_at_the_start_corner_are_paid() {
+    let q = 1.0 / 16384.0;
+    let step = q * 1.2;
+    let work = |n: usize, before: f64| {
+        // 始めの点のそばを縦に行き来する `n` 点（隣どうしは見分けられる長さ）と、大きな四角
+        let mut v = vec![Point::new(0.0, 0.0)];
+        v.extend((0..n).map(|i| Point::new(0.0, if i % 2 == 0 { step } else { 0.0 })));
+        v.extend([Point::new(40.0, 0.0), Point::new(40.0, 40.0), Point::new(0.0, 40.0)]);
+        // 周は、行き来と四角の 4 辺（`n` は偶数なので、行き来は始めの点に戻って終わる）
+        let short = n as f64 * step;
+        let budget = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        let (mut buf, mut head) = (PolyBuf::new(&budget), PolyBuf::new(&budget));
+        let dash = [short + 10.0, 150.0 - before, 500.0, 1.0];
+        let d = Dashes::new(&dash, 0.0, 0.0, &budget).unwrap().unwrap().with_near(q);
+        let mut last = 0;
+        dash_polyline(Poly::corners(&v), true, true, &d, &mut buf, &mut head, &budget, None, &mut |s, _| {
+            last = s.pts.len();
+            Ok(())
+        })
+        .unwrap();
+        (budget.work(), last)
+    };
+    let n = 20_000usize;
+    // 始めの点から見て短い所で始まる（点を落とす）と、離れた所で始まる（全部を写す）
+    let ((dropped, few), (copied, many)) = (work(n, q * 0.6), work(n, 1.0));
+    assert!(few < 10 && many > n, "{few} {many}");
+    // 違うのは、写す点を置き場に足す分（点と印で 2 度）だけ
+    use crate::cost::{OP_STEP, copy};
+    let push = 2 * OP_STEP + copy(size_of::<Point>() as u64) + copy(1);
+    assert!(copied <= dropped + n as u64 * push + 100 * OP_STEP, "{dropped} {copied}");
+}

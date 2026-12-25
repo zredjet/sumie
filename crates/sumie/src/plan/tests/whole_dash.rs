@@ -650,6 +650,20 @@ fn a_dash_boundary_next_to_the_start_corner() {
             path(d, &at, "")
         };
         assert!(furthest(&of("M20 20v.00007L62 40L20 60z"), &of("M20 20L62 40L20 60z")) <= 4, "{cap}");
+        // 短い点がいくつ続いても、すべて落とす（隣どうしは見分けられる長さ、部分の始めの点からは見分けられない所）
+        for n in [0usize, 1, 2, 40] {
+            let zigzag = "l.00005-.000066l-.00005 .000066".repeat(n);
+            // 始めの点から短い点の終わりまでの長さ（`y` はその点の y）。最後の部分は、始めの点の .00004 手前から
+            let of = |y: f64, short: f64, d: &str| {
+                let gap = short + 42f64.hypot(40.0 - y) + 42f64.hypot(20.0) + 40.0 - 20.0 - 0.00004;
+                let at = format!("stroke-width=\"12\" stroke-linecap=\"{cap}\" stroke-dasharray=\"20 {gap:.9} 500 1\"");
+                path(d, &at, "")
+            };
+            let short = 0.00007 + n as f64 * 2.0 * 0.00005f64.hypot(0.000066);
+            let long = of(20.00007, short, &format!("M20 20v.00007{zigzag}L62 40L20 60z"));
+            let plain = of(20.0, 0.0, "M20 20L62 40L20 60z");
+            assert!(furthest(&long, &plain) <= 4, "{cap} {n}");
+        }
     }
     // 最初の部分が曲線の中で終わる（曲線で始まる・線のあとに曲線）ときは、最後の部分がない形と同じ
     for (d, ends) in [
