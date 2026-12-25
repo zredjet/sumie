@@ -236,7 +236,7 @@ sumie は絵の一部だけを描くこともでき、その画素は、全体�
 | C-8b | **`:host` が当たらない。** `use` で写した中身の規則で、`use` を指す `:host` を書いたとき | — | M7 で直す | 115 (7) |
 | C-8c ✓ | **`symbol` の中の `width: inherit` が効かない。** `use` か `symbol` の**属性**で書いた幅を受けず、図形が消える。CSS で書いた幅は受ける | — | 未決 | 251 (9) |
 | C-8d ✓ | **`revert-layer` が前の宣言に戻る。** Chrome は、同じ層の宣言をまとめて戻す | 正しく戻すには、層ごとの宣言をすべて覚える必要がある | 残す | 74 (9)・77 (6)・138 (4) |
-| C-8e ✓ | **まれな値が Chrome と違う。** `style="color: ff0000"`（`#` なし）を、Chrome は赤、sumie は無効とみる。`url('#g' cross-origin(…))` を、Chrome は使い、sumie は無効とみる。属性の `rx="auto"` の楕円を、Chrome は描かず、sumie は描く | — | 未決 | 141 (3)・155 (3)（色は記録なし） |
+| C-8e ✓ | **まれな値が Chrome と違う。** `style="color: ff0000"`（`#` なし）を、Chrome は赤、sumie は無効とみる。`url('#g' cross-origin(…))` を、Chrome は使い、sumie は無効とみる。属性の `rx`・`ry` が読めない値（`rx="auto"`・`rx="foo"`・`rx="var(--a) !important"`）のとき、Chrome は 0（楕円は描かない）、sumie は書いていないのと同じ | — | 未決 | 141 (3)・155 (3)（色は記録なし） |
 
 ### 3.2 図形と線
 
@@ -410,9 +410,9 @@ sumie は画像のデコーダを持たず、呼び手が渡す。以下は渡�
 - **`var()`（根の大きさ）**：根の `width` が %・`vw`・未定義などに展開される形。Chrome は、大きさを渡さない `<img>` で 0 × 0 にすることが
   あり、sumie は直に書いた値か、書いていないのと同じに `viewBox` から決めて描く。根の `--w` を `@media` の中で変えて根の `width` に使う
   形も違う（Chrome は読む時刻で大きさが変わる）
-- **`var()`（文書の大きさに依る値）**：`line` の端・入れ子の `svg` の `width`・`height`・`markerWidth` が `vw`・`vh` などに展開されるか、
-  その変数か `font-size` を `@media (min-width: …)` などの中で決める形。Chrome は 0 × 0 の文書で決めた値を使う（`vw` は 0、`@media` の
-  中の宣言は効かない）。直に書いた `50vw`・`1em` と、`rect`・`use`・グラデーションなどでは正しく読む。sumie はどれも直に書いたのと同じ
+- **`var()`（文書の大きさに依る値）**：`line` の端・`markerWidth`・入れ子の `svg` の `width`・`height` が `vw`・`vh` などに展開される形と、
+  `line` の端・`markerWidth` の変数か `font-size` を `@media (min-width: …)` などの中で決める形。Chrome は 0 × 0 の文書で決めた値を使う
+  （`vw` は 0、`@media` の中の宣言は効かない）。直に書いた `50vw`・`1em` と、`rect`・`use`・グラデーションなどでは正しく読む。sumie はどれも直に書いたのと同じ
 - **`var()`（書き方）**：閉じていないかっこの中の `!important` を認める。`{}` と `var()` が空白なしで隣り合う値（`fill: var(--a){}`）と、
   規則の中の `fill: {var(--a)}` を、Chrome は使うときに壊れた値とし、sumie は宣言ごと捨てる（`style` 属性の `fill: {var(--a)}` の後ろに
   空白か ` !important` がある形は逆）
