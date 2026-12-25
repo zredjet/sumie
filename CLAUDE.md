@@ -64,7 +64,7 @@ docs/                      # 正本の文書
 | ゴールデンは追記だけ | `scripts/check-goldens-append-only.sh [--strict] [基準のコミット]`（`--history` で履歴のすべてのコミット、`--self-test` で自己試験） |
 | 本番の依存が libm だけ | `scripts/check-deps.sh`（`cargo tree -e normal,build --target all -p sumie` と libm の feature・出どころ） |
 | ファズ | 変えた対象だけ、1 本ずつ：`cd fuzz && cargo fuzz run <対象> "$(mktemp -d)" seeds/<対象> -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20`（1 つ目は空の使い捨てのフォルダ。`corpus/<対象>` を渡すと、何万もの入力を流し終えるまで 30 秒で止まらない。nightly は `fuzz/rust-toolchain.toml` の 1 か所）・種の流し直しは `scripts/fuzz-seeds.sh` |
-| 照合 | `cargo run -p sumie-tools --release -- compare-sumie --cache local/compare/sumie-m4-9 --out local/compare/<新しい名前>`（resvg と、撮影済みの Chrome の絵の両方と比べる）。**道具の「合格・不合格」の表示はまだ前の基準なので、「大きな崩れ」の線での見方は architecture.md §10 の「見方」に従う**。文字のある文書は、文字を描く枝が m0 に入ってから `--fonts tests/fonts/resvg --cache local/compare/sumie-m5-p2-1`。この 2 つのフォルダは撮り直せない絵の置き場なので、消さない・上書きしない（撮影済みの SVG を 1 バイトでも変えると、その絵は使われなくなる）。絵のない文書では Chrome を 1 件ずつ起こそうとする（いまは上限が 0 回なので断られるだけ。撮らない形にするまで上限を上げない） |
+| 照合 | `cargo run -p sumie-tools --release -- compare-sumie --cache local/compare/sumie-m4-9 --out local/compare/<新しい名前>`（resvg と、撮影済みの Chrome の絵の両方と比べる）。要約（`summary.txt`）と `index.html` の「絵の合否」が、そのまま合否。「人が見て決める」なら、絵を並べて私に見せる（読み方は architecture.md §10）。Chrome は起こさない。文字のある文書は、文字を描く枝が m0 に入ってから `--fonts tests/fonts/resvg --cache local/compare/sumie-m5-p2-1`。この 2 つのフォルダは撮り直せない絵の置き場なので、消さない・上書きしない（道具がいつも読む）。撮影済みの SVG を 1 バイトでも変えると、その絵は使われなくなり、理由を `compare_sumie/gate.rs` の `LOST` に書くまで不合格になる（名前を変えただけなら `MOVED` に書く） |
 | 計測 | `cargo run -p sumie-tools --release -- bench [--root corpus\|local/heavy] [--filter <道の一部>] [--repeat N] [--timeout 秒] [--out <file>]`（resvg 単体の時間と確保の山） |
 
 ## 実装ルール（全体）

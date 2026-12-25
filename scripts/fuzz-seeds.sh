@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ファズの対象を組み、各対象の種（fuzz/seeds/<対象>/）を流し直す（落ちないこと。scripts/verify.sh と CI が呼ぶ）。
+# ファズの対象を組み、各対象の種（fuzz/seeds/<対象>/）を流し直す（落ちないこと。CI が呼ぶ。scripts/verify.sh は SUMIE_VERIFY_FULL=1 のときだけ）。
 # 対象は `cargo fuzz list` から取り、種のない対象は誤りにする。nightly は fuzz/rust-toolchain.toml の 1 か所。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
