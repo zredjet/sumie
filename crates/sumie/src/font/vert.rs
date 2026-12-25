@@ -28,8 +28,6 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::Rect;
 
-/// `vhea` の長さ。
-const VHEA_BYTES: usize = 36;
 /// `VORG` の頭と、記録 1 つの長さ。
 const VORG_HEADER: usize = 8;
 const VORG_ROW: usize = 4;
@@ -118,8 +116,8 @@ impl<'a> VertTables<'a> {
 
 /// `vhea` に書いてある、送りと余白の組の数（使えない表と 0 個は `None`）。
 fn long_of(vhea: &[u8]) -> Option<u16> {
-    let whole = vhea.len() >= VHEA_BYTES && u16_at(vhea, 0) == Some(1);
-    u16_at(vhea, 34).filter(|&n| whole && n != 0)
+    // 組の数は表の終わりの 2 バイトなので、読めれば 36 バイトある
+    u16_at(vhea, 34).filter(|&n| u16_at(vhea, 0) == Some(1) && n != 0)
 }
 
 /// `vmtx`：送りと上の余白の組が `long` 個のあとに、余白だけが残りの字形の分だけ並ぶ。長さは確かめてある。

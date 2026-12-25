@@ -1134,6 +1134,7 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
 | `glyf`・`cff` | TrueType の字形（単純・複合）を点の並びにする段と、CFF の表・Type 2 の命令の並び |
 | `axes`・`var` | 書体の指定から可変の軸の値を作り、正規化して座標の番号を付ける口（`Variations`）と、座標で動く送り・高さ（V） |
 | `gvar` | 可変の点の差分（`Vary` の実装。V） |
+| `vert` | 縦書きの送りと原点（`vhea`・`vmtx`・`VORG`。V1。組版にはまだつないでいない） |
 
 - sfnt の表を共有したバイト列の上で読む。読む口は `font::bytes` の範囲を確かめる関数だけ（範囲の外は `None`）。表は「あると言った長さ」で
   なく、手元のバイト列の範囲で切ったものを渡す。記録の並びも、手元に全部がある記録だけを数える
@@ -1343,6 +1344,20 @@ H 組版の骨・L 位置・S 文字の値と節・T 木・P 描く。括弧の�
     頂点が全部 0 の組（CoreText は足さない。ここは重み 1 で足す）・同じ点の番号を共有する組どうし（CoreText は差分を足し合わせてから補い、
     ここは仕様どおり組ごとに補う。同じ位置の触れた点の差分が、足し合わせると違うときだけ分かれる）・点が 2 つの輪郭（CoreText は補わない。
     面積がないので見えない）・`OS/2` に x の高さを書いていない書体の x の高さ（New York。CoreText は 0 に差分だけを足した数を返す）
+
+- V1（縦書きの送りと原点）：
+  - 口：書体ごとに 1 度 `VertTables::open` で開き、字形ごとに `glyph` で値（`VertGlyph`。書体の単位）を引き、`place` で文字の大きさの px に
+    する。確保しない。字形の覚えと、箱を読むことと、壊れた表（`broken`）の警告は、使う側がする。上下の高さは使う側が px に丸めて渡す
+  - 送り：`vmtx`。使えない書体は、上の高さ ＋ 下の高さ（1 em ではない）
+  - 原点の高さ：`vmtx` が使えない書体は、上の高さ。`CFF ` の書体は `VORG`（書いていない字形は既定の値）。ほかは、`CFF ` でも、点の箱の上の端
+    ＋ `vmtx` の上の余白。箱は、合成と可変の差分のあとの、曲線の操作点も入る箱で、描くもののない字形の上の端は 0。字形の頭の yMax・部品の
+    USE_MY_METRICS・`glyf` の書体の `VORG` は見ない
+  - 可変の書体でも、送りと余白は動かさない（`VVAR` も、`gvar` の縦の仮の点も読まない）。箱だけが動く
+  - 壊れた表は、書体ごとに丸ごとないものとする：`vhea` と `vmtx` の片方だけ・`vhea` が短いか版の上の桁が 1 でない・組が 0 個・`vmtx` が
+    全部の字形の分に足りない・`VORG` の版の上の桁が 1 でない・記録が言った数だけない・番号の順でない（重なりも）
+  - どれも Chrome 159 で測った（手作りの書体を `@font-face` で。システムの書体では、AppleMyungjo の部品のある字と `VORG` の書体で同じ
+    ことを見た）。`hb-shape` は、頭の yMax・USE_MY_METRICS・`VVAR`・`glyf` の書体の `VORG` を使い、`vmtx` のない書体では字形の箱を送りの
+    真ん中に置く。手元の縦の表のある書体で違うのは、AppleMyungjo の 148 字形だけ（可変の書体は既定の実体）
 
 ### 7.2 組版（text）
 
@@ -1872,7 +1887,7 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 | 巨大な数・座標 | 数は有限の `f64` だけ（FR-ST-15）。変形のあとの点が有限でない節は描かない。決まった箱の外の片側にある曲線は平坦化しない。決まった箱で切ってから固定小数にする。平坦化の点の数は見積もりで抑える（§6.1。ADR-32） |
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
-`mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・
+`mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・`mutate_font_vert.rs`・
 `mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`。種と回数を固定。`sumie-testkit` の
 ChaCha8）を持つ。
 
@@ -1882,7 +1897,7 @@ ChaCha8）を持つ。
 
 M0 にあるのは `oracle`・`compare`・`bench`（と子の `bench-one`）・`corpus`（`import-resvg`・`resvg-source`・`fetch-w3c`・
 `fetch-real`・`index`）・`gen-heavy`・`kura-compat`・`oracle-lock`・`gen-disallowed`・`check-lint-probe`。M1 で `probe`・`wellformed`・`latency`・`sizes`・`values`
-を、M2 で `compare-sumie`・`bench-sumie` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`layout-diff`・`box-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
+を、M2 で `compare-sumie`・`bench-sumie` を、M6 で `check-verticals` を、M5 で `check-fonts`・`check-outlines`・`check-variations`・`font-pick`・`gen-unicode`・`dom`・`shape-diff`・`layout-diff`・`box-diff`・`ot-diff`・`ot-max`・`gen-fonts`・`check-aat` を足した。「（M5 から）」
 などの印のものはまだない。描いた画素を PNG にする口と
 ゴールデンの行は、道具でなく `compare-sumie` の出力（`img/<id>-s.png`）と試験（`cargo test -p sumie --test golden -- --ignored
 regenerate_renders`）が受け持つ。
@@ -1910,6 +1925,7 @@ regenerate_renders`）が受け持つ。
 | `check-fonts` | 書体の索引を JSON の行で書き出し、`FontSet::new` の時間と確保を測る（`--hostile` は、手間を使い切ろうとする書体で）。`--against skrifa` は、名前とその引き・値・可変の軸・U+0000〜10FFFF の全部の字の字形と持つ字・異体字の組・同じ家の書体・飛ばした書体を、read-fonts と skrifa の読みと照らす（索引の決めは道具の側にも別に書いてあり、違いが 1 つでもあれば誤りで終わる。副表の選び方など、決めが skrifa と違うための違いは、誤りにせず分けて数える。飛ばした書体は、索引の歩の数え方を道具の側にも書いて、飛ばすはずの書体と理由を作り、報告の全部と両方の向きで比べる） |
 | `check-outlines` | 字形の輪郭の照らし：書体の全字形を sumie と skrifa で読み、書体の単位で比べる（可変の書体は既定の位置。skrifa は出力だけを使う）。輪郭の数と順・始めの点・向き・座標が同じことを見て、理由の分かっている違いは数えるだけにする：複合の字形のずれ（左の余白の扱いの差（ADR-229 (3)）から輪郭ごとに計算した量のとおりのものだけ）・CFF の座標の小数（skrifa は小さい方の整数に切り捨てる。こちらも切り捨てれば同じものだけ）。CFF は、全字形を testkit の別に書いた読みともビットで比べる。ほかの違い・壊れた字形・字形ごとの上限に当たる字形・輪郭の表があるのに読めない書体があれば誤りで終わる。`--list` で道の一覧（1 行に 1 つ）を渡せる |
 | `check-variations` | 可変の書体の照らし（§7.1 の V）：`glyf` の可変の書体の全字形を、軸の端・間・名前つきの実体の値で sumie と skrifa に読ませ、座標・送り・x の高さ・大文字の高さ・輪郭を比べる（skrifa は出力だけを使う）。輪郭と 4 つの高さは、testkit の別に書いた読み（`naive_var`）ともビットで比べる。理由の分かっている違いは、計算した量のとおりのものだけを数える：左の余白の扱いと skrifa の丸め・負の送りを 0 で止めること・USE_MY_METRICS の部品の送りの差分を使わないこと・半分のきわの丸めの分かれ目。1 単位を超えるずれは、字形の数と最大を出し、一覧にも書く。`--random <数>` は、軸の数・既定の位置・目盛り・`avar`・`HVAR`・`gvar`・`MVAR`・点の番号・頂点・領域・名前つきの実体などを種つきの乱数で混ぜた書体を作り、境の両側の値でも照らして、2 軸の掛け合わせが全部出たかも見る（ADR-233 (1) の、絵に出ない単位の突き合わせ） |
+| `check-verticals` | 縦書きの送りと原点の照らし（§7.1 の V1）：縦の表のある書体の全字形を、手元の `hb-shape` の縦書き（出力だけを使う。可変の書体は既定の実体）と、testkit の別に書いた読み（可変の書体は軸の端と間でも）と比べる。`hb-shape` は箱の上の端に字形の頭の yMax を使うので、上の余白に頭の yMax を足して比べ、点の箱と違う字形は数を出す。受ける違いは、USE_MY_METRICS の部品の値を使う分だけ |
 | `font-pick` | 書体の選び方の照らし（§7.1）：問いの表（家の並び・太さ・幅・傾き・言語・文字）ごとに、sumie と resvg が選んだ書体を表に書き、同じ問いの SVG を書き出す（Chrome が使った書体と比べるため） |
 | `gen-unicode` | Unicode の表の生成（§7.2） |
 | `dom` | Chrome の DOM の測り：字の数・字ごとの始めと終わり・箱・向き・外接矩形・計算した値・Chrome が使った書体（文字の節ごとに聞いて足す。`use` の写しは影の木をたどって `copies` に）を JSON の行で出す。1 文書ごとに Chrome を立てる（続けて測ると前の文書の組みが残る） |
