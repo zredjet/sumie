@@ -902,3 +902,93 @@ fn ink_cost_and_wild_transforms() {
 fn auto_weight_from_screen_px() {
     assert_eq!(weight(Thickness::Auto, screen_px(16.1, 1.1)).t, f64::from(16.1f32 * 1.1f32) / 10.0);
 }
+
+/// 答えのダイジェスト（FNV-1a）：基準線の置き場・線の形・帯・墨・切れ目・残る矩形。どのターゲット・どのビルドの設定でも同じ値
+/// （determinism.md §1.1）。変わったら、値が変わっている。
+#[test]
+fn digest_is_the_same_everywhere() {
+    use crate::text::baseline::{Placing, Shift, Shifts, x_height};
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    let mut put = |v: f64| {
+        for b in v.to_bits().to_le_bytes() {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3);
+        }
+    };
+    let baselines = [
+        Baseline::Alphabetic,
+        Baseline::Middle,
+        Baseline::Central,
+        Baseline::Hanging,
+        Baseline::Mathematical,
+        Baseline::Top,
+        Baseline::Bottom,
+    ];
+    let mut r = ChaCha::from_u64(0xD16E_57DC);
+    let b = free();
+    for _ in 0..4000 {
+        let size = screen_px(4.0 + r.unit_f64() * 60.0, [1.0, 0.75, 1.5, 2.0][r.below(4) as usize]);
+        let (up, down) = (round(size * 0.9), round(size * 0.22));
+        let e = Extents::new(up, down, x_height(None, r.unit_f64(), 0.9, size), size);
+        let mut pick = || baselines[r.below(7) as usize];
+        let (text, own, align) = (pick(), pick(), pick());
+        let shifts = Shifts::NONE
+            .add(e.shift(Shift::Length(r.unit_f64() * 9.0 - 4.0)))
+            .add(e.shift(Shift::Percent(r.unit_f64() * 90.0)));
+        let own = (r.below(2) == 0).then_some(own);
+        let placed =
+            Placing { text, own, align: (r.below(2) == 0).then_some(align), shifts, snapped: r.below(3) > 0 }.place(&e);
+        let y = placed.line_y(40.0 + r.unit_f64() * 50.0);
+        [placed.at, placed.nudge, y].into_iter().for_each(&mut put);
+        let thick = match r.below(4) {
+            0 => Thickness::Auto,
+            1 => Thickness::FromFont(from_font(Some(r.below(200) as i16 - 9), 2048, 0.21, size)),
+            2 => Thickness::Length(r.unit_f64() * 12.0),
+            _ => Thickness::Percent(r.unit_f64() * 40.0),
+        };
+        let rule = Rule::of(own, Baseline::Alphabetic, r.below(2) == 0);
+        let Some(line) = line(KINDS[r.below(3) as usize], STYLES[r.below(5) as usize], weight(thick, size), rule, &e)
+        else {
+            put(-1.0);
+            continue;
+        };
+        let shift = Point::new(r.unit_f64(), r.unit_f64());
+        let run =
+            Run { x: r.unit_f64() * 40.0 - 10.0, y, len: r.unit_f64() * 200.0, lead: 0.0, shift, snap: WaveSnap::Both };
+        let shape = line.shape(&run);
+        match shape {
+            Shape::Empty => put(-2.0),
+            Shape::Bars(s) => [s.from, s.to, s.top, s.t, s.second.unwrap_or(-3.0)].into_iter().for_each(&mut put),
+            Shape::Dashes(s) => {
+                let (from, to) = s.dash(s.count - 1);
+                [s.from, s.to, s.y, s.t, s.on, s.period, s.count as f64, from, to].into_iter().for_each(&mut put);
+            }
+            Shape::Wave(s) => {
+                [s.from, s.to, s.top, s.bottom, s.t].into_iter().for_each(&mut put);
+                s.cubic(s.count - 1).into_iter().for_each(|p| [p.x, p.y].into_iter().for_each(&mut put));
+            }
+        }
+        let mut cuts = Vec::new();
+        if let Some(band) = line.band(y) {
+            let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+            let mut p = || Point::new(r.unit_f64(), 1.4 * r.unit_f64() - 0.7);
+            let mut w = PathWriter::new(&mut verbs, &mut coords);
+            w.move_to(p()).unwrap();
+            w.line_to(p()).unwrap();
+            w.quad_to(p(), p()).unwrap();
+            w.cubic_to(p(), p(), p()).unwrap();
+            w.close().unwrap();
+            let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+            let t = Transform { a: size, b: 0.0, c: 0.0, d: -size, e: 0.0, f: 0.0 };
+            if let Some(ink) = ink(path, &t, band, &b).unwrap() {
+                [ink.left, ink.right].into_iter().for_each(&mut put);
+                for at in [0.0, size * 1.1, size * 2.3] {
+                    cuts.extend(line.gap(ink, run.x, at, 1.0, Some(shift.x)).map(|g| Cut::new(g, None)));
+                }
+            }
+        }
+        let mut out = MVec::new(&b);
+        keep(shape.area(), &cuts, &mut out, &b).unwrap();
+        out.as_slice().iter().for_each(|q| [q.x0, q.y0, q.x1, q.y1].into_iter().for_each(&mut put));
+    }
+    assert_eq!(format!("{h:016x}"), "65298b3650b603b5");
+}
