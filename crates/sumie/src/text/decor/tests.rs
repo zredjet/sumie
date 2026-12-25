@@ -710,10 +710,13 @@ fn ink_grows_with_the_bold() {
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     path_data(b"M2 0H6V4H2Z", &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-    let at = |lo, grow| ink(path, &ID, Band { lo, hi: 9.0 }, grow, &b).unwrap().map(|i| (i.left, i.right));
+    let of = |lo, hi, grow| ink(path, &ID, Band { lo, hi }, grow, &b).unwrap().map(|i| (i.left, i.right));
+    let at = |lo, grow| of(lo, 9.0, grow);
     assert_eq!((at(3.0, 0.0), at(3.0, 0.5)), (Some((2.0, 6.0)), Some((1.5, 6.5))));
     // 下の端（4）より下の帯は、広げて届くときだけ切る
     assert_eq!((at(4.25, 0.0), at(4.25, 0.125), at(4.25, 0.5)), (None, None, Some((1.5, 6.5))));
+    // 上の端（0）より上の帯も同じ
+    assert_eq!((of(-9.0, -0.25, 0.125), of(-9.0, -0.25, 0.5)), (None, Some((1.5, 6.5))));
     assert_eq!((at(3.0, -0.5), at(3.0, f64::NAN)), (at(3.0, 0.0), at(3.0, 0.0)));
     let far = at(3.0, f64::INFINITY).unwrap();
     assert!(far.0.is_finite() && far.1.is_finite());
