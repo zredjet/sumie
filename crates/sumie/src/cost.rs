@@ -629,26 +629,34 @@ pub(crate) struct ArrangeSize {
     /// `textLength` の効く（正の）要素の数と、そのうち `spacingAndGlyphs` の要素の数（入れ子の段の上限。[`text_arrange`] には、段の上限で切って渡す）
     pub(crate) fitted: u64,
     pub(crate) levels: u64,
+    /// 双方向の、いちばん大きい段（0 なら、左から右だけ）と、差し込んだ囲みの字の数
+    pub(crate) depth: u64,
+    pub(crate) isolates: u64,
 }
 
 /// 並べる手間と確保の上限（かけらとまとまりは、多くて字の数）。`sizes` は、区切り・かけら・字形・まとまりの出力と、途中のかけら・`textLength` の
-/// 要素の 1 つの大きさ（`text::layout::arrange_bound` が渡す）。
-pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) {
-    let [run, piece, glyph, cell, work, fitted] = sizes;
+/// 要素・その部分・並べ直す項目の 1 つの大きさ（`text::layout::arrange_bound` が渡す）。
+pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 8]) -> (u64, u64) {
+    let [run, piece, glyph, cell, work, fitted, part, keyed] = sizes;
     let exact = n.runs.saturating_mul(run).saturating_add(n.glyphs.saturating_mul(glyph));
     let (pieces_work, pieces_bytes) = pushes(n.chars, piece);
     let (cells_work, cells_bytes) = pushes(n.chars, cell);
     let (works_work, works_bytes) = pushes(n.chars, work);
     let (fitted_work, fitted_bytes) = pushes(n.fitted, fitted);
-    // `textLength`：かけらは、始めに・長さを測るのに・解くのに（項目を数えるのと書くので 2 度）・配るのに 1 度ずつの 5 度。要素は、測る・解く・配る
-    // の 3 度。`spacingAndGlyphs` の段ごとに、どちらも 2 度ずつ足す
+    // `textLength` の要素の部分：左から右だけなら、1 つ目のかけらと残りの 2 つ。双方向では、要素の始めと終わりをまたぐ段の固まりの数だけ割れる
+    let parts = n.fitted.saturating_mul(if n.depth == 0 { 2 } else { n.depth.saturating_mul(2).saturating_add(3) });
+    let (parts_work, parts_bytes) = pushes(parts, part);
+    // かけらは、始めに・解くのに・配るのに 1 度ずつ。部分は、作るのに・解くのに 1 度と、配るのに 2 度。`spacingAndGlyphs` の段ごとに、
+    // どちらも 2 度ずつ足す
     let settle = n
         .spans
-        .saturating_add(n.chars.saturating_mul(5))
-        .saturating_add(n.fitted.saturating_mul(3))
-        .saturating_add(n.chars.saturating_add(n.fitted).saturating_mul(n.levels.saturating_mul(2)));
+        .saturating_add(n.fitted)
+        .saturating_add(n.chars.saturating_mul(3))
+        .saturating_add(parts.saturating_mul(4))
+        .saturating_add(n.chars.saturating_add(parts).saturating_mul(n.levels.saturating_mul(2)));
     let per_run = (PLACE_RUN + OP_STEP).saturating_add(copy(run));
     let per_glyph = (2 * PLACE_GLYPH + OP_STEP).saturating_add(copy(glyph));
+    let (turn_work, turn_bytes) = text_turn(n, parts, keyed);
     let spent = (2 * ALLOC_STEP)
         .saturating_add(n.runs.saturating_mul(per_run))
         .saturating_add(n.glyphs.saturating_mul(per_glyph))
@@ -658,13 +666,50 @@ pub(crate) const fn text_arrange(n: ArrangeSize, sizes: [u64; 6]) -> (u64, u64) 
         .saturating_add(pieces_work)
         .saturating_add(cells_work)
         .saturating_add(works_work)
-        .saturating_add(fitted_work);
+        .saturating_add(fitted_work)
+        .saturating_add(parts_work)
+        .saturating_add(turn_work);
     let bytes = exact
         .saturating_add(pieces_bytes)
         .saturating_add(cells_bytes)
         .saturating_add(works_bytes)
-        .saturating_add(fitted_bytes);
+        .saturating_add(fitted_bytes)
+        .saturating_add(parts_bytes)
+        .saturating_add(turn_bytes);
     (spent, bytes)
+}
+
+/// [`text_arrange`] のうち、双方向の文だけの分：右から左のかけらの裏返し・見た目の順・`textLength` の項目（かけらと `parts`）の並べ直し。
+const fn text_turn(n: ArrangeSize, parts: u64, keyed: u64) -> (u64, u64) {
+    if n.depth == 0 {
+        return (0, 0);
+    }
+    let glyphs = n.glyphs.saturating_mul(PLACE_GLYPH + 2 * OP_STEP + LENGTH_STEP);
+    let ordered = n.chars.saturating_add(n.isolates);
+    let (order_work, order_bytes) = bidi_order(ordered);
+    let (levels_work, levels_bytes) = pushes(ordered, 1);
+    let (from_work, from_bytes) = pushes(ordered, 4);
+    let (out_work, out_bytes) = pushes(n.chars, 4);
+    let work = glyphs
+        .saturating_add(n.chars.saturating_mul(LENGTH_STEP + OP_STEP))
+        .saturating_add(ordered.saturating_mul(2 * LENGTH_STEP))
+        .saturating_add(order_work)
+        .saturating_add(levels_work)
+        .saturating_add(from_work)
+        .saturating_add(out_work);
+    let bytes = order_bytes.saturating_add(levels_bytes).saturating_add(from_bytes).saturating_add(out_bytes);
+    if n.fitted == 0 {
+        return (work, bytes);
+    }
+    let items = n.chars.saturating_add(parts);
+    let (keyed_work, keyed_bytes) = pushes(items, keyed);
+    let work = work
+        .saturating_add(items.saturating_mul(2 * LENGTH_STEP))
+        .saturating_add(keyed_work)
+        .saturating_add(stable_sort(items, keyed))
+        // 要素ごとの、並べ替えの決まった分
+        .saturating_add(n.fitted.saturating_mul(ALLOC_STEP + 2 * OP_STEP + 2));
+    (work, bytes.saturating_add(keyed_bytes).saturating_add(stable_sort_bytes(items, keyed)))
 }
 
 // S：文字の値と節のたどり

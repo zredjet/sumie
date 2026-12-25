@@ -539,9 +539,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let budget = self.budget;
         self.settle_adjust(rows)?;
         let places = settle_places(budget, flow, rows, scale)?;
-        settle_bidi(budget, flow, rows)?;
+        let isolates = settle_bidi(budget, flow, rows)?;
         let shaped = self.shape_once(rows)?;
-        self.join_block(flow, rows, &shaped, places.as_slice(), scale)
+        self.join_block(flow, rows, &shaped, (places.as_slice(), isolates.as_slice()), scale)
     }
 
     /// 組んだ字を並べて、表に入れる。
@@ -551,7 +551,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         flow: &TextFlow<'_>,
         rows: &TextRows<'_>,
         shaped: &ShapedText<'_>,
-        places: &[CharPlace],
+        (places, isolates): (&[CharPlace], &[BidiMark]),
         scale: f64,
     ) -> Result<TextBlock, Error> {
         let budget = self.budget;
@@ -570,7 +570,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 *u = true;
             }
         }
-        let layout = arrange_text(budget, &self.values.input(rows), shaped, &rows.place(flow, scale), places)?;
+        let input = self.values.input(rows);
+        let layout = arrange_text(budget, &input, shaped, &rows.place(flow, scale), places, isolates)?;
         let lost = self.lost_chars(shaped, rows)?;
         let from = self.index(self.parts.len())?;
         let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };

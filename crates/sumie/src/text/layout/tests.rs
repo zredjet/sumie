@@ -59,6 +59,7 @@ struct At {
     fit: LengthFit,
     anchor: ChunkAnchor,
     keeps: KeptSpaces,
+    rtl: bool,
 }
 
 fn at_chars(from: u32, to: u32) -> At {
@@ -70,6 +71,7 @@ fn at_chars(from: u32, to: u32) -> At {
         fit: LengthFit::Spacing,
         anchor: ChunkAnchor::Start,
         keeps: KeptSpaces::None,
+        rtl: false,
     }
 }
 
@@ -102,6 +104,9 @@ impl At {
     fn keeps(self) -> At {
         At { keeps: KeptSpaces::Pre, ..self }
     }
+    fn rtl(self) -> At {
+        At { rtl: true, ..self }
+    }
 }
 
 /// 組み結果の字形：まとまりの始めの字・送り・ずれ。
@@ -122,6 +127,8 @@ struct Case {
     /// `trak` の量と、字形ごとの、自分に足すか・それより前に足した回数（なければ、足さずに 0）
     track: f64,
     tracks: Vec<(bool, u32)>,
+    /// 双方向の段（なければ、どの字も 0）
+    levels: Vec<u8>,
 }
 
 impl Case {
@@ -138,7 +145,16 @@ impl Case {
             adjust: 1.0,
             track: 0.0,
             tracks: Vec::new(),
+            levels: Vec::new(),
         }
+    }
+    /// 段を付け、偶奇の変わり目で区切りを切る。字形は字の順で書き、並べ方に渡す前に、右から左の区切りの中だけ裏返す。
+    fn levels(mut self, levels: &[u8]) -> Case {
+        assert_eq!(levels.len(), self.text.chars().count());
+        let ends = (1..=levels.len()).filter(|&i| i == levels.len() || (levels[i] ^ levels[i - 1]) & 1 != 0);
+        self.runs = ends.map(|i| (i as u32, 0, 0)).collect();
+        self.levels = levels.to_vec();
+        self
     }
     fn tracks(mut self, by: f64, of: &[(bool, u32)]) -> Case {
         (self.track, self.tracks) = (by, of.to_vec());
@@ -163,6 +179,7 @@ struct Laid {
     pieces: Vec<TextPiece>,
     glyphs: Vec<PlacedGlyph>,
     cells: Vec<PlacedCell>,
+    order: Vec<u32>,
     work: u64,
     /// 並べる手間の見積もりの余り
     slack: u64,
@@ -201,12 +218,15 @@ fn lay(c: &Case) -> Laid {
                 fit: s.fit,
                 anchor: s.anchor,
                 keeps: s.keeps,
-                rtl: false,
+                rtl: s.rtl,
                 pad: [0; 4],
             }
         })
         .collect();
     let mut chars: Vec<TextChar> = c.text.chars().map(|c| TextChar::new(c, 0)).collect();
+    for (c, &level) in chars.iter_mut().zip(&c.levels) {
+        c.level = level;
+    }
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let place =
         PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale, mode: WritingMode::Horizontal };
@@ -225,6 +245,9 @@ fn lay(c: &Case) -> Laid {
             let flags = if own { glyph_flags::TRACKED } else { 0 };
             shaped.glyphs.push(RunGlyph { id: GlyphId(1), flags, cluster, source: cluster, pos, tracks }).unwrap();
             g += 1;
+        }
+        if chars[from as usize].backward() {
+            shaped.glyphs.as_mut_slice()[first as usize..].reverse();
         }
         shaped
             .runs
@@ -255,7 +278,7 @@ fn lay(c: &Case) -> Laid {
         directed: false,
     };
     let (work, bytes) = (budget.work(), budget.bytes());
-    let out = arrange_text(&budget, &input, &shaped, &place, places.as_slice()).unwrap();
+    let out = arrange_text(&budget, &input, &shaped, &place, places.as_slice(), &[]).unwrap();
     let fitted = spans.iter().filter(|s| s.length > 0.0);
     let est = arrange_bound(ArrangeSize {
         chars: chars.len() as u64,
@@ -264,6 +287,8 @@ fn lay(c: &Case) -> Laid {
         spans: spans.len() as u64,
         fitted: fitted.clone().count() as u64,
         levels: fitted.filter(|s| s.fit == LengthFit::SpacingAndGlyphs).count() as u64,
+        depth: c.levels.iter().max().map_or(0, |&l| l.into()),
+        isolates: 0,
     });
     assert!(budget.work() - work <= est.0 && budget.peak() <= bytes + est.1, "{} {est:?}", budget.work() - work);
     assert!(budget.max_spend() < CANCEL_INTERVAL);
@@ -274,6 +299,7 @@ fn lay(c: &Case) -> Laid {
         pieces: out.pieces.as_slice().to_vec(),
         glyphs: out.glyphs.as_slice().to_vec(),
         cells: out.cells.as_slice().to_vec(),
+        order: out.order.as_slice().to_vec(),
         work: budget.work(),
         slack: est.0 - (budget.work() - work),
     }
@@ -981,6 +1007,115 @@ fn text_length_stretches_own_pieces() {
     assert!((m[1] - 1.0).abs() < 1e-9 && (m[2] - 10.0).abs() < 1e-9, "{m:?}");
 }
 
+/// 右から左の区切りの字形とまとまりは、かけらの左の端から測る。字の間は、字形の右に入る（Chrome の実測）。
+#[test]
+fn backward_pieces_are_measured_from_the_left() {
+    let c = Case::new("אבג", &[at_chars(0, 3).x(&[100.0])])
+        .glyphs(&[(0, 500, [0, 0]), (1, 700, [0, 0]), (2, 300, [40, 0])])
+        .levels(&[1, 1, 1])
+        .style(|s| s.letter_spacing = 10.0);
+    let l = lay(&c);
+    assert_heads(&l, &[(0, 100.0, 0.0)]);
+    assert_eq!(l.pieces[0].width, 45.0);
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    // 左から ג・ב・א
+    assert!(near(&l.glyphs.iter().map(|g| g.x).collect::<Vec<_>>(), &[100.4, 113.0, 130.0]), "{:?}", l.glyphs);
+    assert_eq!(l.glyphs.iter().map(|g| g.glyph).collect::<Vec<_>>(), [0, 1, 2]);
+    // まとまりは字の順
+    let cells: Vec<f64> = l.cells.iter().flat_map(|c| [c.from, c.to]).collect();
+    assert!(near(&cells, &[30.0, 45.0, 13.0, 30.0, 0.0, 13.0]), "{cells:?}");
+    // 回す軸は、どの字も左の端
+    let l = lay(&Case::new("אבג", &[at_chars(0, 3).rotate(&[0.0, 90.0, 0.0])]).levels(&[1, 1, 1]));
+    assert_heads(&l, &[(0, 10.0, 0.0), (1, 5.0, 0.0), (2, 0.0, 0.0)]);
+}
+
+/// 送りは見た目の順に積み、`x`・`dx` の並びは字の順に効く（Chrome の実測）。
+#[test]
+fn advances_follow_the_eye_and_shifts_follow_the_text() {
+    let mixed = [0, 0, 1, 1, 1, 0, 0];
+    let l = lay(&Case::new("abאבגcd", &[at_chars(0, 7).dx(&[0.0, 0.0, 0.0, 7.0])]).levels(&mixed));
+    assert_heads(&l, &[(0, 0.0, 0.0), (1, 5.0, 0.0), (2, 20.0, 0.0), (3, 17.0, 0.0), (5, 32.0, 0.0)]);
+    assert_eq!(l.order, [0, 1, 3, 2, 4]);
+    // 段だけが深くなる所（右から左の中の数）でも切れ、数は左から右のまま
+    let l = lay(&Case::new("אב12גד", &[at_chars(0, 6)]).levels(&[1, 1, 2, 2, 1, 1]));
+    assert_heads(&l, &[(0, 20.0, 0.0), (2, 10.0, 0.0), (4, 0.0, 0.0)]);
+    assert_eq!(l.order, [2, 1, 0]);
+    // 段が 2 つ違うだけでも切る
+    let l = lay(&Case::new("abcd", &[at_chars(0, 4)]).levels(&[0, 0, 2, 2]));
+    assert_eq!((l.starts(), l.order), (vec![0, 2], vec![0, 1]));
+    // `x` は字の順に塊を作り、塊の左の端がそこに来る
+    let l = lay(&Case::new("אבגד", &[at_chars(0, 4).x(&[100.0, 100.0, 50.0])]).levels(&[1; 4]));
+    assert_heads(&l, &[(0, 100.0, 0.0), (1, 100.0, 0.0), (2, 50.0, 0.0)]);
+    // `dx` の累計は字の順。左の端はいちばん左のかけら
+    let l = lay(&Case::new("אבגד", &[at_chars(0, 4).x(&[100.0]).dx(&[0.0, 1.0, 0.0, 2.0])]).levels(&[1; 4]));
+    assert_heads(&l, &[(0, 112.0, 0.0), (1, 108.0, 0.0), (2, 103.0, 0.0), (3, 100.0, 0.0)]);
+}
+
+/// 寄せの始めと終わりは、塊の 1 字目の要素の `direction` で入れ替わる（字の向きには依らない）。
+#[test]
+fn directions_swap_the_ends_of_anchors() {
+    let x = |text, levels: &[u8], anchor, rtl| {
+        let at = at_chars(0, 4).x(&[100.0]).anchor(anchor);
+        lay(&Case::new(text, &[if rtl { at.rtl() } else { at }]).levels(levels)).pieces[0].x
+    };
+    use ChunkAnchor::{End, Middle, Start};
+    for (text, levels) in [("אבגד", &[1u8; 4]), ("abcd", &[0; 4]), ("abcd", &[2; 4])] {
+        assert_eq!([Start, Middle, End].map(|a| x(text, levels, a, false)), [100.0, 90.0, 80.0]);
+        assert_eq!([Start, Middle, End].map(|a| x(text, levels, a, true)), [80.0, 90.0, 100.0]);
+    }
+}
+
+/// 合字の途中の字に書いた `dx` の見えない位置は、右から左でも、かけらの左の端から測る（Chrome の実測）。
+#[test]
+fn hidden_places_count_from_the_left() {
+    let c = Case::new("לאב", &[at_chars(0, 3).dx(&[0.0, -20.0, 20.0])])
+        .glyphs(&[(0, 1000, [0, 0]), (2, 500, [0, 0])])
+        .levels(&[1; 3]);
+    // 合字は 5 から。見えない位置は 5 − 20
+    assert_heads(&lay(&c), &[(0, 20.0, 0.0), (2, 15.0, 0.0)]);
+}
+
+/// `textLength` は見た目の順に広げる。要素が見た目で割れれば、間に挟まった外の字は、字の順で後ろなら、項目の数だけ動く。外側の要素の間は、内側の
+/// 要素の、字の順で 1 つ目のかけらの後ろに入る（どれも Chrome の実測と同じ形）。
+#[test]
+fn text_length_follows_the_eye() {
+    // 見た目は x a b ד ג ב א y z
+    let levels = [0, 0, 0, 1, 1, 1, 1, 0, 0];
+    let case = |outer: f64, fit| {
+        let outer = at_chars(0, 9).length(outer, LengthFit::Spacing);
+        let mut c = Case::new("xabאבגדyz", &[outer, at_chars(1, 5).length(60.0, fit)]).levels(&levels);
+        c.nodes = vec![0, 1, 5];
+        c
+    };
+    let spread = LengthFit::Spacing;
+    let l = lay(&case(0.0, spread));
+    assert_heads(
+        &l,
+        &[(0, 0.0, 0.0), (1, 5.0, 0.0), (2, 20.0, 0.0), (3, 60.0, 0.0), (4, 45.0, 0.0), (5, 55.0, 0.0), (7, 75.0, 0.0)],
+    );
+    // 塗る順は、動かす前の見た目の順のまま
+    assert_eq!(l.order, [0, 1, 2, 5, 4, 3, 6]);
+    assert_heads(
+        &lay(&case(135.0, spread)),
+        &[
+            (0, 0.0, 0.0),
+            (1, 15.0, 0.0),
+            (2, 40.0, 0.0),
+            (3, 100.0, 0.0),
+            (4, 85.0, 0.0),
+            (5, 90.0, 0.0),
+            (6, 75.0, 0.0),
+            (7, 115.0, 0.0),
+            (8, 130.0, 0.0),
+        ],
+    );
+    // 伸ばすときは、左の端から 2 倍。後ろの字は、増えた長さだけ
+    let l = lay(&case(0.0, LengthFit::SpacingAndGlyphs));
+    assert_heads(&l, &[(0, 0.0, 0.0), (1, 5.0, 0.0), (3, 45.0, 0.0), (5, 45.0, 0.0), (7, 65.0, 0.0)]);
+    assert_eq!(l.pieces.iter().map(|p| p.stretch).collect::<Vec<_>>(), [1.0, 2.0, 2.0, 1.0, 1.0]);
+    assert_eq!(l.glyphs[3..5].iter().map(|g| g.x).collect::<Vec<_>>(), [45.0, 55.0]);
+}
+
 /// 木からは来ない範囲（親の終わりをはみ出す子）でも、`rotate` と、`textLength` の入れ子は、親の終わりで止まる。
 #[test]
 fn children_end_with_their_parents() {
@@ -1277,7 +1412,7 @@ fn spent_work_is_fixed() {
         work(&[at_chars(0, 600), at_chars(0, 100).dx(&[1.0, 2.0]), at_chars(100, 200).dy(&[1.0])]),
         work(&[at_chars(0, 600).length(100.0, LengthFit::Spacing), at_chars(9, 90).rotate(&[1.0]).length(9.0, g)]),
     ];
-    assert_eq!(all, [69027, 202868, 69569, 222900]);
+    assert_eq!(all, [69028, 204488, 69572, 219902]);
 }
 
 /// 大きさがちょうど 0 の字の間と語の間は、倍率で割れる（`geometricPrecision` は割れない）。

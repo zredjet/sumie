@@ -47,7 +47,8 @@ pub(crate) struct CharPlace {
     pub(crate) rotate: f64,
     /// [`place_bits`]
     pub(crate) set: u32,
-    /// 字のある、いちばん内側の要素の `text-anchor`
+    /// 字のある、いちばん内側の要素の `text-anchor`。その要素の `direction` が `rtl` なら、`start` と `end` を入れ替えてある（どちらも、左の端から
+    /// 数えたもの）
     pub(crate) anchor: ChunkAnchor,
     pub(crate) pad: [u8; 3],
 }
@@ -248,7 +249,11 @@ fn open_span(open: &mut MVec<'_, OpenSpan>, span: &PlaceSpan, at: u32, no: u32) 
         rotate,
         rotate_from,
         spaced: spaced || outer.is_some_and(|o| o.spaced),
-        anchor: span.anchor,
+        anchor: match (span.anchor, span.rtl) {
+            (ChunkAnchor::Start, true) => ChunkAnchor::End,
+            (ChunkAnchor::End, true) => ChunkAnchor::Start,
+            (anchor, _) => anchor,
+        },
         keeps: span.keeps,
         pad: [0; 1],
     })

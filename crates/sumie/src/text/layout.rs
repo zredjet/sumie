@@ -12,13 +12,19 @@
 //!
 //! 節の境をまたぐまとまり（合字や記号が `tspan` の境をまたぐ）は、字形を前の部分に置き、残りの字は、そこから始まる新しいかけらの、長さ 0 の
 //! まとまりにする（[`Builder::run`]）。字形が 1 つもないかけらもできる。
+//!
+//! 双方向（Chrome 159 の実測）：かけらもまとまりも字の順に切って、字の順に持つ。段（`TextChar::level`）の変わり目でも、かけらを切る。そのあと、
+//! かけらを見た目の順（UAX #9 の L2）に並べ直して送りを積む（[`Builder::reorder`]）。`dx`・`dy` の和、書いた `x`・`y` で動かす範囲、寄せの塊は、
+//! 字の順のまま。右から左のかけらでも、原点（回す軸）は左の端で、字の間と語の間は字形の右に足す。
 
 mod assign;
 mod length;
 
 pub(crate) use assign::{CharPlace, assign_places, place_bits};
 
-use super::input::{TextInput, TextRange, TextRendering, TextStyle, WritingMode};
+use super::bidi::BidiMark;
+use super::buffer::reversed;
+use super::input::{TextChar, TextInput, TextRange, TextRendering, TextStyle, WritingMode};
 use super::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use super::synth::synth_amount;
 use crate::budget::{Budget, chunk_len};
@@ -27,7 +33,7 @@ use crate::error::Error;
 use crate::font::Synth;
 use crate::math;
 use crate::mem::{MVec, Plain};
-use crate::unicode;
+use crate::unicode::{self, bidi::visual_order};
 pub(crate) use length::STRETCH_LEVELS;
 use length::settle_lengths;
 
@@ -49,6 +55,8 @@ pub(crate) const fn arrange_bound(mut n: ArrangeSize) -> (u64, u64) {
         size_of::<PlacedCell>() as u64,
         size_of::<Work>() as u64,
         length::FITTED_SIZE,
+        length::PART_SIZE,
+        length::KEYED_SIZE,
     ];
     if n.levels > STRETCH_LEVELS as u64 {
         n.levels = STRETCH_LEVELS as u64;
@@ -160,7 +168,7 @@ pub(crate) struct RunLook {
 
 impl Plain for RunLook {}
 
-/// かけら 1 つ。中の点 (u, v)（u は字の進む向き、v は下向き。原点はかけらの頭のベースライン）は、
+/// かけら 1 つ。中の点 (u, v)（u は右向き、v は下向き。原点はかけらの左の端のベースライン。右から左でも同じ）は、
 /// `(x + stretch × (u cos θ − v sin θ), y + u sin θ + v cos θ)` に置く（回してから横に伸ばす。Chrome と同じ）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -217,8 +225,8 @@ pub(crate) struct PlacedCell {
 
 impl Plain for PlacedCell {}
 
-/// `text` 要素 1 つ分の並べた結果。かけら・まとまり・字形は、それぞれ字の全部・まとまりの全部・字形の全部を、順にすき間なく覆う（組んだ結果が
-/// [`arrange_text`] の前提を守るとき）。数はどれも有限で、大きさ・位置・幅は ±2⁹⁶ の内。
+/// `text` 要素 1 つ分の並べた結果。かけら・まとまりは、それぞれ字の全部を、字の順にすき間なく覆う。字形はかけらの順に並び、1 つのかけらの中は左から
+/// 右（組んだ結果が [`arrange_text`] の前提を守るとき）。数はどれも有限で、大きさ・位置・幅は ±2⁹⁶ の内。
 #[allow(dead_code, reason = "L が作り、T が読む")]
 pub(crate) struct TextLayout<'b> {
     /// `ShapedText::runs` と同じ並び
@@ -227,6 +235,8 @@ pub(crate) struct TextLayout<'b> {
     pub(crate) pieces: MVec<'b, TextPiece>,
     pub(crate) glyphs: MVec<'b, PlacedGlyph>,
     pub(crate) cells: MVec<'b, PlacedCell>,
+    /// 見た目の順（動かす前の、左から右）に並べた、かけらの番号。塗る順でもある。空なら、かけらの並びのまま
+    pub(crate) order: MVec<'b, u32>,
 }
 
 /// 位置・長さの大きさの頭打ち。外から来た数はここで切る：足し引きと掛け算をくり返しても、f64 の範囲を出ない。
@@ -359,10 +369,6 @@ fn since(to: u32, from: u32) -> i64 {
     i64::from(to).saturating_sub(from.into())
 }
 
-fn char_at(input: &TextInput<'_>, i: u32) -> char {
-    input.chars.get(at(i)).map_or('\0', |c| c.c)
-}
-
 /// 続きの字の、進んだ長さの数え：送りの和（画面の px。[`cut_step`] の値を、字形の順に足す）・`trak` を足した回数・字の間と語の間の数。
 #[derive(Debug, Clone, Copy, Default)]
 struct Advance {
@@ -370,6 +376,14 @@ struct Advance {
     tracks: i64,
     letters: u32,
     words: u32,
+}
+
+impl Advance {
+    /// まとまり 1 つの後ろの、字の間と語の間（[`takes_spacing`]）を足す。
+    fn space(&mut self, (letter, word): (bool, bool)) {
+        self.letters = self.letters.saturating_add(u32::from(letter));
+        self.words = self.words.saturating_add(u32::from(word));
+    }
 }
 
 /// 区切りの、長さの物差し（`unit` だけがユーザー単位で、ほかは画面の px）。
@@ -421,6 +435,9 @@ impl Ruler {
     }
 }
 
+/// 番号のない印。
+const NONE: u32 = u32::MAX;
+
 /// 並べる途中のかけら。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -428,7 +445,7 @@ struct Work {
     /// 頭の位置。横は [`settle_lengths`] まで、書いた `x` を入れる前の仮の座標。縦は [`Builder::finish`] で決める
     x: f64,
     /// 2 字目より後ろの字の位置（幅のない点）の、いちばん左と右。Chrome は寄せと `textLength` の端に数える。1 字のかけらでは使わない。
-    /// ふつうは頭と同じで、まとまりの途中の字に書いた `dx` の分だけ離れる
+    /// ふつうは頭と同じ（右から左のかけらでも、左の端）で、まとまりの途中の字に書いた `dx` の分だけ離れる
     rest: f64,
     rest_end: f64,
     y: f64,
@@ -436,12 +453,19 @@ struct Work {
     stretch: f64,
     /// 頭の字の指定（[`CharPlace`] と、前のまとまりから送られたもの）
     head: CharPlace,
+    /// 字の順に並べたときの、進んだ長さ（`x` から `dx` の和を引いたもの。[`Builder::reorder`] が見た目の順のものに移す）
+    pen: f64,
     /// 頭の字の番号
     head_char: u32,
-    /// いちばん内側の、効く `textLength` の要素（[`length`] の番号）
-    owner: u32,
+    /// 見た目の順での番号
+    rank: u32,
+    /// いちばん内側の、解いた `textLength` の要素の部分（[`length`] の番号。なければ [`NONE`]）と、並びの次の項目
+    part: u32,
+    next: u32,
+    /// 段
+    level: u8,
     many: bool,
-    pad: [u8; 7],
+    pad: [u8; 6],
 }
 
 impl Plain for Work {}
@@ -486,6 +510,7 @@ impl Extent {
 /// 並べている途中の全体。
 struct Builder<'a, 'b> {
     budget: &'b Budget<'b>,
+    chars: &'a [TextChar],
     places: &'a [CharPlace],
     works: MVec<'b, Work>,
     out: TextLayout<'b>,
@@ -504,9 +529,44 @@ struct Builder<'a, 'b> {
     /// いまのかけらの中の長さ（画面の px）と、その px の倍率
     length: f64,
     length_scale: f64,
+    /// 段が 0 でないかけらがあるか
+    turned: bool,
 }
 
-/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
+/// 区切り 1 つの字形を、字の順にまとまりごとに取り出す途中。右から左の区切りでは、並びの終わりから。
+struct Walk<'g> {
+    glyphs: &'g [RunGlyph],
+    /// 区切りの番号と、1 つ目の字形の番号
+    run: u32,
+    first: u32,
+    rtl: bool,
+    /// 取り出した字形の数
+    taken: usize,
+    toll: Toll,
+    /// かけらの中の、この区切りの始まりまでの長さと、そこからの進み
+    base: f64,
+    gone: Advance,
+    /// 取り出した字形で `trak` を足した回数：ここまでと、いまのかけらの始まりまで。右から左の区切りでは、全部の回数も（足す量があるときだけ）
+    tracks: u32,
+    origin: u32,
+    all: u32,
+}
+
+impl<'g> Walk<'g> {
+    /// 字の順で `k` 番目の字形と、その番号。
+    fn glyph(&self, k: usize) -> Option<(usize, &'g RunGlyph)> {
+        let i = if self.rtl { self.glyphs.len().checked_sub(k)?.checked_sub(1)? } else { k };
+        Some((i, self.glyphs.get(i)?))
+    }
+
+    /// 字の順で `k` 番目の字形が、`key` から始まるまとまり（`end` は区切りの終わり）に入るなら、それを返す。
+    fn within(&self, k: usize, key: u32, end: u32) -> Option<(usize, &'g RunGlyph)> {
+        self.glyph(k).filter(|(_, g)| g.cluster <= key || g.cluster >= end)
+    }
+}
+
+/// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）、`isolates` は
+/// [`settle_levels`](super::bidi::settle_levels) の答え。`TextChar::placed`・`apart` の字は、必ず
 /// 区切り（[`ShapedRun`]）の頭にあること：そうでないと、その字に字形がないとき、書いた `x`・`y` を読まない。区切りは、字も字形も、
 /// 0 から終わりまで順にすき間なく並び、区切りの中の字形は `cluster` の小さい順に並ぶこと：そうでなければ、答えにもすき間や重なりができる
 /// （重なりで見積もりを超えれば `Limit` で止まる）。
@@ -517,9 +577,11 @@ pub(crate) fn arrange_text<'b>(
     shaped: &ShapedText<'_>,
     place: &PlaceInput<'_>,
     places: &[CharPlace],
+    isolates: &[BidiMark],
 ) -> Result<TextLayout<'b>, Error> {
     let mut b = Builder {
         budget,
+        chars: input.chars,
         places,
         works: MVec::new(budget),
         out: TextLayout {
@@ -527,6 +589,7 @@ pub(crate) fn arrange_text<'b>(
             pieces: MVec::new(budget),
             glyphs: MVec::with_capacity(budget, shaped.glyphs.len())?,
             cells: MVec::new(budget),
+            order: MVec::new(budget),
         },
         pen: 0.0,
         pen_px: 0.0,
@@ -537,6 +600,7 @@ pub(crate) fn arrange_text<'b>(
         glue: false,
         length: 0.0,
         length_scale: 1.0,
+        turned: false,
     };
     let screen = usable_scale(place.scale);
     for (no, run) in shaped.runs.as_slice().iter().enumerate() {
@@ -548,10 +612,13 @@ pub(crate) fn arrange_text<'b>(
         let look = RunLook { size: bounded(px / s), scale: s, px: bounded(px), synth: synth_amount(run.marks, px) };
         b.out.runs.push(look)?;
         let ruler = Ruler::new(run, style, px, s);
-        b.run(number(budget, no)?, run, input, shaped.glyphs.as_slice(), &ruler, s)?;
+        b.run(number(budget, no)?, run, shaped.glyphs.as_slice(), &ruler, s)?;
     }
     b.close_piece()?;
-    settle_lengths(budget, place.spans, b.works.as_mut_slice())?;
+    if b.turned {
+        b.reorder(isolates)?;
+    }
+    settle_lengths(budget, place.spans, b.works.as_mut_slice(), b.out.order.as_slice())?;
     b.finish()
 }
 
@@ -564,59 +631,56 @@ impl<'b> Builder<'_, 'b> {
     ///
     /// `trak` を足した回数は、字形の位置では [`RunGlyph::tracks`]（付いた記号では、付いた先の字形の前まで）、まとまりとかけらの終わりでは
     /// [`glyph_flags::TRACKED`] の字形の数。
-    fn run(
-        &mut self,
-        no: u32,
-        run: &ShapedRun,
-        input: &TextInput<'_>,
-        all: &[RunGlyph],
-        ruler: &Ruler,
-        s: f64,
-    ) -> Result<(), Error> {
+    fn run(&mut self, no: u32, run: &ShapedRun, all: &[RunGlyph], ruler: &Ruler, s: f64) -> Result<(), Error> {
         let glyphs = run.glyphs.of(all);
-        let end = run.chars.to.min(number(self.budget, input.chars.len())?);
+        let end = run.chars.to.min(number(self.budget, self.chars.len())?);
         let mut char_toll = Toll::new(at(end.saturating_sub(run.chars.from)), cost::PLACE_CELL);
-        let mut glyph_toll = Toll::new(glyphs.len(), cost::PLACE_GLYPH);
-        let (mut from, mut g) = (run.chars.from, 0usize);
-        // かけらの中の、この区切りの始まりまでの長さと、そこからの進み
-        let (mut base, mut gone) = (self.length_on(s), Advance::default());
-        // 区切りの頭から `trak` を足した回数：ここまでと、いまのかけらの始まりまで
-        let (mut tracks, mut origin) = (0u32, 0u32);
+        let rtl = self.chars.get(at(run.chars.from)).is_some_and(TextChar::backward);
+        let mut walk = Walk {
+            glyphs,
+            run: no,
+            first: run.glyphs.from,
+            rtl,
+            taken: 0,
+            // 右から左では、まとまりの長さを先に測るので、2 度見る
+            toll: Toll::new(glyphs.len().saturating_mul(if rtl { 2 } else { 1 }), cost::PLACE_GLYPH),
+            base: self.length_on(s),
+            gone: Advance::default(),
+            tracks: 0,
+            origin: 0,
+            all: 0,
+        };
+        if rtl && ruler.track != 0.0 {
+            let mut toll = Toll::new(glyphs.len(), cost::OP_STEP);
+            for g in glyphs {
+                toll.step(self.budget)?;
+                walk.all = walk.all.saturating_add(u32::from(g.flags & glyph_flags::TRACKED != 0));
+            }
+        }
+        let mut from = run.chars.from;
         // いまのまとまりが、前のまとまりの残りか
         let mut tail = false;
         while from < end {
             if self.starts_piece(from) {
                 self.close_piece()?;
                 self.open_piece(from, s)?;
-                (base, gone, origin) = (0.0, Advance::default(), tracks);
+                (walk.base, walk.gone, walk.origin) = (0.0, Advance::default(), walk.tracks);
             }
             self.glue = tail;
-            // まとまりの字 [from, next)：字形のない字は前のまとまりに入る（区切りの頭なら次のまとまりに）
-            let key = glyphs.get(g).map_or(from, |x| x.cluster.max(from));
             let piece = number(self.budget, self.works.len().saturating_sub(1))?;
-            let start = (base + ruler.length(&gone)) / s;
-            while let Some(glyph) = glyphs.get(g) {
-                if tail || (glyph.cluster > key && glyph.cluster < end) {
-                    break;
-                }
-                glyph_toll.step(self.budget)?;
-                gone.tracks = since(glyph.tracks, origin);
-                let x = (base + ruler.length(&gone)) / s + f64::from(glyph.pos.x_offset) * ruler.unit;
-                let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
-                let source = number(self.budget, at(run.glyphs.from).saturating_add(g))?;
-                self.out.glyphs.push(PlacedGlyph { x, y, glyph: source, run: no, piece, pad: 0 })?;
-                gone.px += ruler.step(glyph.pos.x_advance);
-                tracks = tracks.saturating_add(u32::from(glyph.flags & glyph_flags::TRACKED != 0));
-                g = g.saturating_add(1);
-            }
-            gone.tracks = since(tracks, origin);
+            let start = (walk.base + ruler.length(&walk.gone)) / s;
             if !tail {
-                let (letter, word) = takes_spacing(char_at(input, from), run.marks);
-                gone.letters = gone.letters.saturating_add(u32::from(letter));
-                gone.words = gone.words.saturating_add(u32::from(word));
+                // まとまりの字 [from, next)：字形のない字は前のまとまりに入る（区切りの頭なら次のまとまりに）
+                let key = walk.glyph(walk.taken).map_or(from, |(_, g)| g.cluster.max(from));
+                let spacing = takes_spacing(self.chars.get(at(from)).map_or('\0', |c| c.c), run.marks);
+                if walk.rtl {
+                    self.put_backward(&mut walk, piece, (key, end), spacing, ruler, s)?;
+                } else {
+                    self.put_forward(&mut walk, piece, (key, end), spacing, ruler, s)?;
+                }
             }
-            (self.length, self.length_scale) = (base + ruler.length(&gone), s);
-            let next = glyphs.get(g).map_or(end, |x| x.cluster);
+            (self.length, self.length_scale) = (walk.base + ruler.length(&walk.gone), s);
+            let next = walk.glyph(walk.taken).map_or(end, |(_, g)| g.cluster);
             let to = self.pass_chars(from, next, &mut char_toll)?;
             self.out.cells.push(PlacedCell {
                 chars: TextRange { from, to },
@@ -631,22 +695,107 @@ impl<'b> Builder<'_, 'b> {
         Ok(())
     }
 
+    /// まとまり 1 つの字形を、かけらの左の端からの位置に置く。
+    fn put_forward(
+        &mut self,
+        walk: &mut Walk<'_>,
+        piece: u32,
+        (key, end): (u32, u32),
+        spacing: (bool, bool),
+        ruler: &Ruler,
+        s: f64,
+    ) -> Result<(), Error> {
+        while let Some((i, glyph)) = walk.within(walk.taken, key, end) {
+            walk.toll.step(self.budget)?;
+            walk.gone.tracks = since(glyph.tracks, walk.origin);
+            let x = (walk.base + ruler.length(&walk.gone)) / s + f64::from(glyph.pos.x_offset) * ruler.unit;
+            self.put_glyph(walk, i, glyph, x, piece, ruler)?;
+            walk.gone.px += ruler.step(glyph.pos.x_advance);
+            walk.tracks = walk.tracks.saturating_add(u32::from(glyph.flags & glyph_flags::TRACKED != 0));
+            walk.taken = walk.taken.saturating_add(1);
+        }
+        walk.gone.tracks = since(walk.tracks, walk.origin);
+        walk.gone.space(spacing);
+        Ok(())
+    }
+
+    /// 右から左のまとまり 1 つの字形を置く。かけらの長さは閉じるまで決まらないので、ここでは**右の端**からの位置（ふつうは負）にして、
+    /// [`Builder::turn_piece`] が左の端からに直す。まとまりの中は左から測る。字の間は、まとまりの右に足す。
+    fn put_backward(
+        &mut self,
+        walk: &mut Walk<'_>,
+        piece: u32,
+        (key, end): (u32, u32),
+        spacing: (bool, bool),
+        ruler: &Ruler,
+        s: f64,
+    ) -> Result<(), Error> {
+        let mut own = Advance::default();
+        let mut to = walk.taken;
+        while let Some((_, glyph)) = walk.within(to, key, end) {
+            walk.toll.step(self.budget)?;
+            own.px += ruler.step(glyph.pos.x_advance);
+            walk.tracks = walk.tracks.saturating_add(u32::from(glyph.flags & glyph_flags::TRACKED != 0));
+            to = to.saturating_add(1);
+        }
+        walk.gone.px += own.px;
+        walk.gone.tracks = since(walk.tracks, walk.origin);
+        walk.gone.space(spacing);
+        // まとまりの左の端
+        let left = -(walk.base + ruler.length(&walk.gone)) / s;
+        // 区切りの左の端から、まとまりの前までに `trak` を足した回数
+        let before = walk.all.saturating_sub(walk.tracks);
+        while walk.taken < to {
+            let Some((i, glyph)) = walk.glyph(walk.taken) else { break };
+            walk.toll.step(self.budget)?;
+            own.px -= ruler.step(glyph.pos.x_advance);
+            own.tracks = since(glyph.tracks, before);
+            let x = left + ruler.length(&own) / s + f64::from(glyph.pos.x_offset) * ruler.unit;
+            self.put_glyph(walk, i, glyph, x, piece, ruler)?;
+            walk.taken = walk.taken.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn put_glyph(
+        &mut self,
+        walk: &Walk<'_>,
+        i: usize,
+        glyph: &RunGlyph,
+        x: f64,
+        piece: u32,
+        ruler: &Ruler,
+    ) -> Result<(), Error> {
+        let y = -f64::from(glyph.pos.y_offset) * ruler.unit;
+        let source = number(self.budget, at(walk.first).saturating_add(i))?;
+        self.out.glyphs.push(PlacedGlyph { x, y, glyph: source, run: walk.run, piece, pad: 0 })
+    }
+
     /// いまのかけらの長さを、倍率 `s` の画面の px で。倍率が同じなら、割って掛け戻さない（f64 の終わりの桁が動くだけで、幅の切り上げが
     /// 1 目盛り変わることがある）。
     fn length_on(&self, s: f64) -> f64 {
         if s == self.length_scale { self.length } else { self.length / self.length_scale * s }
     }
 
-    /// `from` から始まるまとまりの前で、かけらを切るか（切らずに前のかけらに続くなら、書いた `dx`・`dy` は後ろの字だけを動かす）。
+    /// 字 `i` の段が、前の字と違うか。
+    fn turns(&self, i: u32) -> bool {
+        let level = |i: usize| self.chars.get(i).map(|c| c.level);
+        let i = at(i);
+        i.checked_sub(1).is_some_and(|before| level(before) != level(i))
+    }
+
+    /// `from` から始まるまとまりの前で、かけらを切るか（切らずに前のかけらに続くなら、書いた `dx`・`dy` は後ろの字だけを動かす）。段の変わり目
+    /// では、いつも切る。
     fn starts_piece(&mut self, from: u32) -> bool {
-        let Some(p) = self.places.get(at(from)) else { return self.works.is_empty() };
-        if self.glue && p.set & (place_bits::X | place_bits::Y | place_bits::NODE) == 0 {
+        let turns = self.turns(from);
+        let Some(p) = self.places.get(at(from)) else { return self.works.is_empty() || turns };
+        if self.glue && !turns && p.set & (place_bits::X | place_bits::Y | place_bits::NODE) == 0 {
             self.sunk.take_shift(&self.carry);
             self.sunk.take_shift(p);
             self.carry = CharPlace::EMPTY;
             return false;
         }
-        self.works.is_empty() || p.set & place_bits::CUT != 0 || (self.carry.set | self.sunk.set) != 0
+        self.works.is_empty() || turns || p.set & place_bits::CUT != 0 || (self.carry.set | self.sunk.set) != 0
     }
 
     /// かけらを始める。
@@ -671,7 +820,11 @@ impl<'b> Builder<'_, 'b> {
             self.drift_x = 0.0;
         }
         self.drift_x = bounded(self.drift_x + head.dx);
-        let x = self.pen + self.pen_px / self.scale + self.drift_x;
+        let pen = self.pen + self.pen_px / self.scale;
+        let x = pen + self.drift_x;
+        let level = self.chars.get(at(from)).map_or(0, |c| c.level);
+        self.turned = self.turned || level != 0;
+        let rank = number(self.budget, self.works.len())?;
         self.works.push(Work {
             x,
             rest: x,
@@ -680,10 +833,14 @@ impl<'b> Builder<'_, 'b> {
             width: 0.0,
             stretch: 1.0,
             head,
+            pen,
             head_char: from,
-            owner: u32::MAX,
+            rank,
+            part: NONE,
+            next: NONE,
+            level,
             many: false,
-            pad: [0; 7],
+            pad: [0; 6],
         })?;
         let glyphs = number(self.budget, self.out.glyphs.len())?;
         let cells = number(self.budget, self.out.cells.len())?;
@@ -713,22 +870,75 @@ impl<'b> Builder<'_, 'b> {
         piece.glyphs.to = glyphs;
         piece.cells.to = cells;
         self.pen_px += px;
+        if work.level & 1 != 0 { self.turn_piece() } else { Ok(()) }
+    }
+
+    /// 閉じた右から左のかけらの、字形とまとまりを、左の端からの位置に直す。字形は左から右に並べる。
+    fn turn_piece(&mut self) -> Result<(), Error> {
+        let Some(piece) = self.out.pieces.last().copied() else { return Ok(()) };
+        let whole = self.length / self.length_scale;
+        let glyphs = self.out.glyphs.as_mut_slice().get_mut(at(piece.glyphs.from)..).unwrap_or(&mut []);
+        reversed(glyphs, self.budget)?;
+        let mut toll = Toll::new(glyphs.len(), cost::LENGTH_STEP);
+        for g in glyphs {
+            toll.step(self.budget)?;
+            g.x += whole;
+        }
+        let cells = self.out.cells.as_mut_slice().get_mut(at(piece.cells.from)..).unwrap_or(&mut []);
+        let mut toll = Toll::new(cells.len(), cost::LENGTH_STEP);
+        for c in cells {
+            toll.step(self.budget)?;
+            (c.from, c.to) = (bounded(whole - c.to), bounded(whole - c.from));
+        }
         Ok(())
     }
 
-    /// まとまりの字 [from, next) をかけらに入れる。途中に節の頭があれば、その手前まで。入れた終わりの次の字を返す。2 字目より後ろの字に
+    /// かけらを見た目の順に並べ直す。`isolates`（差し込んだ囲みの字）の段も渡して、順ができてから落とす。`dx` の和は、字の順のまま。
+    fn reorder(&mut self, isolates: &[BidiMark]) -> Result<(), Error> {
+        let mut levels: MVec<'_, u8> = MVec::new(self.budget);
+        let mut from: MVec<'_, u32> = MVec::new(self.budget);
+        let mut isolates = isolates.iter().peekable();
+        for (no, w) in (0u32..).zip(self.works.as_slice()) {
+            self.budget.spend(cost::LENGTH_STEP)?;
+            while let Some(mark) = isolates.next_if(|m| m.at <= w.head_char) {
+                self.budget.spend(cost::LENGTH_STEP)?;
+                levels.push(mark.level)?;
+                from.push(NONE)?;
+            }
+            levels.push(w.level)?;
+            from.push(no)?;
+        }
+        let mut order: MVec<'_, u32> = MVec::new(self.budget);
+        visual_order(self.budget, levels.as_slice(), &mut order)?;
+        let (mut pen, mut rank) = (0.0, 0u32);
+        for &i in order.as_slice() {
+            self.budget.spend(cost::LENGTH_STEP)?;
+            let no = from.get(at(i)).copied().unwrap_or(NONE);
+            let Some(w) = self.works.get_mut(at(no)) else { continue };
+            let by = pen - w.pen;
+            (w.x, w.rest, w.rest_end) = (w.x + by, w.rest + by, w.rest_end + by);
+            w.rank = rank;
+            pen += w.width;
+            rank = rank.saturating_add(1);
+            self.out.order.push(no)?;
+        }
+        Ok(())
+    }
+
+    /// まとまりの字 [from, next) をかけらに入れる。途中に節の頭か段の変わり目があれば、その手前まで。入れた終わりの次の字を返す。2 字目より後ろの字に
     /// 書いた `dx`・`dy` は次へ送り、`rotate` は読み飛ばす（`x`・`y` を書いた字は、必ず区切りの頭なので、ここには来ない）。字形は動かないが、
     /// 見えない位置（長さの両端に入る）は、書いた `dx` の和だけ動く。
     fn pass_chars(&mut self, from: u32, next: u32, toll: &mut Toll) -> Result<u32, Error> {
         let mut to = from;
         while to < next {
-            if to > from
-                && let Some(p) = self.places.get(at(to))
-            {
-                if p.set & place_bits::NODE != 0 {
+            if to > from {
+                let p = self.places.get(at(to));
+                if self.turns(to) || p.is_some_and(|p| p.set & place_bits::NODE != 0) {
                     break;
                 }
-                self.carry.take_shift(p);
+                if let Some(p) = p {
+                    self.carry.take_shift(p);
+                }
             }
             toll.step(self.budget)?;
             if let Some(w) = self.works.last_mut()

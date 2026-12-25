@@ -70,6 +70,13 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
             "indent-2",
             [&[0, 2, 0, 24, 2, 0, 0xff, 0x04, 2, 1, 2, 3, 0x0c, 9, 0x10, 1, 4, 5][..], &noise(13, 24)].concat(),
         ),
+        // 双方向の段（2 バイト目の 8）と、差し込んだ囲みの字（16）
+        ("bidi-1", mixed([0, 8], 0, 40, 12, 21, 300)),
+        ("bidi-2", mixed([1, 24], 0x35, 80, 30, 22, 400)),
+        ("bidi-3", mixed([4, 24], 0xa0, 24, 60, 23, 500)),
+        ("bidi-deep", mixed([DEEP | 1, 8], 0, 100, 20, 24, 500)),
+        ("bidi-wild", mixed([WILD | 5, 24], 0xff, 60, 30, 25, 400)),
+        ("bidi-broken", mixed([BROKEN | 1, 24], 0x35, 90, 40, 26, 400)),
         // `textLength` の入れ子で、途中の位置が 10¹¹ を超える
         ("far", [&[1, 0, 53, 60, 117, 48, 189][..], &[36; 150]].concat()),
     ]
@@ -128,6 +135,7 @@ fn layout_seeds_reach_the_end() {
             out.compared,
             name.starts_with("mixed")
                 || name.starts_with("indent")
+                || matches!(name, "bidi-1" | "bidi-2" | "bidi-3" | "bidi-deep")
                 || matches!(name, "empty" | "one" | "precise" | "far"),
             "{name} {out:?}"
         );
@@ -140,6 +148,7 @@ fn layout_survives_seeded_mutations() {
     let seeds: Vec<&[u8]> = seeds.iter().map(|(_, d)| &d[..]).collect();
     let all = cases(0x5eed_0701, 20_000, &seeds, DICT, 600);
     let [mut limited, mut compared, mut fitted, mut many, mut indented] = [0usize; 5];
+    let [mut turned, mut turned_fitted] = [0usize; 2];
     for (n, case) in all.iter().enumerate() {
         let (out, heap) = measure(|| text_layout_ops(case));
         assert_ok(&out, &heap, &format!("{n} 件目 {case:02x?}"));
@@ -147,6 +156,8 @@ fn layout_survives_seeded_mutations() {
         compared += usize::from(out.compared);
         fitted += usize::from(out.compared && out.fitted);
         indented += usize::from(out.indented);
+        turned += usize::from(out.turned);
+        turned_fitted += usize::from(out.turned && out.fitted);
         many += usize::from(out.compared && out.pieces > 8 && out.pieces < out.chars);
     }
     // どの道も十分に通る
@@ -154,6 +165,10 @@ fn layout_survives_seeded_mutations() {
     assert!(limited > n / 100 && limited < n / 2, "上限で止まった件 {limited}");
     assert!(compared > n / 4 && fitted > n / 8 && many > n / 8, "{compared}・{fitted}・{many}");
     assert!(indented > n / 50, "頭の空白の後ろで切れた件 {indented}");
+    assert!(
+        turned > n / 16 && turned_fitted > n / 16,
+        "見た目の順が違った件 {turned}・そのうち textLength の {turned_fitted}"
+    );
 }
 
 /// 割り当てと並べた結果のビットが、どのターゲットでも同じ（D1）：種と変異（どちらも、端の数と破った範囲を含む）の全部の数のダイジェスト。
@@ -166,7 +181,7 @@ fn layouts_have_the_pinned_bits() {
     for case in cases(0x5eed_0702, 4_000, &seeds, DICT, 600) {
         all = (all ^ text_layout_ops(&case).digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "ffd1757cbc70bc62");
+    assert_eq!(format!("{all:016x}"), "3c3596c39fb343d8");
 }
 
 /// 決まった回数だけ読んだら立つ中止の印。
@@ -288,7 +303,7 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
         all = (all ^ out.digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "1679f19db6eeffaa");
+    assert_eq!(format!("{all:016x}"), "99302449ef68d0ae");
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
 }
 

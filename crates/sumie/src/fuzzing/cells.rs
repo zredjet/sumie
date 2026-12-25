@@ -2,7 +2,9 @@
 //! か、置いた字形の輪郭（[`text_ink`]）を渡す。
 
 use super::item::{FallbackLists, ItemSpan, Text};
-use super::{Before, Check, PLACE_SCALES, PlaceBytes, TextLayoutOutcome, layout_digest, settle_layout, verify_layout};
+use super::{
+    Asked, Before, Check, PLACE_SCALES, PlaceBytes, TextLayoutOutcome, layout_digest, settle_layout, verify_layout,
+};
 use crate::budget::Budget;
 use crate::cancel::{Cancel, Never};
 use crate::cost;
@@ -267,7 +269,7 @@ fn with_layout(
         shaped.runs = runs;
     }
     let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
-    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), &[])?;
     let drawn = see(budget, Laid { chars: &chars, shaped: &shaped, laid: &laid, variations })?;
     Ok(CellsDone { drawn, work: budget.work(), peak: budget.peak() })
 }
@@ -524,7 +526,7 @@ fn run_lay_texts<'b>(
         return Ok(Check::Violation(v));
     }
     let before = Before::of(budget);
-    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice())?;
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), &[])?;
     out.digest = layout_digest(chars.as_slice(), places.as_slice(), &laid);
     let size = cost::ArrangeSize {
         chars: chars.len() as u64,
@@ -533,6 +535,8 @@ fn run_lay_texts<'b>(
         spans: spans.len() as u64,
         fitted,
         levels,
+        depth: 0,
+        isolates: 0,
     };
     if !before.within(budget, arrange_bound(size)) {
         return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
@@ -545,5 +549,6 @@ fn run_lay_texts<'b>(
     let strayed = |r: &ShapedRun, p: &GlyphPos| far(r, p.x_advance) || far(r, p.x_offset) || far(r, p.y_offset);
     let strayed = |r: &ShapedRun| r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| strayed(r, &g.pos));
     let few = !wild && !shaped.runs.as_slice().iter().any(strayed);
-    verify_layout(budget, &input, &shaped, &place, &laid, (few, fitted > 0, levels), out)
+    let asked = Asked { input: &input, shaped: &shaped, place: &place, isolates: &[] };
+    verify_layout(budget, &asked, &laid, (few, fitted > 0, levels), out)
 }

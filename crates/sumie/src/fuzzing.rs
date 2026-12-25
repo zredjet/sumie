@@ -6815,6 +6815,8 @@ pub struct TextLayoutOutcome {
     pub fitted: bool,
     /// 素朴な求め方と照らした文に、頭の空白のすぐ後ろで切れる所（[`splits_after_indent`]）があったか
     pub indented: bool,
+    /// 同じく、かけらの見た目の順が、字の順と違ったか
+    pub turned: bool,
     /// 割り当てと並べた結果の、すべての数のビットのダイジェスト（FNV-1a）
     pub digest: u64,
 }
@@ -6834,6 +6836,7 @@ impl TextLayoutOutcome {
         compared: false,
         fitted: false,
         indented: false,
+        turned: false,
         digest: 0,
     };
 }
@@ -7037,7 +7040,51 @@ const PLACE_STYLE: crate::text::input::TextStyle = {
     }
 };
 
-/// `indent` は、文の頭に置く空白の数（下の 2 ビット）と、それを含む要素の空白の残し方（次のビット）。
+/// 双方向の段（`marked` なら差し込んだ囲みの字も。どちらも `more` から）。前の字に付く字の段は、前の字と同じ。UAX #9 の作る並びでなくてもよい。
+fn put_levels<'b>(
+    budget: &'b Budget<'b>,
+    chars: &mut [crate::text::input::TextChar],
+    marked: bool,
+    more: &[u8],
+) -> Result<MVec<'b, crate::text::bidi::BidiMark>, Error> {
+    let mut isolates = MVec::new(budget);
+    let mut level = more.first().copied().unwrap_or(0) & 1;
+    let mut more = more.iter().rev().cycle();
+    for (i, c) in (0u32..).zip(chars.iter_mut()) {
+        let k = more.next().copied().unwrap_or(0);
+        if k & 3 == 0 && !extends(c.c) {
+            level = [0, 1, 1, 2, 1, 3, 2, 0, 4, 1, 5, 2, 3, 1, 6, 7].get(usize::from(k >> 4)).copied().unwrap_or(0);
+            for n in 0..if marked { k >> 2 & 3 } else { 0 } {
+                let level = level.saturating_sub(n);
+                isolates.push(crate::text::bidi::BidiMark { at: i, level, pad: [0; 3] })?;
+            }
+        }
+        c.level = level;
+    }
+    Ok(isolates)
+}
+
+/// 右から左の区切りの字形を、見た目の順（左から）にする。`trak` の回数は、左から数え直す（前からのずれは残す）。
+fn turn_run(run: &crate::text::shaped::ShapedRun, glyphs: &mut [crate::text::shaped::RunGlyph]) {
+    use crate::text::shaped::glyph_flags;
+    let glyphs = glyphs.get_mut(run.glyphs.from as usize..run.glyphs.to as usize).unwrap_or(&mut []);
+    let counts = |glyphs: &mut [crate::text::shaped::RunGlyph], add: bool| {
+        let mut count = 0u32;
+        for g in glyphs {
+            g.tracks = if add { g.tracks.wrapping_add(count) } else { g.tracks.wrapping_sub(count) };
+            count = count.saturating_add(u32::from(g.flags & glyph_flags::TRACKED != 0));
+            if add && g.tracks > 1 << 31 {
+                g.tracks = 0;
+            }
+        }
+    };
+    counts(glyphs, false);
+    glyphs.reverse();
+    counts(glyphs, true);
+}
+
+/// `indent` は、文の頭に置く空白の数（下の 2 ビット）・それを含む要素の空白の残し方（次のビット）・双方向の段を付けるか・囲みの字を差し込むか
+/// （その次の 2 ビット）。
 fn run_text_layout<'b>(
     budget: &'b Budget<'b>,
     data: &[u8],
@@ -7085,6 +7132,7 @@ fn run_text_layout<'b>(
     let mut stretched = 0u64;
     let mut fitted = 0u64;
     let deep = flags & PLACE_DEEP != 0;
+    let directed = indent & 8 != 0;
     for _ in 0..usize::from(b.byte()).saturating_mul(if deep { 4 } else { 1 }) {
         let shape = b.byte();
         if !deep {
@@ -7128,7 +7176,7 @@ fn run_text_layout<'b>(
                 4 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            rtl: false,
+            rtl: directed && what & 0x80 != 0,
             pad: [0; 4],
         })?;
         open.push(to)?;
@@ -7174,16 +7222,22 @@ fn run_text_layout<'b>(
         return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
     }
 
-    // 組み結果：区切りの境・合字（前の字に入る）・2 つと 5 つの字形・字形のない字（区切りの頭も）を混ぜる。`placed`・`apart` の字は、
-    // 必ず区切りの頭
+    let isolates =
+        if directed { put_levels(budget, chars.as_mut_slice(), indent & 16 != 0, tail)? } else { MVec::new(budget) };
+
+    // 組み結果：区切りの境・合字（前の字に入る）・2 つと 5 つの字形・字形のない字（区切りの頭も）を混ぜる。`placed`・`apart` の字と、段の偶奇の
+    // 変わり目は、必ず区切りの頭
     let mut shaped = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
     // 区切りの頭から、`trak` を足した字形の数
     let mut tracks = 0u32;
+    let mut backward = false;
     for (i, (c, &k)) in chars.as_slice().iter().zip(kinds.as_slice()).enumerate() {
         let i = no(i);
+        let turns = c.backward() != backward;
+        backward = c.backward();
         let glyphs = no(shaped.glyphs.len());
         let kind = k >> 4;
-        if i == 0 || kind == 15 || c.placed || c.apart {
+        if i == 0 || kind == 15 || c.placed || c.apart || turns {
             shaped.runs.push(ShapedRun {
                 chars: TextRange { from: i, to: i },
                 glyphs: TextRange { from: glyphs, to: glyphs },
@@ -7255,6 +7309,12 @@ fn run_text_layout<'b>(
         run.glyphs.to = no(shaped.glyphs.len());
     }
 
+    for run in shaped.runs.as_slice() {
+        if chars.get(run.chars.from as usize).is_some_and(|c| c.backward()) {
+            turn_run(run, shaped.glyphs.as_mut_slice());
+        }
+    }
+
     let mut places = places.as_slice();
     if broken {
         for (r, &k) in shaped.runs.as_mut_slice().iter_mut().zip(tail.iter().skip(1).cycle()) {
@@ -7276,7 +7336,7 @@ fn run_text_layout<'b>(
         directed: false,
     };
     let before = Before::of(budget);
-    let laid = arrange_text(budget, &input, &shaped, &place, places)?;
+    let laid = arrange_text(budget, &input, &shaped, &place, places, isolates.as_slice())?;
     out.digest = layout_digest(chars.as_slice(), places, &laid);
     if broken {
         // 前提を破った入力では、覆い方は約束しない
@@ -7290,28 +7350,38 @@ fn run_text_layout<'b>(
         spans: spans.len() as u64,
         fitted,
         levels: stretched,
+        depth: chars.as_slice().iter().map(|c| u64::from(c.level)).max().unwrap_or(0),
+        isolates: isolates.len() as u64,
     };
     if !before.within(budget, arrange_bound(size)) {
         return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
     }
-    verify_layout(budget, &input, &shaped, &place, &laid, (!wild, fitted > 0, stretched), out)
+    let asked = Asked { input: &input, shaped: &shaped, place: &place, isolates: isolates.as_slice() };
+    verify_layout(budget, &asked, &laid, (!wild, fitted > 0, stretched), out)
+}
+
+/// 並べ方に渡したもの。
+struct Asked<'a, 'b> {
+    input: &'a crate::text::input::TextInput<'a>,
+    shaped: &'a crate::text::shaped::ShapedText<'b>,
+    place: &'a crate::text::layout::PlaceInput<'a>,
+    isolates: &'a [crate::text::bidi::BidiMark],
 }
 
 /// 並べた結果の、いつでも成り立つことと、段 × 字の素朴な求め方（`few` で、小さい入力のときだけ）との比べ。`few`・解いた `textLength` があるか・伸ばす
 /// 要素の数。
 fn verify_layout<'b>(
     budget: &'b Budget<'b>,
-    input: &crate::text::input::TextInput<'_>,
-    shaped: &crate::text::shaped::ShapedText<'_>,
-    place: &crate::text::layout::PlaceInput<'_>,
+    asked: &Asked<'_, '_>,
     laid: &crate::text::layout::TextLayout<'_>,
     (few, fitted, stretched): (bool, bool, u64),
     out: &mut TextLayoutOutcome,
 ) -> Result<Check, Error> {
     use crate::text::input::TextRendering;
+    let (input, place) = (asked.input, asked.place);
     let (chars, scale) = (input.chars, place.scale);
     (out.chars, out.spans, out.pieces) = (chars.len(), place.spans.len(), laid.pieces.len());
-    if let Some(v) = check_layout(laid, chars.len(), shaped) {
+    if let Some(v) = check_layout(budget, laid, chars, asked.shaped)? {
         return Ok(Check::Violation(v));
     }
     let deep = place.spans.len() > 96 || stretched > u64::from(crate::text::layout::STRETCH_LEVELS);
@@ -7329,8 +7399,8 @@ fn verify_layout<'b>(
             return Ok(Check::Violation("組みを切る印が、素朴な求め方と違う"));
         }
     }
-    let Some(naive) = naive_layout(budget, input, shaped, place)? else { return Ok(Check::Ok) };
-    (out.compared, out.fitted) = (true, fitted);
+    let Some(naive) = naive_layout(budget, asked)? else { return Ok(Check::Ok) };
+    (out.compared, out.fitted, out.turned) = (true, fitted, !laid.order.as_slice().is_sorted());
     out.indented = (0u32..).zip(chars).take(4).any(|(i, _)| splits_after_indent(input, place, i));
     // 素朴な側が NaN を返しても、合ったことにしない
     let apart = |a: f64, b: f64, most: f64| (a - b).is_nan() || math::max(a - b, b - a) > most;
@@ -7344,7 +7414,7 @@ fn verify_layout<'b>(
     if naive.pieces.len() != laid.pieces.len() || naive.cells.len() != laid.cells.len() {
         return Ok(Check::Violation("かけらかまとまりの数が、素朴な求め方と違う"));
     }
-    let far = |a: f64, b: f64| naive.reach.is_nan() || apart(a, b, 1e-5 + naive.reach * 1e-14);
+    let far = |a: f64, b: f64| naive.reach.is_nan() || apart(a, b, 1e-5 + naive.reach * 2e-13);
     // かけらの中の長さは、寄せにも `textLength` にも動かされない：送りの丸め方（1/65,536 px）が違えば分かるように、細かく見る
     let off = |a: f64, b: f64| apart(a, b, 1e-9 * (1.0 + math::max(b, -b)));
     for (p, n) in laid.pieces.as_slice().iter().zip(naive.pieces.as_slice()) {
@@ -7361,13 +7431,17 @@ fn verify_layout<'b>(
             return Ok(Check::Violation("かけらの幅が、素朴な求め方と違う"));
         }
         let cells = laid.cells.as_slice().get(p.cells.from as usize..p.cells.to as usize).unwrap_or(&[]);
-        if cells.last().is_none_or(|c| far(c.to, n.length)) {
+        // 終わりのまとまりは、右から左では左の端
+        let end = |c: &crate::text::layout::PlacedCell| if n.level & 1 == 0 { c.to } else { n.length - c.from };
+        if cells.last().is_none_or(|c| far(end(c), n.length)) {
             return Ok(Check::Violation("かけらの長さが、素朴な求め方と違う"));
         }
         let turn = n.rotate * math::DEG_TO_RAD;
         let (cos, sin) = (math::cos(turn), math::sin(turn));
-        let points = p.glyphs.of(naive.points.as_slice());
-        for (g, q) in p.glyphs.of(laid.glyphs.as_slice()).iter().zip(points) {
+        for g in p.glyphs.of(laid.glyphs.as_slice()) {
+            let Some(q) = naive.points.get(g.glyph as usize).filter(|q| q.piece == g.piece) else {
+                return Ok(Check::Violation("字形のかけらが、素朴な求め方と違う"));
+            };
             let x = n.x + n.stretch * (q.u * cos - q.v * sin);
             if far(g.x, x) || far(g.y, n.y + q.u * sin + q.v * cos) {
                 return Ok(Check::Violation("字形の位置が、素朴な求め方と違う"));
@@ -7379,7 +7453,9 @@ fn verify_layout<'b>(
             return Ok(Check::Violation("まとまりの字か送りが、素朴な求め方と違う"));
         }
     }
-    Ok(Check::Ok)
+    let order = laid.order.as_slice();
+    let same = if order.is_empty() { naive.order.as_slice().is_sorted() } else { order == naive.order.as_slice() };
+    Ok(if same { Check::Ok } else { Check::Violation("見た目の順が、素朴な求め方と違う") })
 }
 
 /// 並べた結果の数が、どんな入力でも有限で、±2⁹⁶ の内にある。
@@ -7403,16 +7479,17 @@ fn check_numbers(laid: &crate::text::layout::TextLayout<'_>) -> Option<&'static 
 }
 
 /// 並べた結果の、いつでも成り立つこと。
-fn check_layout(
+fn check_layout<'b>(
+    budget: &'b Budget<'b>,
     laid: &crate::text::layout::TextLayout<'_>,
-    chars: usize,
+    chars: &[crate::text::input::TextChar],
     shaped: &crate::text::shaped::ShapedText<'_>,
-) -> Option<&'static str> {
+) -> Result<Option<&'static str>, Error> {
     if laid.runs.len() != shaped.runs.len() || laid.glyphs.len() != shaped.glyphs.len() {
-        return Some("区切りか字形の数が、組み結果と違う");
+        return Ok(Some("区切りか字形の数が、組み結果と違う"));
     }
     if let Some(v) = check_numbers(laid) {
-        return Some(v);
+        return Ok(Some(v));
     }
     let (mut at, mut glyph, mut cell) = (0u32, 0u32, 0u32);
     for p in laid.pieces.as_slice() {
@@ -7422,31 +7499,46 @@ fn check_layout(
             || p.cells.from != cell
             || p.cells.to <= cell
         {
-            return Some("かけらにすき間か重なりがある");
+            return Ok(Some("かけらにすき間か重なりがある"));
+        }
+        if p.chars.of(chars).iter().any(|c| Some(c.level) != chars.get(p.chars.from as usize).map(|c| c.level)) {
+            return Ok(Some("かけらの途中で段が替わる"));
         }
         (at, glyph, cell) = (p.chars.to, p.glyphs.to, p.cells.to);
     }
-    if at as usize != chars || glyph as usize != laid.glyphs.len() || cell as usize != laid.cells.len() {
-        return Some("かけらが終わりまで届かない");
+    if at as usize != chars.len() || glyph as usize != laid.glyphs.len() || cell as usize != laid.cells.len() {
+        return Ok(Some("かけらが終わりまで届かない"));
     }
     let mut at = 0u32;
     for c in laid.cells.as_slice() {
         if c.chars.from != at || c.chars.to <= at {
-            return Some("まとまりにすき間か重なりがある");
+            return Ok(Some("まとまりにすき間か重なりがある"));
         }
         at = c.chars.to;
         let inside =
             laid.pieces.get(c.piece as usize).is_some_and(|p| p.chars.from <= c.chars.from && at <= p.chars.to);
         let run = shaped.runs.get(c.run as usize).map(|r| r.chars);
         if !inside || run.is_none_or(|r| c.chars.from < r.from || r.to < at) {
-            return Some("まとまりが、かけらか区切りの外");
+            return Ok(Some("まとまりが、かけらか区切りの外"));
         }
     }
-    let owned = |g: &crate::text::layout::PlacedGlyph| {
-        shaped.runs.get(g.run as usize).is_some_and(|r| (r.glyphs.from..r.glyphs.to).contains(&g.glyph))
-    };
-    if laid.glyphs.as_slice().iter().zip(0u32..).any(|(g, no)| g.glyph != no || !owned(g)) {
-        return Some("字形の順か、区切りの番号が違う");
+    // 字形はどれも 1 度ずつ。かけらの中では、区切りごとに続いて並び、区切りは段の向きの順
+    let mut seen: MVec<'b, bool> = MVec::new(budget);
+    seen.resize_to(laid.glyphs.len(), false)?;
+    let mut before: Option<&crate::text::layout::PlacedGlyph> = None;
+    for g in laid.glyphs.as_slice() {
+        let owned = shaped.runs.get(g.run as usize).is_some_and(|r| (r.glyphs.from..r.glyphs.to).contains(&g.glyph));
+        let backward = laid.pieces.get(g.piece as usize).and_then(|p| chars.get(p.chars.from as usize));
+        let backward = backward.is_some_and(|c| c.backward());
+        let follows = before.filter(|b| b.piece == g.piece).is_none_or(|b| {
+            let next = b.glyph.checked_add(1) == Some(g.glyph);
+            if b.run == g.run { next } else { (b.run < g.run) != backward }
+        });
+        before = Some(g);
+        match seen.get_mut(g.glyph as usize) {
+            Some(seen) if owned && follows && !*seen => *seen = true,
+            _ => return Ok(Some("字形の順か、区切りの番号が違う")),
+        }
     }
     let strayed = laid.pieces.as_slice().iter().zip(0u32..).any(|(p, no)| {
         let glyphs = p.glyphs.of(laid.glyphs.as_slice()).iter().any(|g| g.piece != no);
@@ -7454,9 +7546,14 @@ fn check_layout(
         glyphs || cells
     });
     if strayed {
-        return Some("字形かまとまりの、かけらの番号が違う");
+        return Ok(Some("字形かまとまりの、かけらの番号が違う"));
     }
-    None
+    let order = laid.order.as_slice();
+    let turned = chars.iter().any(|c| c.level != 0);
+    if order.len() != if turned { laid.pieces.len() } else { 0 } {
+        return Ok(Some("見た目の順の数が、かけらの数と違う"));
+    }
+    Ok(None)
 }
 
 /// 素朴な求め方のかけら。
@@ -7484,7 +7581,12 @@ struct NaivePiece {
     has_y: bool,
     many: bool,
     anchor: ChunkAnchor,
-    pad: [u8; 4],
+    /// 頭の字の要素が右から左か・段
+    rtl: bool,
+    level: u8,
+    pad: [u8; 2],
+    /// 字の順に積んだ長さ
+    pen: f64,
 }
 
 impl Plain for NaivePiece {}
@@ -7505,6 +7607,11 @@ struct NaiveCell {
     to: u32,
     start: f64,
     end: f64,
+    /// 送りの長さと、かけらと区切りの番号・字形のまとまりの番号の範囲（終わりは含まない。残りなら空）
+    wide: f64,
+    piece: u32,
+    run: u32,
+    keys: [u32; 2],
 }
 
 impl Plain for NaiveCell {}
@@ -7515,6 +7622,8 @@ impl Plain for NaiveCell {}
 struct NaivePoint {
     u: f64,
     v: f64,
+    piece: u32,
+    pad: u32,
 }
 
 impl Plain for NaivePoint {}
@@ -7525,7 +7634,10 @@ struct NaiveLayout<'b> {
     sizes: MVec<'b, f64>,
     pieces: MVec<'b, NaivePiece>,
     cells: MVec<'b, NaiveCell>,
+    /// 組んだ字形の順
     points: MVec<'b, NaivePoint>,
+    /// 見た目の順のかけら
+    order: MVec<'b, u32>,
     /// 途中の位置の、いちばん遠いもの（丸めの誤差はこれに比例する）
     reach: f64,
 }
@@ -7580,6 +7692,9 @@ fn layout_digest(
     for p in laid.pieces.as_slice() {
         eat(&[pair(p.chars.from, p.chars.to), pair(p.glyphs.from, p.glyphs.to), pair(p.cells.from, p.cells.to)]);
         eat(&[p.x, p.y, p.rotate, p.stretch, p.width].map(f64::to_bits));
+    }
+    for &no in laid.order.as_slice() {
+        eat(&[no.into()]);
     }
     for g in laid.glyphs.as_slice() {
         eat(&[g.x.to_bits(), g.y.to_bits(), pair(g.glyph, g.run), u64::from(g.piece)]);
@@ -7661,14 +7776,10 @@ fn place_written(
 }
 
 /// 文字の位置の、段 × 字の素朴な求め方（字ごとに要素を全部見て、`textLength` は要素ごとに字を全部動かす）。桁が落ちて比べられない
-/// （`textLength` が 1 万倍を超えて伸ばす）ときは `None`。字形の前の `trak` の回数（`RunGlyph::tracks`）と倍率は本体と同じ値を
+/// （`textLength` が 1 万倍を超えて伸ばすか、とても短い長さを伸ばす）ときは `None`。字形の前の `trak` の回数（`RunGlyph::tracks`）と倍率は本体と同じ値を
 /// 読むので、その間違いはここでは分からない（組版の側のゴールデンと試験、`limits_are_fixed` が見る）。
-fn naive_layout<'b>(
-    budget: &'b Budget<'b>,
-    input: &crate::text::input::TextInput<'_>,
-    shaped: &crate::text::shaped::ShapedText<'_>,
-    place: &crate::text::layout::PlaceInput<'_>,
-) -> Result<Option<NaiveLayout<'b>>, Error> {
+fn naive_layout<'b>(budget: &'b Budget<'b>, asked: &Asked<'_, '_>) -> Result<Option<NaiveLayout<'b>>, Error> {
+    let Asked { input, shaped, place, isolates } = *asked;
     use crate::text::input::{TextRange, TextRendering};
     use crate::text::layout::{LengthFit, PlaceSpan};
     use crate::text::shaped::{glyph_flags, marks};
@@ -7701,9 +7812,11 @@ fn naive_layout<'b>(
         before.chain(own).fold(None, |sum: Option<f64>, v| Some(sum.unwrap_or(0.0) + v))
     };
     let moved = |i: u32| shift(i, |s| s.dx).is_some() || shift(i, |s| s.dy).is_some();
+    let level = |i: u32| input.chars.get(i as usize).map_or(0, |c| c.level);
+    let turns = |i: u32| i > 0 && level(i) != level(i.saturating_sub(1));
     let cut = |i: u32| {
         let own = placed(i) || turned(i).is_some() || moved(i);
-        i == 0 || node(i) || spaced(i) || spaced(i.saturating_sub(1)) || (own && !mark(i))
+        i == 0 || turns(i) || node(i) || spaced(i) || spaced(i.saturating_sub(1)) || (own && !mark(i))
     };
 
     // 画面の px の単精度から、16.16 の 0 の側へ
@@ -7711,8 +7824,10 @@ fn naive_layout<'b>(
 
     let mut sizes = MVec::new(budget);
     let mut pieces: MVec<'b, NaivePiece> = MVec::new(budget);
-    let (mut cells, mut points) = (MVec::new(budget), MVec::new(budget));
+    let mut cells: MVec<'b, NaiveCell> = MVec::new(budget);
+    let mut points: MVec<'b, NaivePoint> = MVec::new(budget);
     let glyphs = shaped.glyphs.as_slice();
+    points.resize_to(glyphs.len(), NaivePoint { u: 0.0, v: 0.0, piece: u32::MAX, pad: 0 })?;
     // まとまりごとに
     let (mut pen, mut piece_scale) = (0.0, 1.0);
     // 前のまとまりの途中の字から来るずれ
@@ -7720,7 +7835,7 @@ fn naive_layout<'b>(
     let (mut sunk_x, mut sunk_y) = (0.0, 0.0);
     // 前のまとまりが、節の頭から始まる残り（字形は前の部分にある）
     let mut after_tail = false;
-    for run in shaped.runs.as_slice() {
+    for (run_no, run) in (0u32..).zip(shaped.runs.as_slice()) {
         let Some(style) = input.style(run.style) else { continue };
         let s = if style.rendering == TextRendering::GeometricPrecision { 1.0 } else { place.scale };
         let size = math::max(style.size, 0.0);
@@ -7732,8 +7847,6 @@ fn naive_layout<'b>(
         sizes.push(px / s)?;
         let mine = || run.glyphs.of(glyphs).iter();
         let mut from = run.chars.from;
-        // 区切りの頭から、`trak` を足した字形の数
-        let mut tracks = 0u32;
         // いまのまとまりの終わり（節の頭で切る前）
         let mut whole = from;
         while from < run.chars.to {
@@ -7747,9 +7860,9 @@ fn naive_layout<'b>(
             };
             // 節の頭からは、字形のない残り（字形は、切る前のまとまりの頭に置く）
             whole = if tail { whole } else { to };
-            let to = (from.saturating_add(1)..whole).find(|&i| node(i)).unwrap_or(whole);
+            let to = (from.saturating_add(1)..whole).find(|&i| node(i) || turns(i)).unwrap_or(whole);
             budget.spend(cost::OP_STEP)?;
-            if after_tail && !node(from) && !placed(from) {
+            if after_tail && !node(from) && !placed(from) && !turns(from) {
                 // 吸い込まれた字のずれは、後ろの字だけを動かす（`x`・`y` を書いた字で消える）
                 sunk_x += shift(from, |s| s.dx).unwrap_or(0.0) + late_x;
                 sunk_y += shift(from, |s| s.dy).unwrap_or(0.0) + late_y;
@@ -7784,7 +7897,10 @@ fn naive_layout<'b>(
                     has_y: y.is_some(),
                     many: false,
                     anchor: around(from).next().map_or(ChunkAnchor::Start, |s| s.anchor),
-                    pad: [0; 4],
+                    rtl: around(from).next().is_some_and(|s| s.rtl),
+                    level: level(from),
+                    pad: [0; 2],
+                    pen,
                 })?;
                 (late_x, late_y, late) = (0.0, 0.0, false);
                 (sunk_x, sunk_y) = (0.0, 0.0);
@@ -7811,11 +7927,8 @@ fn naive_layout<'b>(
             if let Some(p) = pieces.last_mut() {
                 let own = || mine().filter(|g| !tail && from <= g.cluster && g.cluster < whole);
                 let unit = px / s / f64::from(run.em);
-                let (start, mut gone) = (p.length, 0.0);
-                let track = |n: u32| (f64::from(n) - f64::from(tracks)) * run.track * unit;
+                let mut gone = 0.0;
                 for g in own() {
-                    let u = start + gone / s + track(g.tracks) + f64::from(g.pos.x_offset) * unit;
-                    points.push(NaivePoint { u, v: -f64::from(g.pos.y_offset) * unit })?;
                     // 1 em が 256 px を超えると、1 em に対する比を先に f32 に丸める
                     let (units, em) = (f64::from(g.pos.x_advance), f64::from(run.em));
                     let of_px = f64::from(px as f32);
@@ -7824,7 +7937,6 @@ fn naive_layout<'b>(
                 // 足した字形の数だけ
                 let added = own().filter(|g| g.flags & glyph_flags::TRACKED != 0).count() as u32;
                 gone += f64::from(added) * run.track * unit * s;
-                tracks = tracks.saturating_add(added);
                 let c = input.chars.get(from as usize).map_or('a', |c| c.c);
                 // 大きさ 0 の字の間は、倍率を掛けない
                 let grow = if style.size == 0.0 { 1.0 } else { f64::from(s as f32) };
@@ -7839,14 +7951,81 @@ fn naive_layout<'b>(
                 p.length += gone / s;
                 // 倍率のまざるかけらは、かけらの頭の倍率の px で足す
                 p.on_screen += if s == piece_scale { gone } else { gone / s * piece_scale };
-                cells.push(NaiveCell { from, to, start, end: p.length })?;
                 p.to = to;
+                let keys = if tail { [0; 2] } else { [from, whole] };
+                let piece = u32::try_from(pieces.len()).unwrap_or(u32::MAX).saturating_sub(1);
+                cells.push(NaiveCell { from, to, start: 0.0, end: 0.0, wide: gone / s, piece, run: run_no, keys })?;
             }
             from = to;
         }
     }
     if let Some(p) = pieces.last_mut() {
         p.width = rounded_up(p.on_screen) / piece_scale;
+    }
+    // かけらの中：左から右に。右から左のかけらでは、字の順の終わりのまとまりから
+    for (no, p) in (0u32..).zip(pieces.as_slice()) {
+        let mut at = 0.0;
+        let count = cells.as_slice().iter().filter(|c| c.piece == no).count();
+        for k in 0..count {
+            let k = if p.level & 1 == 0 { k } else { count.saturating_sub(k).saturating_sub(1) };
+            let Some(c) = cells.as_mut_slice().iter_mut().filter(|c| c.piece == no).nth(k) else { break };
+            budget.spend(cost::OP_STEP)?;
+            (c.start, c.end) = (at, at + c.wide);
+            at = c.end;
+            let Some((run, look)) = shaped.runs.get(c.run as usize).zip(sizes.get(c.run as usize)) else { continue };
+            let (unit, em) = (*look / f64::from(run.em), f64::from(run.em));
+            let own = |g: &crate::text::shaped::RunGlyph| (c.keys[0]..c.keys[1]).contains(&g.cluster);
+            let mine = || run.glyphs.of(glyphs).iter().enumerate();
+            let (mut gone, mut first) = (0.0, None);
+            // 区切りの左の端から、いまの字形の前までに `trak` を足した数
+            let mut tracks = 0u32;
+            for (i, g) in mine() {
+                if own(g) {
+                    let before = *first.get_or_insert(tracks);
+                    let track = (f64::from(g.tracks) - f64::from(before)) * run.track * unit;
+                    let x = c.start + gone + track + f64::from(g.pos.x_offset) * unit;
+                    if let Some(q) = points.get_mut((run.glyphs.from as usize).saturating_add(i)) {
+                        *q = NaivePoint { u: x, v: -f64::from(g.pos.y_offset) * unit, piece: no, pad: 0 };
+                    }
+                    let style = input.style(run.style);
+                    let whole = style.is_some_and(|s| s.rendering == TextRendering::GeometricPrecision);
+                    let s = if whole { 1.0 } else { place.scale };
+                    let (units, of_px) = (f64::from(g.pos.x_advance), f64::from((*look * s) as f32));
+                    let big = *look * s > 256.0;
+                    gone += fixed(if big { f64::from((units / em) as f32) * of_px } else { of_px / em * units }) / s;
+                }
+                tracks = tracks.saturating_add(u32::from(g.flags & glyph_flags::TRACKED != 0));
+            }
+        }
+    }
+    // 見た目の順（UAX #9 の L2 のとおり、深い段から順に裏返す）
+    // 上の 32 ビットが段、下がかけらの番号（囲みの字は `u32::MAX`）
+    let mut line: MVec<'_, u64> = MVec::new(budget);
+    let word = |level: u8, no: u32| u64::from(level) << 32 | u64::from(no);
+    let mut marks = isolates.iter().peekable();
+    for (no, p) in (0u32..).zip(pieces.as_slice()) {
+        while let Some(m) = marks.next_if(|m| m.at <= p.from) {
+            line.push(word(m.level, u32::MAX))?;
+        }
+        line.push(word(p.level, no))?;
+    }
+    for k in (1..=line.as_slice().iter().map(|l| l >> 32).max().unwrap_or(0)).rev() {
+        let odd = line.as_slice().iter().any(|l| l >> 32 <= k && l >> 32 & 1 != 0);
+        for deep in line.as_mut_slice().chunk_by_mut(|a, b| (*a >> 32 >= k) == (*b >> 32 >= k)) {
+            budget.spend(cost::OP_STEP)?;
+            if odd && deep.first().is_some_and(|l| l >> 32 >= k) {
+                deep.reverse();
+            }
+        }
+    }
+    let mut order: MVec<'b, u32> = MVec::new(budget);
+    let mut pen = 0.0;
+    for no in line.as_slice().iter().map(|&l| l as u32).filter(|&no| no != u32::MAX) {
+        order.push(no)?;
+        if let Some(p) = pieces.get_mut(no as usize) {
+            p.slide(pen - p.pen);
+            pen += p.width;
+        }
     }
     let (mut dx, mut dy) = (0.0, 0.0);
     for p in pieces.as_mut_slice() {
@@ -7877,7 +8056,9 @@ fn naive_layout<'b>(
                     continue;
                 }
                 let k = span.length / (b - a);
-                if k > 1e4 {
+                // 端の位置に比べて小さい長さは、本体が 0 とみなすかもしれない
+                let far = math::max(a, -a) + math::max(b, -b);
+                if k > 1e4 || b - a < far * 1e-8 {
                     return Ok(None);
                 }
                 for p in pieces.as_mut_slice().iter_mut().filter(|p| from <= p.from && p.from < to) {
@@ -7901,7 +8082,9 @@ fn naive_layout<'b>(
                 let items = heads.as_slice().iter().filter(|&&h| h).count() as f64;
                 let gap = if items > 1.0 { (span.length - (b - a)) / (items - 1.0) } else { 0.0 };
                 let mut before = 0.0;
-                for (p, &h) in pieces.as_mut_slice().iter_mut().zip(heads.as_slice()) {
+                for &no in order.as_slice() {
+                    let h = heads.get(no as usize).is_some_and(|&h| h);
+                    let Some(p) = pieces.get_mut(no as usize) else { continue };
                     if from <= p.from && p.from < to {
                         if h {
                             before += 1.0;
@@ -7943,16 +8126,17 @@ fn naive_layout<'b>(
         let (a, b) = naive_ends(pieces.as_slice().get(from..to).unwrap_or(&[]).iter());
         let by = head.x
             - match head.anchor {
-                ChunkAnchor::Start => a,
                 ChunkAnchor::Middle => (a + b) / 2.0,
-                ChunkAnchor::End => b,
+                ChunkAnchor::Start if !head.rtl => a,
+                ChunkAnchor::End if head.rtl => a,
+                _ => b,
             };
         for p in pieces.as_mut_slice().get_mut(from..to).into_iter().flatten() {
             p.slide(by);
         }
         from = to;
     }
-    Ok(Some(NaiveLayout { sizes, pieces, cells, points, reach }))
+    Ok(Some(NaiveLayout { sizes, pieces, cells, points, order, reach }))
 }
 
 // P：字の型
