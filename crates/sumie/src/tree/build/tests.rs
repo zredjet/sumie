@@ -9243,3 +9243,34 @@ fn contents_behind_attribute_only_hrefs_are_counted() {
     }
     assert_eq!(n, 3 * 2 * 5 * 2);
 }
+
+/// 印を読んだ回数を数える（立てない）。
+pub(super) struct Polls(std::sync::atomic::AtomicU64);
+impl Polls {
+    pub(super) fn new() -> Polls {
+        Polls(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// 印を読んだ回数の分の手間（続きの 1 回の間を足す）。
+    pub(super) fn seen(&self) -> u64 {
+        (self.0.load(std::sync::atomic::Ordering::Relaxed) + 1) * crate::budget::CANCEL_INTERVAL
+    }
+}
+impl crate::cancel::Cancel for Polls {
+    fn cancelled(&self) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    }
+}
+
+/// 木を作るたどりは、描かない要素の計算した値を作る分も中止の印を多く読む（`var()` の 4 回目のレビュー）。
+#[test]
+fn undrawn_elements_are_polled() {
+    let count = 10_000u64;
+    let src = svg(&"<e/>".repeat(count as usize));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let (polls, mut w) = (Polls::new(), Watch::default());
+    d.build_watch(&crate::Resources::NONE, &polls, &mut w).unwrap();
+    let work = w.work + count * crate::cost::COMPUTED;
+    assert!(polls.seen() >= work, "{} < {work}", polls.seen());
+}

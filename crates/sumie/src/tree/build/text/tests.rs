@@ -1480,6 +1480,19 @@ fn text_estimate_pays_work_from_the_build_limit_and_memory_from_its_own() {
     }
 }
 
+/// 文字の見積もりは、続きを節にする手間を budget に払わずに足すので、その分も中止の印を多く読む（`var()` の 4 回目のレビュー）。
+#[test]
+fn many_text_parts_are_polled() {
+    let count = 2_000u64;
+    let src = svg(&format!("<text y='9'>{}</text>", "<tspan>a</tspan>".repeat(count as usize)));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let polls = crate::tree::build::tests::Polls::new();
+    let budget = Budget::new(Stage::EstimateBuild, u64::MAX, u64::MAX, &polls);
+    super::estimate(&d, &noto(), &budget).unwrap();
+    let work = budget.work() + count * crate::cost::TEXT_PART;
+    assert!(polls.seen() >= work, "{} < {work}", polls.seen());
+}
+
 /// 見積もりの段が、まだ描かない書き方を断り、文字のほかの分だけで上限を超える文書では組まない。
 #[test]
 fn the_estimate_refuses_before_building() {
