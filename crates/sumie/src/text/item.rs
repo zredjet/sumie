@@ -409,7 +409,8 @@ fn touches(before: char, c: char) -> bool {
     follows || c.category().is_mark()
 }
 
-/// 溜めた単位 `held` を `out` に足して、空にする。番号は、裏返した並びでは上がらないので、記号の並べ替えで上がった所を下げる。
+/// 溜めた単位 `held` を `out` に足して、空にする。番号は、裏返した並びでは上がらないので、記号の並べ替えで上がった所を下げる。まとまりは
+/// 分けられないので、下げた字と同じまとまりだった前の字（基の字など）も下げる。
 fn put_held(
     normalizer: &mut Normalizer<'_, '_>,
     held: &mut MVec<'_, CasedChar>,
@@ -419,12 +420,16 @@ fn put_held(
     let budget = held.budget();
     let base = out.len();
     normalizer.put_cluster(held.as_slice(), missing, None, out)?;
-    let (mut least, mut whole) = (u32::MAX, true);
-    for n in out.as_mut_slice().get_mut(base..).unwrap_or(&mut []) {
+    let own = out.as_mut_slice().get_mut(base..).unwrap_or(&mut []);
+    let (mut least, mut whole, mut mixed) = (u32::MAX, true, false);
+    for n in own.iter() {
         budget.spend(1)?;
+        mixed |= n.cluster > least;
         least = least.min(n.cluster);
-        n.cluster = least;
         whole &= am_parts(n.c).is_none();
+    }
+    if mixed {
+        lower_mixed(budget, own)?;
     }
     // 「ำ」を分けたら、前の字も同じまとまりになる
     let mut parted = false;
@@ -438,6 +443,30 @@ fn put_held(
             budget.spend(1)?;
             n.cluster = least;
         }
+    }
+    Ok(())
+}
+
+/// 番号の上がった所のある並びを、下がり続ける並びに直す。前のどの字の番号も、後ろのどの字の番号より大きい所だけがまとまりの境で、境の間は、
+/// その中のいちばん小さい番号になる。
+fn lower_mixed(budget: &Budget<'_>, own: &mut [NormChar]) -> Result<(), Error> {
+    // 字ごとの、そこまでのいちばん小さい番号
+    let mut lows: MVec<'_, u32> = MVec::with_capacity(budget, own.len())?;
+    let mut least = u32::MAX;
+    for n in own.iter() {
+        least = least.min(n.cluster);
+        // 手間：`push` が 1 つずつ
+        lows.push(least)?;
+    }
+    // 後ろから：見た中のいちばん大きい番号と、いまのまとまりの番号
+    let (mut most, mut now) = (None::<u32>, 0u32);
+    for (n, &low) in own.iter_mut().zip(lows.as_slice()).rev() {
+        budget.spend(1)?;
+        if most.is_none_or(|m| low > m) {
+            now = low;
+        }
+        most = Some(most.map_or(n.cluster, |m| m.max(n.cluster)));
+        n.cluster = now;
     }
     Ok(())
 }

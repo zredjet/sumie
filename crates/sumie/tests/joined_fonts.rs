@@ -295,6 +295,15 @@ fn turning(out: &mut Vec<Case>) {
         (b"Nkoo", "ߊ\u{7eb}\u{7ec}ߊ"),
         (b"Arab", "٣۱"),
         (b"Zyyy", ".(1)"),
+        // 頭の記号が並べ替えで前へ出ると、基の字のまとまりも頭の字に入る（空白のない書体では、落とした字のまとまりは、並びで前の字形に入る）
+        (b"Latn", "\u{323}b\u{301}"),
+        (b"Latn", "\u{301}\u{323}b\u{302}\u{323}a"),
+        (b"Latn", "\u{323}\u{200c}b\u{301}a"),
+        (b"Hebr", "\u{5b7}א\u{5bc}\u{301}ב"),
+        (b"Hebr", "\u{5b7}\u{301}ב\u{5bc}\u{5b7}א"),
+        (b"Latn", "a\u{ad}b"),
+        (b"Latn", "\u{ad}\u{ad}ab\u{ad}"),
+        (b"Hebr", "\u{ad}א\u{ad}\u{ad}ב\u{ad}"),
     ];
     for (k, (script, text)) in texts.iter().enumerate() {
         for rtl in [false, true] {

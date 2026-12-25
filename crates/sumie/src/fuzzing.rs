@@ -2441,6 +2441,7 @@ pub struct ShapeInput<'a> {
 }
 
 /// 組んだ字形 1 つ（書体の単位）。
+#[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShapedGlyph {
     pub glyph: u32,
@@ -2449,6 +2450,8 @@ pub struct ShapedGlyph {
     pub advance: [i32; 2],
     pub offset: [i32; 2],
 }
+
+impl Plain for ShapedGlyph {}
 
 /// 1 つの書体（集まりの `face` 番目）で 1 つの区切りを組み、字形を順に渡す（`shape-diff` が harfrust や `hb-shape` の結果と照らす口）。その方式が
 /// まだ組めない・組版の頭打ちに当たった・確かめに反したなら `false`（中身は、方式ごとに単位 O・K・H が足す）。

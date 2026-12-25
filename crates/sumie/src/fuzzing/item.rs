@@ -490,20 +490,42 @@ fn show_glyphs(
         let whole = |x: i32| (f64::from(x) / fine + 0.5).floor() as i32;
         let track = (own_track(own, size) + 0.5).floor() as i32;
         let mut before = 0i32;
-        for g in run.glyphs.of(shaped.glyphs.as_slice()) {
+        // 渡す字形と、その前（並びの頭）で落とした字形のまとまり
+        let (mut rows, mut head): (MVec<'_, ShapedGlyph>, _) = (MVec::new(budget), None::<u32>);
+        let glyphs = run.glyphs.of(shaped.glyphs.as_slice());
+        for (k, g) in glyphs.iter().enumerate() {
             let on = i32::from(g.flags & glyph_flags::TRACKED != 0);
             let back = i32::try_from(g.tracks).unwrap_or(0).saturating_sub(before);
             // 見えない字は空白の字形で出し、空白のない書体では出さない
             let id = if g.flags & glyph_flags::BLANK == 0 { Some(g.id) } else { blank };
-            let Some(id) = id else { continue };
-            out(ShapedGlyph {
+            let Some(id) = id else {
+                if rows.is_empty() {
+                    head = Some(head.map_or(g.cluster, |c| c.min(g.cluster)));
+                }
+                // 番号の下がる並びで、まとまりの終わりの字形を落とせば、まとまりは左の字形に入る
+                let ends = glyphs.get(k.saturating_add(1)).is_none_or(|n| n.cluster != g.cluster);
+                let own = rows.last().map(|r| r.cluster).filter(|&c| ends && g.cluster < c);
+                for r in rows.as_mut_slice().iter_mut().rev().take_while(|r| Some(r.cluster) == own) {
+                    budget.spend(1)?;
+                    r.cluster = g.cluster;
+                }
+                continue;
+            };
+            rows.push(ShapedGlyph {
                 glyph: u32::from(id.0),
                 cluster: g.cluster,
                 advance: [whole(g.pos.x_advance).saturating_add(track.saturating_mul(on)), whole(g.pos.y_advance)],
                 offset: [whole(g.pos.x_offset).saturating_add(track.saturating_mul(back)), whole(g.pos.y_offset)],
-            });
+            })?;
             before = before.saturating_add(on);
         }
+        // 頭で落としたまとまりは、次の字形に入る
+        let first = rows.get(0).map(|r| r.cluster).filter(|&c| head.is_some_and(|h| h < c));
+        for r in rows.as_mut_slice().iter_mut().take_while(|r| Some(r.cluster) == first) {
+            budget.spend(1)?;
+            r.cluster = head.unwrap_or(r.cluster);
+        }
+        rows.as_slice().iter().for_each(|&g| out(g));
     }
     Ok(true)
 }
