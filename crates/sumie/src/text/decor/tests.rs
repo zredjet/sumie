@@ -24,7 +24,7 @@ const ID: Transform = Transform::IDENTITY;
 const STYLES: [LineStyle; 5] =
     [LineStyle::Solid, LineStyle::Double, LineStyle::Dotted, LineStyle::Dashed, LineStyle::Wavy];
 const KINDS: [LineKind; 3] = [LineKind::Under, LineKind::Over, LineKind::Through];
-const PLAIN: Rule = Rule::Plain { middle: false };
+const PLAIN: LineRule = LineRule::Plain { middle: false };
 const WILD: [f64; 14] = [
     0.0,
     -0.0,
@@ -47,7 +47,7 @@ fn free() -> Budget<'static> {
 }
 
 fn px(v: f64) -> Weight {
-    weight(Thickness::Length(v), 20.0)
+    line_weight(Thickness::Length(v), 20.0)
 }
 
 fn run(x: f64, y: f64, len: f64) -> Run {
@@ -63,13 +63,13 @@ fn drawn(kind: LineKind, style: LineStyle, w: Weight) -> Line {
 #[test]
 fn weights() {
     let w = |t, z| Weight { t, zero: z };
-    assert_eq!(weight(Thickness::Auto, 27.0), w(2.7, false));
-    assert_eq!(weight(Thickness::Auto, 0.0), w(0.0, false));
-    assert_eq!(weight(Thickness::FromFont(0.3), 27.0), w(0.3, false));
-    assert_eq!(weight(Thickness::FromFont(-0.3), 27.0), w(0.0, false));
+    assert_eq!(line_weight(Thickness::Auto, 27.0), w(2.7, false));
+    assert_eq!(line_weight(Thickness::Auto, 0.0), w(0.0, false));
+    assert_eq!(line_weight(Thickness::FromFont(0.3), 27.0), w(0.3, false));
+    assert_eq!(line_weight(Thickness::FromFont(-0.3), 27.0), w(0.0, false));
     for (v, want) in [(2.5, w(3.0, false)), (2.49, w(2.0, false)), (0.5, w(1.0, false)), (0.49, w(0.0, true))] {
-        assert_eq!(weight(Thickness::Length(v), 27.0), want);
-        assert_eq!(weight(Thickness::Percent(v * 5.0), 20.0), want);
+        assert_eq!(line_weight(Thickness::Length(v), 27.0), want);
+        assert_eq!(line_weight(Thickness::Percent(v * 5.0), 20.0), want);
     }
     assert_eq!((px(0.0), px(-3.0)), (w(0.0, true), w(0.0, true)));
 }
@@ -114,7 +114,7 @@ fn heights_by_rule() {
     assert_eq!(of(under, 2.7, PLAIN, &even), (2.0, 3.7));
     assert_eq!(of(over, 2.7, PLAIN, &even), (-18.0, -3.7));
     assert_eq!(of(through, 2.7, PLAIN, &even), (-16.0 / 3.0 - 1.35, 3.0));
-    let (up, down) = (Rule::Central { above: true }, Rule::Central { above: false });
+    let (up, down) = (LineRule::Central { above: true }, LineRule::Central { above: false });
     // 中心は、ベースラインから (A − D)/2 ＝ 6 上（奇数の方は 5.5 上）
     assert_eq!(of(under, 2.7, up, &even), (-16.0 - 2.0 - 1.0, -3.7));
     assert_eq!(of(under, 2.7, down, &even), (4.0 + 1.0, 3.7));
@@ -139,7 +139,7 @@ fn middle_raises_the_overline() {
         for (kind, middle, want) in
             [(LineKind::Over, true, -18.0 - more), (LineKind::Over, false, -18.0), (LineKind::Under, true, 1.0)]
         {
-            assert_eq!(line(kind, LineStyle::Solid, px(2.0), Rule::Plain { middle }, &e).unwrap().top, want, "{x}");
+            assert_eq!(line(kind, LineStyle::Solid, px(2.0), LineRule::Plain { middle }, &e).unwrap().top, want, "{x}");
         }
     }
 }
@@ -148,13 +148,13 @@ fn middle_raises_the_overline() {
 #[test]
 fn rule_from_the_own_baseline() {
     use Baseline::*;
-    let plain = |middle| Rule::Plain { middle };
-    assert_eq!(Rule::of(None, Alphabetic, true), plain(false));
-    assert_eq!(Rule::of(None, Central, true), Rule::Central { above: true });
-    assert_eq!(Rule::of(Some(Central), Alphabetic, false), Rule::Central { above: false });
-    assert_eq!(Rule::of(Some(Middle), Central, true), plain(true));
+    let plain = |middle| LineRule::Plain { middle };
+    assert_eq!(LineRule::of(None, Alphabetic, true), plain(false));
+    assert_eq!(LineRule::of(None, Central, true), LineRule::Central { above: true });
+    assert_eq!(LineRule::of(Some(Central), Alphabetic, false), LineRule::Central { above: false });
+    assert_eq!(LineRule::of(Some(Middle), Central, true), plain(true));
     for k in [Alphabetic, Hanging, Mathematical, Top, Bottom] {
-        assert_eq!(Rule::of(Some(k), Central, true), plain(false));
+        assert_eq!(LineRule::of(Some(k), Central, true), plain(false));
     }
 }
 
@@ -224,11 +224,11 @@ fn lines_that_vanish() {
     let e = Extents::new(16.0, 4.0, 10.0, 20.0);
     for kind in KINDS {
         for style in STYLES {
-            assert!(line(kind, style, weight(Thickness::Auto, 0.0), PLAIN, &e).is_none());
+            assert!(line(kind, style, line_weight(Thickness::Auto, 0.0), PLAIN, &e).is_none());
             let kept = matches!(style, LineStyle::Dotted | LineStyle::Dashed | LineStyle::Wavy);
             assert_eq!(line(kind, style, px(0.0), PLAIN, &e).is_some(), kept);
             for len in [0.0, -3.0, f64::NAN] {
-                assert_eq!(drawn(kind, style, px(2.0)).shape(&run(5.0, 40.0, len)), Shape::Empty);
+                assert_eq!(drawn(kind, style, px(2.0)).form(&run(5.0, 40.0, len)), LineShape::Empty);
             }
         }
     }
@@ -238,17 +238,20 @@ fn lines_that_vanish() {
 #[test]
 fn bars_are_not_snapped() {
     let (x, y, len) = (5.0 + 19.0 / 64.0, 40.0 + 44.0 / 64.0, 33.0 + 22.0 / 64.0);
-    let l = drawn(LineKind::Under, LineStyle::Solid, weight(Thickness::Auto, 27.0));
-    let Shape::Bars(b) = l.shape(&run(5.3, 40.7, 33.33)) else { panic!() };
+    let l = drawn(LineKind::Under, LineStyle::Solid, line_weight(Thickness::Auto, 27.0));
+    let LineShape::Bars(b) = l.form(&run(5.3, 40.7, 33.33)) else { panic!() };
     assert_eq!((b.from, b.to, b.top, b.t, b.second), (x, x + len, y + 2.0, 2.7, None));
     let l = drawn(LineKind::Over, LineStyle::Double, px(2.0));
-    let Shape::Bars(b) = l.shape(&run(5.3, 40.7, 33.33)) else { panic!() };
+    let LineShape::Bars(b) = l.form(&run(5.3, 40.7, 33.33)) else { panic!() };
     assert_eq!((b.top, b.second), (y - 18.0, Some(y - 18.0 - 3.0)));
-    assert_eq!(Shape::Bars(b).area(), Rect { x0: x - 1.0, y0: y - 22.0, x1: x + len + 1.0, y1: y - 18.0 + 3.0 });
+    assert_eq!(
+        LineShape::Bars(b).clip_area(),
+        Rect { x0: x - 1.0, y0: y - 22.0, x1: x + len + 1.0, y1: y - 18.0 + 3.0 }
+    );
 }
 
 fn dashes(style: LineStyle, w: Weight, r: &Run) -> Dashes {
-    let Shape::Dashes(d) = drawn(LineKind::Under, style, w).shape(r) else { panic!("{style:?} {w:?} {r:?}") };
+    let LineShape::Dashes(d) = drawn(LineKind::Under, style, w).form(r) else { panic!("{style:?} {w:?} {r:?}") };
     d
 }
 
@@ -292,7 +295,7 @@ fn dash_rows() {
             for y in [30.0, 31.0, 40.0] {
                 let e = Extents::new(up, 4.0, 10.0, 20.0);
                 let l = line(LineKind::Through, LineStyle::Dashed, Weight { t, zero: false }, PLAIN, &e).unwrap();
-                let Shape::Dashes(d) = l.shape(&run(0.0, y, 100.0)) else { panic!() };
+                let LineShape::Dashes(d) = l.form(&run(0.0, y, 100.0)) else { panic!() };
                 assert_eq!(d.y.floor(), y - up / 3.0, "太さ {t}・上 {up}");
             }
         }
@@ -302,7 +305,7 @@ fn dash_rows() {
 /// 太さに端数がある点線・破線（自動の太さなど）：並べ方と、中心の行の偶奇は、四捨五入した太さで決まり、描く太さは丸めない。
 #[test]
 fn dashes_of_fractional_weights() {
-    let of = |style, size: f64, y: f64| dashes(style, weight(Thickness::Auto, size), &run(0.0, y, 100.0));
+    let of = |style, size: f64, y: f64| dashes(style, line_weight(Thickness::Auto, size), &run(0.0, y, 100.0));
     // 2.6 px は 3 px の並べ方
     let d = of(LineStyle::Dotted, 26.0, 40.0);
     assert_eq!((d.on, d.period, d.count, d.t, d.y), (3.0, 6.0, 17, 2.6, 43.5));
@@ -401,7 +404,7 @@ fn dash_counts_match_a_full_search() {
 /// 太さが 1 px 未満の点線・破線：0.5 px から上は 1 px の並びで細く、下は通しの薄い線（数が増えない）。0 の長さは通しの 1 px。中心は整数の行。
 #[test]
 fn thin_dashes() {
-    let auto = |style, size: f64| dashes(style, weight(Thickness::Auto, size), &run(5.0, 40.0, 60.0));
+    let auto = |style, size: f64| dashes(style, line_weight(Thickness::Auto, size), &run(5.0, 40.0, 60.0));
     let d = auto(LineStyle::Dotted, 5.0);
     assert_eq!((d.t, d.on, d.period, d.count, d.y), (0.5, 1.0, 2.0, 30, 41.5));
     let d = auto(LineStyle::Dashed, 9.9);
@@ -419,7 +422,7 @@ fn thin_dashes() {
 }
 
 fn wave(w: Weight, r: &Run) -> Wave {
-    let Shape::Wave(v) = drawn(LineKind::Under, LineStyle::Wavy, w).shape(r) else { panic!() };
+    let LineShape::Wave(v) = drawn(LineKind::Under, LineStyle::Wavy, w).form(r) else { panic!() };
     v
 }
 
@@ -429,15 +432,15 @@ fn wave_form() {
     // 太さ 2：下線の上の端 1 ＋ ずれ 3 ＝ 4
     let v = wave(px(2.0), &run(5.4, 40.3, 60.0));
     assert_eq!((v.half, v.amp, v.y, v.t, v.from, v.to), (5.5, 7.5, 44.5, 2.0, 5.0 + 25.0 / 64.0, 65.0 + 25.0 / 64.0));
-    let v = wave(weight(Thickness::Auto, 27.0), &run(5.4, 40.3, 60.0));
-    // 太さ 2.7：floor(6.4) ＋ .5・floor(9.1) ＋ .5・round(40.296875 ＋ 2 ＋ 3.7) ＋ .5
+    let v = wave(line_weight(Thickness::Auto, 27.0), &run(5.4, 40.3, 60.0));
+    // 太さ 2.7：floor(6.4) ＋ .5・floor(9.1) ＋ .5・half_up(40.296875 ＋ 2 ＋ 3.7) ＋ .5
     assert_eq!((v.half, v.amp, v.y, v.t), (6.5, 9.5, 46.5, 2.7));
-    let v = wave(weight(Thickness::Auto, 3.0), &run(5.4, 40.0, 60.0));
+    let v = wave(line_weight(Thickness::Auto, 3.0), &run(5.4, 40.0, 60.0));
     assert_eq!((v.half, v.amp, v.y, v.t), (3.5, 4.5, 42.5, 0.3));
     let v = wave(px(0.0), &run(5.4, 40.0, 60.0));
     assert_eq!((v.half, v.amp, v.y, v.t), (3.5, 4.5, 42.5, 1.0));
     // 取り消し線はずれない：−16/3 − 1 ＝ −6.33 → −6
-    let Shape::Wave(v) = drawn(LineKind::Through, LineStyle::Wavy, px(2.0)).shape(&run(5.4, 40.0, 60.0)) else {
+    let LineShape::Wave(v) = drawn(LineKind::Through, LineStyle::Wavy, px(2.0)).form(&run(5.4, 40.0, 60.0)) else {
         panic!()
     };
     assert_eq!(v.y, 34.5);
@@ -451,8 +454,8 @@ fn wave_snapping() {
         let mut u = || rng.below(64_000) as f64 / 640.0 - 50.0;
         let r = Run { shift: Point::new(u(), u()), ..run(u(), u(), u() + 60.0) };
         let v = wave(px(2.0), &r);
-        let whole = |v: f64| (v - v.round()).abs() < 1e-9;
-        assert!(whole(v.head + r.shift.x) && whole(v.y + r.shift.y - 0.5), "{r:?} {v:?}");
+        let one_piece = |v: f64| (v - v.round()).abs() < 1e-9;
+        assert!(one_piece(v.head + r.shift.x) && one_piece(v.y + r.shift.y - 0.5), "{r:?} {v:?}");
         let mid = r.y + 4.0;
         assert!((v.y - 0.5 - mid).abs() <= 0.5 + 1.0 / 64.0, "{r:?} {v:?}");
         let phase = |v: &Wave| (v.head - v.from).rem_euclid(2.0 * v.half);
@@ -491,7 +494,7 @@ fn waves_cover_the_line() {
         // 切る升は、寄せる前の中心（40 ＋ 線の上の端 1 ＋ ずれ）のまわりで、曲線のいちばん遠い所に太さの半分を足したものを、整数に広げた範囲
         let far =
             (0..=4000).map(|k| cubic_at(a, b, c, d, f64::from(k) / 4000.0).y - v.y).fold(0.0, |m: f64, y| m.max(y));
-        let area = Shape::Wave(v).area();
+        let area = LineShape::Wave(v).clip_area();
         assert_eq!((area.x0, area.x1, area.y0, area.y1), (v.from, v.to, v.top, v.bottom));
         let (up, down) = (v.y - 0.5 - v.top, v.bottom - v.y + 0.5);
         let reach = far + if w.zero { 0.0 } else { v.t / 2.0 };
@@ -511,7 +514,7 @@ fn band(kind: LineKind, style: LineStyle, w: Weight, y: f64) -> (f64, f64) {
 #[test]
 fn bands() {
     use LineStyle::*;
-    let auto = weight(Thickness::Auto, 20.0);
+    let auto = line_weight(Thickness::Auto, 20.0);
     for (style, w, want) in [
         (Solid, px(4.0), (2.5, 5.5)),
         (Solid, px(3.0), (2.5, 4.5)),
@@ -524,8 +527,8 @@ fn bands() {
         (Dotted, px(4.0), (2.5, 5.5)),
         (Dashed, auto, (1.5, 2.5)),
         // 点線・破線の帯は、四捨五入した太さから
-        (Dotted, weight(Thickness::Auto, 26.0), (2.0, 4.0)),
-        (Solid, weight(Thickness::Auto, 26.0), (2.5, 4.1)),
+        (Dotted, line_weight(Thickness::Auto, 26.0), (2.0, 4.0)),
+        (Solid, line_weight(Thickness::Auto, 26.0), (2.5, 4.1)),
         // 波：0 の長さは、太さ 0 の波の帯（1 px の線で描いても）
         (Wavy, px(0.0), (1.5, 3.5)),
         (Wavy, px(1.0), (1.5, 5.5)),
@@ -539,10 +542,10 @@ fn bands() {
     assert_eq!(band(LineKind::Over, Double, px(2.0), 0.0), (-20.5, -16.5));
     // 実線は、小数のベースラインでも、そこから測れば同じ値。点線・破線は、整数の行に寄せた中心から
     assert_eq!(band(LineKind::Under, Solid, px(3.0), 40.3), (2.5, 4.5));
-    let steady = |style| band(LineKind::Under, style, weight(Thickness::Auto, 27.0), 0.0);
+    let steady = |style| band(LineKind::Under, style, line_weight(Thickness::Auto, 27.0), 0.0);
     for y in [0.1, 40.3, 77.7, 1234.56, -9.9] {
         for style in [Solid, Double] {
-            let b = band(LineKind::Under, style, weight(Thickness::Auto, 27.0), y);
+            let b = band(LineKind::Under, style, line_weight(Thickness::Auto, 27.0), y);
             assert_eq!([b.0.to_bits(), b.1.to_bits()], [steady(style).0.to_bits(), steady(style).1.to_bits()], "{y}");
         }
     }
@@ -571,7 +574,7 @@ fn rows_left_for_later_lines() {
 /// 切れ目：余白は太さ（13 px まで。字を伸ばせば一緒に伸びる）、画面の画素へ四捨五入。
 #[test]
 fn gaps() {
-    let ink = Ink { left: 14.0, right: 24.0 };
+    let ink = InkSpan { left: 14.0, right: 24.0 };
     let gap = |w, x, stretch, dx| {
         let g = drawn(LineKind::Under, LineStyle::Solid, w).gap(ink, x, 0.0, stretch, dx).unwrap();
         (g.from, g.to)
@@ -585,10 +588,10 @@ fn gaps() {
     assert_eq!(gap(px(40.0), 16.0, 1.0, Some(0.0)), (17.0, 53.0));
     assert_eq!(gap(px(4.0), 16.0, 1.5, Some(0.0)), (24.0, 46.0));
     assert_eq!(gap(px(4.0), 16.0, -1.5, Some(0.0)), (24.0, 46.0));
-    assert_eq!(gap(weight(Thickness::Auto, 27.0), 16.0, 1.0, None), (27.3, 42.7));
+    assert_eq!(gap(line_weight(Thickness::Auto, 27.0), 16.0, 1.0, None), (27.3, 42.7));
     // 余白 0 と、幅のない墨：切れ目なし
     let line = drawn(LineKind::Under, LineStyle::Dotted, px(0.0));
-    assert_eq!(line.gap(Ink { left: 5.0, right: 5.0 }, 0.0, 0.0, 1.0, Some(0.0)), None);
+    assert_eq!(line.gap(InkSpan { left: 5.0, right: 5.0 }, 0.0, 0.0, 1.0, Some(0.0)), None);
     assert_eq!(line.gap(ink, 0.0, 0.0, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
     // 線の頭は 1/64 px へ切り捨て、そこからの送りの和は丸めない
     assert_eq!(line.gap(ink, 0.51, 0.0, 1.0, None), Some(Gap { from: 14.5, to: 24.5 }));
@@ -599,8 +602,8 @@ fn gaps() {
 /// どの種類の線も、頭とベースラインは 1/64 px へ（0 の側へ）切り捨て、長さは切り上げる（`m6-d1/frac.py`・`fracx.py`：実線の縁の濃さ 700 例）。
 #[test]
 fn ends_sit_on_the_grid() {
-    let bars = |x, y, len| match drawn(LineKind::Under, LineStyle::Solid, px(2.0)).shape(&run(x, y, len)) {
-        Shape::Bars(b) => (b.from, b.to, b.top - 1.0),
+    let bars = |x, y, len| match drawn(LineKind::Under, LineStyle::Solid, px(2.0)).form(&run(x, y, len)) {
+        LineShape::Bars(b) => (b.from, b.to, b.top - 1.0),
         other => panic!("{other:?}"),
     };
     assert_eq!(bars(1.51, 40.99, 10.01), (1.5, 1.5 + 10.0 + 1.0 / 64.0, 40.0 + 63.0 / 64.0));
@@ -614,7 +617,7 @@ fn ends_sit_on_the_grid() {
         for dy in [0.3, 0.012] {
             assert_eq!((l.band(40.99), l.rows(40.99, dy)), (l.band(40.984_375), l.rows(40.984_375, dy)), "{style:?}");
         }
-        assert_eq!(l.shape(&run(3.99, 40.99, 50.99)), l.shape(&run(3.984_375, 40.984_375, 51.0)), "{style:?}");
+        assert_eq!(l.form(&run(3.99, 40.99, 50.99)), l.form(&run(3.984_375, 40.984_375, 51.0)), "{style:?}");
     }
 }
 
@@ -814,8 +817,8 @@ fn keep_matches_a_grid() {
         let mut out = MVec::new(&b);
         out.push(Rect::EMPTY).unwrap();
         let before = (b.work(), b.bytes());
-        keep(area, &cuts, &mut out, &b).unwrap();
-        let (work, bytes) = cost::keep(cuts.len() as u64, lines.len() as u64);
+        keep_rects(area, &cuts, &mut out, &b).unwrap();
+        let (work, bytes) = keep_cost(cuts.len() as u64, lines.len() as u64);
         assert!(b.work() - before.0 <= work && b.peak() - before.1 <= bytes, "{case}");
         let mut grid = vec![[0u32; 40]; 40];
         for r in out.as_slice() {
@@ -854,6 +857,7 @@ fn uncut_characters() {
     let set: Vec<bool> = (0..0x11_0000u32).map(|c| char::from_u32(c).is_some_and(uncut)).collect();
     let edges = set.windows(2).filter(|w| w[0] != w[1]).count();
     assert_eq!(edges, 2 * noskip::RANGES, "範囲が、つながるか重なっている");
+    assert_eq!(cost::UNCUT_CHAR, cost::search(noskip::RANGES as u64));
     assert_eq!(set.iter().filter(|&&x| x).count(), 116_915);
 }
 
@@ -875,17 +879,17 @@ fn wild_values_stay_finite() {
         for c in WILD {
             assert!(from_font(Some(5), 7, a, c).is_finite() && from_font(None, 7, a, c).is_finite());
             for th in [Thickness::Auto, Thickness::FromFont(a), Thickness::Length(a), Thickness::Percent(a)] {
-                let w = weight(th, c);
+                let w = line_weight(th, c);
                 assert!(w.t.is_finite() && w.t >= 0.0);
                 for (i, kind) in KINDS.into_iter().enumerate() {
                     for style in STYLES {
-                        let rule = [PLAIN, Rule::Central { above: true }, Rule::Central { above: false }][i];
+                        let rule = [PLAIN, LineRule::Central { above: true }, LineRule::Central { above: false }][i];
                         let Some(l) = line(kind, style, w, rule, &Extents::new(c, a, c, a)) else { continue };
                         for y in [40.0, a, c] {
                             let r = Run { lead: y, shift: Point::new(a, c), ..run(a, y, c) };
-                            let shape = l.shape(&r);
-                            if shape != Shape::Empty {
-                                assert!(good(shape.area()), "{l:?} {r:?} {shape:?}");
+                            let shape = l.form(&r);
+                            if shape != LineShape::Empty {
+                                assert!(good(shape.clip_area()), "{l:?} {r:?} {shape:?}");
                             }
                             // 点は 2 px に 1 つ、波は 7 px に 1 つまで
                             let long = math::max(bounded(c), 0.0);
@@ -894,12 +898,12 @@ fn wild_values_stay_finite() {
                             assert!(top.is_finite() && bottom.is_finite() && top <= bottom);
                             let Some(band) = l.band(y) else { continue };
                             assert!(band.lo.is_finite() && band.hi.is_finite() && band.lo <= band.hi, "{band:?}");
-                            if let Some(g) = l.gap(Ink { left: -bounded(a).abs(), right: 3.0 }, c, y, a, Some(c)) {
+                            if let Some(g) = l.gap(InkSpan { left: -bounded(a).abs(), right: 3.0 }, c, y, a, Some(c)) {
                                 assert!(g.from.is_finite() && g.to.is_finite());
                                 let mut out = MVec::new(&b);
                                 let cuts = [Cut::new(g, None), Cut::new(g, Some((top, bottom)))];
-                                if shape != Shape::Empty {
-                                    keep(shape.area(), &cuts, &mut out, &b).unwrap();
+                                if shape != LineShape::Empty {
+                                    keep_rects(shape.clip_area(), &cuts, &mut out, &b).unwrap();
                                 }
                                 assert!(out.as_slice().iter().all(|r| good(*r)));
                             }
@@ -955,7 +959,7 @@ fn ink_cost_and_wild_transforms() {
 /// 文字の大きさと倍率は f32 で掛けてから 1/10 にする。
 #[test]
 fn auto_weight_from_screen_px() {
-    assert_eq!(weight(Thickness::Auto, screen_px(16.1, 1.1)).t, f64::from(16.1f32 * 1.1f32) / 10.0);
+    assert_eq!(line_weight(Thickness::Auto, screen_px(16.1, 1.1)).t, f64::from(16.1f32 * 1.1f32) / 10.0);
 }
 
 /// 答えのダイジェスト（FNV-1a）：基準線の置き場・線の形・帯・墨・切れ目・残る矩形。どのターゲット・どのビルドの設定でも同じ値
@@ -982,16 +986,16 @@ fn digest_is_the_same_everywhere() {
     let b = free();
     for _ in 0..4000 {
         let size = screen_px(4.0 + r.unit_f64() * 60.0, [1.0, 0.75, 1.5, 2.0][r.below(4) as usize]);
-        let (up, down) = (round(size * 0.9), round(size * 0.22));
+        let (up, down) = (half_up(size * 0.9), half_up(size * 0.22));
         let e = Extents::new(up, down, x_height(None, r.unit_f64(), 0.9, size), size);
         let mut pick = || baselines[r.below(7) as usize];
         let (text, own, align) = (pick(), pick(), pick());
         let shifts = Shifts::NONE
-            .add(e.shift(Shift::Length(r.unit_f64() * 9.0 - 4.0)))
-            .add(e.shift(Shift::Percent(r.unit_f64() * 90.0)));
+            .with(e.shift_of(Shift::Length(r.unit_f64() * 9.0 - 4.0)))
+            .with(e.shift_of(Shift::Percent(r.unit_f64() * 90.0)));
         let own = (r.below(2) == 0).then_some(own);
-        let placed =
-            Placing { text, own, align: (r.below(2) == 0).then_some(align), shifts, snapped: r.below(3) > 0 }.place(&e);
+        let placed = Placing { text, own, align: (r.below(2) == 0).then_some(align), shifts, snapped: r.below(3) > 0 }
+            .settle(&e);
         let y = placed.line_y(40.0 + r.unit_f64() * 50.0);
         [placed.at, placed.nudge, y].into_iter().for_each(&mut put);
         let thick = match r.below(4) {
@@ -1000,8 +1004,9 @@ fn digest_is_the_same_everywhere() {
             2 => Thickness::Length(r.unit_f64() * 12.0),
             _ => Thickness::Percent(r.unit_f64() * 40.0),
         };
-        let rule = Rule::of(own, Baseline::Alphabetic, r.below(2) == 0);
-        let Some(line) = line(KINDS[r.below(3) as usize], STYLES[r.below(5) as usize], weight(thick, size), rule, &e)
+        let rule = LineRule::of(own, Baseline::Alphabetic, r.below(2) == 0);
+        let Some(line) =
+            line(KINDS[r.below(3) as usize], STYLES[r.below(5) as usize], line_weight(thick, size), rule, &e)
         else {
             put(-1.0);
             continue;
@@ -1009,15 +1014,15 @@ fn digest_is_the_same_everywhere() {
         let shift = Point::new(r.unit_f64(), r.unit_f64());
         let run =
             Run { x: r.unit_f64() * 40.0 - 10.0, y, len: r.unit_f64() * 200.0, lead: 0.0, shift, snap: WaveSnap::Both };
-        let shape = line.shape(&run);
+        let shape = line.form(&run);
         match shape {
-            Shape::Empty => put(-2.0),
-            Shape::Bars(s) => [s.from, s.to, s.top, s.t, s.second.unwrap_or(-3.0)].into_iter().for_each(&mut put),
-            Shape::Dashes(s) => {
+            LineShape::Empty => put(-2.0),
+            LineShape::Bars(s) => [s.from, s.to, s.top, s.t, s.second.unwrap_or(-3.0)].into_iter().for_each(&mut put),
+            LineShape::Dashes(s) => {
                 let (from, to) = s.dash(s.count - 1);
                 [s.from, s.to, s.y, s.t, s.on, s.period, s.count as f64, from, to].into_iter().for_each(&mut put);
             }
-            Shape::Wave(s) => {
+            LineShape::Wave(s) => {
                 [s.from, s.to, s.top, s.bottom, s.t].into_iter().for_each(&mut put);
                 s.cubic(s.count - 1).into_iter().for_each(|p| [p.x, p.y].into_iter().for_each(&mut put));
             }
@@ -1042,7 +1047,7 @@ fn digest_is_the_same_everywhere() {
             }
         }
         let mut out = MVec::new(&b);
-        keep(shape.area(), &cuts, &mut out, &b).unwrap();
+        keep_rects(shape.clip_area(), &cuts, &mut out, &b).unwrap();
         out.as_slice().iter().for_each(|q| [q.x0, q.y0, q.x1, q.y1].into_iter().for_each(&mut put));
     }
     assert_eq!(format!("{h:016x}"), "65298b3650b603b5");
@@ -1052,7 +1057,7 @@ fn digest_is_the_same_everywhere() {
 #[test]
 fn areas_cover_the_shapes() {
     let area = |style, w: f64| {
-        let a = drawn(LineKind::Under, style, px(w)).shape(&run(10.0, 40.0, 60.0)).area();
+        let a = drawn(LineKind::Under, style, px(w)).form(&run(10.0, 40.0, 60.0)).clip_area();
         (a.x0, a.y0, a.x1, a.y1)
     };
     assert_eq!(area(LineStyle::Solid, 4.0), (10.0, 42.0, 70.0, 46.0));
@@ -1106,7 +1111,7 @@ fn calibrate() {
             .collect();
         say(name, &|b| {
             let mut out = MVec::new(b);
-            keep(area, &cuts, &mut out, b).unwrap();
+            keep_rects(area, &cuts, &mut out, b).unwrap();
             std::hint::black_box(out.len());
         });
     }

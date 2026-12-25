@@ -21,7 +21,7 @@ pub(crate) fn bounded(v: f64) -> f64 {
 }
 
 /// 四捨五入（ちょうど .5 は大きい方へ）。
-pub(crate) fn round(v: f64) -> f64 {
+pub(crate) fn half_up(v: f64) -> f64 {
     (v + 0.5).floor()
 }
 
@@ -32,7 +32,7 @@ pub(crate) fn cut64(v: f64) -> f64 {
 
 /// 1/64 px に四捨五入する。
 fn near64(v: f64) -> f64 {
-    round(v * 64.0) / 64.0
+    half_up(v * 64.0) / 64.0
 }
 
 /// 画面の px の、文字の大きさ。Chrome は大きさも倍率も f32 で持つので、f32 に丸めてから掛ける（積も f32）。`size` と `scale` は、文字の大きさ
@@ -106,14 +106,14 @@ impl Extents {
         }
     }
 
-    /// `baseline-shift` の動かす量（下が正）。書いた要素の書体と大きさの [`Extents`] で呼び、[`Shifts::add`] で足していく。
-    pub(crate) fn shift(&self, shift: Shift) -> f64 {
+    /// `baseline-shift` の動かす量（下が正）。書いた要素の書体と大きさの [`Extents`] で呼び、[`Shifts::with`] で足していく。
+    pub(crate) fn shift_of(&self, shift: Shift) -> f64 {
         match shift {
             Shift::Sub => (self.up + self.down) / 2.0,
             Shift::Super => -(self.up + self.down) / 2.0,
             Shift::Length(v) => -bounded(v),
             // % は、四捨五入した文字の大きさに対する割合
-            Shift::Percent(p) => bounded(-(bounded(p) / 100.0 * round(self.px))),
+            Shift::Percent(p) => bounded(-(bounded(p) / 100.0 * half_up(self.px))),
         }
     }
 }
@@ -142,9 +142,9 @@ impl Shifts {
     /// 1 つも書いていない
     pub(crate) const NONE: Shifts = Shifts { sum: 0.0, cut: 0.0 };
 
-    /// 1 つ足す（[`Extents::shift`] の答えを、外の要素から内の要素へ。`text` 自身のものも入れる）。
+    /// 1 つ足す（[`Extents::shift_of`] の答えを、外の要素から内の要素へ。`text` 自身のものも入れる）。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
-    pub(crate) fn add(self, one: f64) -> Shifts {
+    pub(crate) fn with(self, one: f64) -> Shifts {
         let one = bounded(one);
         Shifts { sum: bounded(self.sum + one), cut: bounded(self.cut + cut64(one)) }
     }
@@ -187,10 +187,10 @@ impl Placed {
 impl Placing {
     /// 字の直下の要素の書体と大きさの `extents` で、置き場を決める。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
-    pub(crate) fn place(&self, extents: &Extents) -> Placed {
+    pub(crate) fn settle(&self, extents: &Extents) -> Placed {
         // 位置と、丸める箱のずれの和（どちらも `baseline-shift` の前）。`alignment-baseline` は、字の要素の箱を `text` の基準線から外して合わせる。
         // そのとき、要素自身の `dominant-baseline` の分は箱のずれから引かれる（ふつうは `text` の値と同じで消える）
-        let parts = |grid: fn(f64) -> f64| {
+        let on_grid = |grid: fn(f64) -> f64| {
             let text = grid(extents.drop(self.text));
             let own = self.own.map(|k| grid(extents.drop(k)));
             match self.align.map(|k| grid(extents.drop(k))) {
@@ -198,10 +198,10 @@ impl Placing {
                 None => (own.unwrap_or(text), text),
             }
         };
-        let at = bounded(parts(|v| v).0 + self.shifts.sum);
-        let (on, boxes) = parts(near64);
+        let at = bounded(on_grid(|v| v).0 + self.shifts.sum);
+        let (on, boxes) = on_grid(near64);
         let moved = boxes + self.shifts.cut;
-        let line = bounded(on - boxes + if self.snapped { round(moved) } else { moved });
+        let line = bounded(on - boxes + if self.snapped { half_up(moved) } else { moved });
         Placed { at, nudge: if self.snapped { line - at } else { 0.0 }, line }
     }
 }

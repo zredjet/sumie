@@ -160,5 +160,6 @@ pub(crate) fn uncut(c: char) -> bool {
     UNCUT.get(lower_bound(&UNCUT, |&(_, last)| last < c)).is_some_and(|&(first, _)| first <= c)
 }
 
-/// 範囲の数。
+/// 範囲の数（手間の式 `cost::UNCUT_CHAR` と照らす）。
+#[allow(dead_code, reason = "試験だけが使う")]
 pub(crate) const RANGES: usize = UNCUT.len();

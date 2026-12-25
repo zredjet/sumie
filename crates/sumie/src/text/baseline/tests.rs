@@ -23,7 +23,7 @@ const KINDS: [Baseline; 7] = [
 ];
 
 fn placing(text: Baseline, own: Option<Baseline>, align: Option<Baseline>, shifts: f64, snapped: bool) -> Placing {
-    Placing { text, own, align, shifts: Shifts::NONE.add(shifts), snapped }
+    Placing { text, own, align, shifts: Shifts::NONE.with(shifts), snapped }
 }
 
 /// Helvetica 40 px（上 31・下 9）の形：高さの 7 つの式。
@@ -32,8 +32,8 @@ fn drops_by_kind() {
     let e = Extents::new(31.0, 9.0, 21.0, 40.0);
     let drops = KINDS.map(|k| e.drop(k));
     assert_eq!(drops, [0.0, 10.5, 11.0, 31.0 * 0.8, 15.5, 31.0, -9.0]);
-    assert_eq!((e.shift(Shift::Sub), e.shift(Shift::Super)), (20.0, -20.0));
-    assert_eq!((e.shift(Shift::Length(2.3)), e.shift(Shift::Length(-4.0))), (-2.3, 4.0));
+    assert_eq!((e.shift_of(Shift::Sub), e.shift_of(Shift::Super)), (20.0, -20.0));
+    assert_eq!((e.shift_of(Shift::Length(2.3)), e.shift_of(Shift::Length(-4.0))), (-2.3, 4.0));
 }
 
 /// % は四捨五入した文字の大きさに対する割合（7.3 px の 50% は 3.5、倍率 2 なら 14.6 → 15 px の 50% で 7.5 px）。長さは丸めない。
@@ -41,8 +41,8 @@ fn drops_by_kind() {
 fn percent_uses_the_rounded_size() {
     for (size, scale, want) in [(7.3, 1.0, 3.5), (7.3, 2.0, 7.5), (7.5, 1.0, 4.0), (7.49, 1.0, 3.5)] {
         let e = Extents::new(6.0, 2.0, 4.0, screen_px(size, scale));
-        assert_eq!(e.shift(Shift::Percent(50.0)), -want, "{size} × {scale}");
-        assert_eq!(e.shift(Shift::Percent(-100.0)), 2.0 * want);
+        assert_eq!(e.shift_of(Shift::Percent(50.0)), -want, "{size} × {scale}");
+        assert_eq!(e.shift_of(Shift::Percent(-100.0)), 2.0 * want);
     }
 }
 
@@ -73,7 +73,7 @@ fn x_height_order() {
 #[test]
 fn nudge_rounds_down_and_only_inside() {
     let e = Extents::new(10.0, 3.0, 7.0, 13.0);
-    let at = |shifts, snapped| placing(Baseline::Central, None, None, shifts, snapped).place(&e);
+    let at = |shifts, snapped| placing(Baseline::Central, None, None, shifts, snapped).settle(&e);
     assert_eq!(at(0.0, false), Placed { at: 3.5, nudge: 0.0, line: 3.5 });
     assert_eq!(at(0.0, true), Placed { at: 3.5, nudge: 0.5, line: 4.0 });
     // 上へ 2.3 px：1.2 → 1
@@ -84,10 +84,10 @@ fn nudge_rounds_down_and_only_inside() {
     assert_eq!((at(-2.3, false).nudge, at(-2.3, false).line), (0.0, 3.5 - 147.0 / 64.0));
     // 負の .5 も下へ（−3.5 → −3）
     let e = Extents::new(3.0, 10.0, 7.0, 13.0);
-    let p = placing(Baseline::Central, None, None, 0.0, true).place(&e);
+    let p = placing(Baseline::Central, None, None, 0.0, true).settle(&e);
     assert_eq!((p.at, p.nudge), (-3.5, 0.5));
     // 要素自身の値は丸めない：`text` が既定なら、箱のずれは 0 のまま
-    let p = placing(Baseline::Alphabetic, Some(Baseline::Central), None, 0.0, true).place(&e);
+    let p = placing(Baseline::Alphabetic, Some(Baseline::Central), None, 0.0, true).settle(&e);
     assert_eq!((p.at, p.nudge), (-3.5, 0.0));
 }
 
@@ -95,13 +95,13 @@ fn nudge_rounds_down_and_only_inside() {
 #[test]
 fn lines_sit_on_the_grid() {
     let e = Extents::new(16.0, 4.0, 2.0 * 5.33, 20.0);
-    let p = placing(Baseline::Middle, None, None, 0.0, false).place(&e);
+    let p = placing(Baseline::Middle, None, None, 0.0, false).settle(&e);
     assert_eq!((p.at, p.line_y(60.0)), (5.33, 60.0 + 341.0 / 64.0));
     assert_eq!(p.line_y(60.999), 60.0 + (63.0 + 341.0) / 64.0);
     assert_eq!(p.line_y(-60.999), -60.0 - 63.0 / 64.0 + 341.0 / 64.0);
     // 要素自身の値と `text` の値は、別々に載せる
     let e = Extents::new(13.0, 4.0, 2.0 * 4.49, 17.0);
-    let p = placing(Baseline::Middle, Some(Baseline::Hanging), None, 0.0, true).place(&e);
+    let p = placing(Baseline::Middle, Some(Baseline::Hanging), None, 0.0, true).settle(&e);
     assert_eq!(p.line_y(0.0), 4.0 + (666.0 - 287.0) / 64.0);
     assert!((p.at - 10.4).abs() < 1e-12 && (p.at + p.nudge - p.line_y(0.0)).abs() < 1e-12);
 }
@@ -111,8 +111,9 @@ fn lines_sit_on_the_grid() {
 #[test]
 fn nudge_adds_the_parts_on_the_grid() {
     let moved = |text, align, x_height: f64, up: f64, shifts: &[f64]| {
-        let shifts = shifts.iter().fold(Shifts::NONE, |sum, v| sum.add(*v));
-        let p = Placing { text, own: None, align, shifts, snapped: true }.place(&Extents::new(up, 4.0, x_height, 20.0));
+        let shifts = shifts.iter().fold(Shifts::NONE, |sum, v| sum.with(*v));
+        let p =
+            Placing { text, own: None, align, shifts, snapped: true }.settle(&Extents::new(up, 4.0, x_height, 20.0));
         p.at + p.nudge
     };
     let plain = |shifts: &[f64]| moved(Baseline::Alphabetic, None, 10.0, 16.0, shifts);
@@ -168,19 +169,20 @@ fn placing_matches_the_case_by_case_form() {
     let mut rng = ChaCha::from_u64(0x6d31);
     let mut halves = 0;
     for i in 0..20_000 {
-        let whole = |rng: &mut ChaCha, n: u64| rng.below(n) as f64;
-        let (up, down) = (whole(&mut rng, 60), whole(&mut rng, 30));
+        let one_piece = |rng: &mut ChaCha, n: u64| rng.below(n) as f64;
+        let (up, down) = (one_piece(&mut rng, 60), one_piece(&mut rng, 30));
         // 半分ずつは、端数が 1/4 px で割り切れる値（四捨五入の境に当たる）
         let quarter = |rng: &mut ChaCha, n: u64| rng.below(4 * n) as f64 / 4.0;
-        let x_height = if i % 2 == 0 { quarter(&mut rng, 40) } else { whole(&mut rng, 1 << 20) / 30_000.0 };
-        let shifts = if i % 2 == 0 { quarter(&mut rng, 20) - 10.0 } else { whole(&mut rng, 1 << 20) / 50_000.0 - 10.0 };
+        let x_height = if i % 2 == 0 { quarter(&mut rng, 40) } else { one_piece(&mut rng, 1 << 20) / 30_000.0 };
+        let shifts =
+            if i % 2 == 0 { quarter(&mut rng, 20) - 10.0 } else { one_piece(&mut rng, 1 << 20) / 50_000.0 - 10.0 };
         let kind = |rng: &mut ChaCha| KINDS[rng.below(7) as usize];
         let text = kind(&mut rng);
         let own = (rng.below(3) > 0).then(|| kind(&mut rng));
         let align = (rng.below(2) > 0).then(|| kind(&mut rng));
         let e = Extents::new(up, down, x_height, 20.0);
         let p = placing(text, own, align, shifts, rng.below(4) > 0);
-        let (got, want) = (p.place(&e), naive(&e, &p, shifts));
+        let (got, want) = (p.settle(&e), naive(&e, &p, shifts));
         assert!((got.at - want.0).abs() < 1e-9 && got.line == want.1, "{p:?} {e:?} {got:?} {want:?}");
         assert_eq!(got.nudge, if p.snapped { got.line - got.at } else { 0.0 });
         assert!(got.nudge.abs() < 0.5 + 4.0 / 64.0);
@@ -199,7 +201,7 @@ fn everything_stays_finite() {
             for k in KINDS {
                 assert!(e.drop(k).is_finite());
                 for shifts in wild {
-                    let p = placing(k, Some(Baseline::Top), Some(Baseline::Central), shifts, true).place(&e);
+                    let p = placing(k, Some(Baseline::Top), Some(Baseline::Central), shifts, true).settle(&e);
                     assert!(
                         p.at.abs() <= FAR && p.nudge.is_finite() && p.line_y(a).abs() <= FAR,
                         "{a} {b} {k:?} {shifts} {p:?}"
@@ -207,13 +209,13 @@ fn everything_stays_finite() {
                 }
             }
             for s in [Shift::Sub, Shift::Super, Shift::Length(a), Shift::Percent(a)] {
-                assert!(e.shift(s).abs() <= FAR);
+                assert!(e.shift_of(s).abs() <= FAR);
             }
-            let sum = Shifts::NONE.add(a).add(b);
+            let sum = Shifts::NONE.with(a).with(b);
             assert!(sum.sum.abs() <= FAR && sum.cut.abs() <= FAR && x_height(Some(a), b, a, b).is_finite());
             assert!(x_height(None, a, b, a).is_finite());
         }
     }
-    assert_eq!(Shifts::NONE.add(FAR).add(FAR), Shifts { sum: FAR, cut: FAR });
+    assert_eq!(Shifts::NONE.with(FAR).with(FAR), Shifts { sum: FAR, cut: FAR });
     assert_eq!(bounded(f64::NAN), 0.0);
 }

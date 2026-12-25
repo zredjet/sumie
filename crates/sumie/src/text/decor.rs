@@ -3,11 +3,11 @@
 //!
 //! 1 本の線は、字の基準線（丸めて動いたあと。`baseline::Placed::nudge`）を軸に、次の順に決まる：
 //! 1. 太さ（[`weight`]）と、アルファベットのベースラインから見た高さ（[`line()`]）。高さの式は、字の直下の要素の `dominant-baseline` が `central`
-//!    （縦書きの `auto` も）か、ほかか、の 2 つ（[`Rule`]）
-//! 2. 線の形（[`Line::shape`]）：実線・二重は寄せない。点線・破線は**文字の座標**で整数の升に寄せ、波は**画面の座標**で寄せる。点・棒・波の数は、
-//!    作る前に式で出る（[`Shape::count`]）
+//!    （縦書きの `auto` も）か、ほかか、の 2 つ（[`LineRule`]）
+//! 2. 線の形（[`Line::form`]）：実線・二重は寄せない。点線・破線は**文字の座標**で整数の升に寄せ、波は**画面の座標**で寄せる。点・棒・波の数は、
+//!    作る前に式で出る（[`LineShape::count`]）
 //! 3. 途切れ：線の種類ごとの帯（[`Line::band`]）を字の輪郭が通る所の左右の端（[`ink`]）に余白を足して、切れ目（[`Line::gap`]）にする。先に描く外の
-//!    線の切れ目は、外の線の行（[`Line::rows`]）だけ、後の線にも残る。残る所の矩形は [`keep`]。途切れない文字の表は [`noskip`]
+//!    線の切れ目は、外の線の行（[`Line::rows`]）だけ、後の線にも残る。残る所の矩形は [`keep_rects`]。途切れない文字の表は [`noskip`]
 //!
 //! 座標：長さは画面の px（文字の大きさに画面への倍率を掛けたもの）で、縦は下が正。**文字の座標**は、文字の座標系の値に倍率だけを掛けたもので、
 //! 平行移動を含まない。**画面の座標**は平行移動も入れた画素の位置で、[`Run::shift`] を足して移る（裏返しと直角の回転は、平行移動の方を文字の
@@ -16,7 +16,7 @@
 //!
 //! どの値も Chrome 159 を測って決めた（ADR-241・ADR-253）。答えは、どんな入力でも有限で、回る数は渡した長さだけで決まる。
 
-use super::baseline::{Baseline, Extents, bounded, cut64, round};
+use super::baseline::{Baseline, Extents, bounded, cut64, half_up};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -70,13 +70,13 @@ pub(crate) struct Weight {
 }
 
 /// 太さを決める。`px` は文字の大きさ（`baseline::screen_px`）。自動と書体の太さは丸めず、長さと % は四捨五入する。
-pub(crate) fn weight(thickness: Thickness, px: f64) -> Weight {
+pub(crate) fn line_weight(thickness: Thickness, px: f64) -> Weight {
     let px = bounded(px);
     let (v, whole) = match thickness {
         Thickness::Auto => (px / 10.0, false),
         Thickness::FromFont(v) => (bounded(v), false),
-        Thickness::Length(v) => (round(bounded(v)), true),
-        Thickness::Percent(p) => (round(bounded(bounded(p) / 100.0 * px)), true),
+        Thickness::Length(v) => (half_up(bounded(v)), true),
+        Thickness::Percent(p) => (half_up(bounded(bounded(p) / 100.0 * px)), true),
     };
     if v > 0.0 { Weight { t: v, zero: false } } else { Weight { t: 0.0, zero: whole } }
 }
@@ -102,26 +102,26 @@ pub(crate) fn from_font(written: Option<i16>, upem: u16, descent: f64, px: f64) 
 /// 高さの式の選び。縦書きか横書きかではなく、**字の直下の要素の `dominant-baseline`**（書いたか受け継いだ値）で決まる。飾りを書いた要素の値と
 /// `alignment-baseline` は関わらない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rule {
+pub(crate) enum LineRule {
     /// アルファベットのベースラインから数える式。`middle` なら、上線が 1 px 上がることがある
     Plain { middle: bool },
     /// 字の真ん中から数える式（ADR-241 (3)）。`above`：下線が字の上（縦書きなら右）に出る言語（[`above`]）
     Central { above: bool },
 }
 
-impl Rule {
+impl LineRule {
     /// `own` は字の直下の要素の `dominant-baseline`（`auto` なら None）、`usual` は書字方向の既定（横書きと寝かせる縦書きは
     /// [`Baseline::Alphabetic`]、ほかの縦書きは [`Baseline::Central`]。`text` 要素の値ではない）。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
-    pub(crate) fn of(own: Option<Baseline>, usual: Baseline, above: bool) -> Rule {
+    pub(crate) fn of(own: Option<Baseline>, usual: Baseline, above: bool) -> LineRule {
         match own.unwrap_or(usual) {
-            Baseline::Central => Rule::Central { above },
-            kind => Rule::Plain { middle: kind == Baseline::Middle },
+            Baseline::Central => LineRule::Central { above },
+            kind => LineRule::Plain { middle: kind == Baseline::Middle },
         }
     }
 }
 
-/// 言語の札（字の要素の `xml:lang`・`lang`。なければ空）で、[`Rule::Central`] の下線が字の上（縦書きなら右）に出るか：札がないか、札の表す
+/// 言語の札（字の要素の `xml:lang`・`lang`。なければ空）で、[`LineRule::Central`] の下線が字の上（縦書きなら右）に出るか：札がないか、札の表す
 /// 文字が日本語か韓国語。札の読み方は、代わりの書体を選ぶ [`cjk_lang`] と同じ（札 160 で確かめた）。
 #[allow(dead_code, reason = "D をつなぐ単位が使う")]
 pub(crate) fn above(budget: &Budget<'_>, tag: &[u8]) -> Result<bool, Error> {
@@ -146,7 +146,13 @@ pub(crate) struct Line {
 }
 
 /// 線の高さを決める。描かない線（太さ 0。長さと % の 0 は、実線と二重だけ）は None。
-pub(crate) fn line(kind: LineKind, style: LineStyle, weight: Weight, rule: Rule, extents: &Extents) -> Option<Line> {
+pub(crate) fn line(
+    kind: LineKind,
+    style: LineStyle,
+    weight: Weight,
+    rule: LineRule,
+    extents: &Extents,
+) -> Option<Line> {
     let Weight { t, zero } = weight;
     if t <= 0.0 && !(zero && matches!(style, LineStyle::Dotted | LineStyle::Dashed | LineStyle::Wavy)) {
         return None;
@@ -155,19 +161,21 @@ pub(crate) fn line(kind: LineKind, style: LineStyle, weight: Weight, rule: Rule,
     // 上に出た線は、二重と波を上へずらす
     let (top, upward) = match (kind, rule) {
         (LineKind::Through, _) => (-up / 3.0 - t / 2.0, false),
-        (LineKind::Under, Rule::Plain { .. }) => (if zero { 1.0 } else { (t / 2.0).ceil() }, false),
-        (LineKind::Over, Rule::Plain { middle }) => {
+        (LineKind::Under, LineRule::Plain { .. }) => (if zero { 1.0 } else { (t / 2.0).ceil() }, false),
+        (LineKind::Over, LineRule::Plain { middle }) => {
             // `x` の高さの半分（1/64 px に切り捨ててから）が整数でなければ、字は半端な高さにあるので、もう 1 px 離す
             let half = (extents.x_height() * 64.0).floor() / 128.0;
             let more = if middle && half != half.floor() { 1.0 } else { 0.0 };
             (-(up + t.floor()) - more, true)
         }
         // 字の箱（中心から上下に px の半分ずつ）の外へ
-        (LineKind::Under, Rule::Central { above: true }) => (-((up - down + px) / 2.0).ceil() - t.floor() - 1.0, true),
-        (LineKind::Under, Rule::Central { above: false }) | (LineKind::Over, Rule::Central { above: true }) => {
+        (LineKind::Under, LineRule::Central { above: true }) => {
+            (-((up - down + px) / 2.0).ceil() - t.floor() - 1.0, true)
+        }
+        (LineKind::Under, LineRule::Central { above: false }) | (LineKind::Over, LineRule::Central { above: true }) => {
             (((px - up + down) / 2.0).floor() + 1.0, false)
         }
-        (LineKind::Over, Rule::Central { above: false }) => {
+        (LineKind::Over, LineRule::Central { above: false }) => {
             (-up - t.floor() - math::rem_euclid(up - down, 2.0).floor(), true)
         }
     };
@@ -217,7 +225,7 @@ pub(crate) enum WaveSnap {
 
 /// 線の形（文字の座標）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Shape {
+pub(crate) enum LineShape {
     Empty,
     Bars(Bars),
     Dashes(Dashes),
@@ -295,33 +303,35 @@ impl Wave {
     }
 }
 
-impl Shape {
+impl LineShape {
     /// 矩形・点・棒・周期の数。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn count(&self) -> u64 {
         match self {
-            Shape::Empty => 0,
-            Shape::Bars(b) => 1u64.saturating_add(u64::from(b.second.is_some())),
-            Shape::Dashes(d) => d.count,
-            Shape::Wave(w) => w.count,
+            LineShape::Empty => 0,
+            LineShape::Bars(b) => 1u64.saturating_add(u64::from(b.second.is_some())),
+            LineShape::Dashes(d) => d.count,
+            LineShape::Wave(w) => w.count,
         }
     }
 
-    /// 途切れる線の、[`keep`] に渡す範囲。実線は線の矩形そのもので、残る矩形をそのまま塗る。ほかの形は、残る矩形を切り抜きに使うので、形の縁に
+    /// 途切れる線の、[`keep_rects`] に渡す範囲。実線は線の矩形そのもので、残る矩形をそのまま塗る。ほかの形は、残る矩形を切り抜きに使うので、形の縁に
     /// 切り抜きの縁が重ならない（縁の画素の被覆が 2 度掛からない）ように、形より 1 px 広い。波の左右だけは、線の端でちょうど切る。
-    pub(crate) fn area(&self) -> Rect {
-        let around = |x0: f64, x1: f64, y0: f64, y1: f64| Rect { x0, y0: y0 - 1.0, x1, y1: y1 + 1.0 };
+    pub(crate) fn clip_area(&self) -> Rect {
+        let widened = |x0: f64, x1: f64, y0: f64, y1: f64| Rect { x0, y0: y0 - 1.0, x1, y1: y1 + 1.0 };
         match self {
-            Shape::Empty => Rect::EMPTY,
-            Shape::Bars(Bars { from, to, top, t, second: None }) => Rect { x0: *from, y0: *top, x1: *to, y1: top + t },
-            Shape::Bars(Bars { from, to, top, t, second: Some(second) }) => {
-                around(from - 1.0, to + 1.0, math::min(*top, *second), math::max(*top, *second) + t)
+            LineShape::Empty => Rect::EMPTY,
+            LineShape::Bars(Bars { from, to, top, t, second: None }) => {
+                Rect { x0: *from, y0: *top, x1: *to, y1: top + t }
             }
-            Shape::Dashes(d) => {
+            LineShape::Bars(Bars { from, to, top, t, second: Some(second) }) => {
+                widened(from - 1.0, to + 1.0, math::min(*top, *second), math::max(*top, *second) + t)
+            }
+            LineShape::Dashes(d) => {
                 let (r, cap) = (d.t / 2.0, if d.round { d.t / 2.0 } else { 0.0 });
-                around(d.from - cap - 1.0, d.to + cap + 1.0, d.y - r, d.y + r)
+                widened(d.from - cap - 1.0, d.to + cap + 1.0, d.y - r, d.y + r)
             }
-            Shape::Wave(w) => Rect { x0: w.from, y0: w.top, x1: w.to, y1: w.bottom },
+            LineShape::Wave(w) => Rect { x0: w.from, y0: w.top, x1: w.to, y1: w.bottom },
         }
     }
 }
@@ -336,22 +346,22 @@ const SWING: f64 = 0.288_675_134_594_812_9;
 
 impl Line {
     /// 線の形を作る。
-    pub(crate) fn shape(&self, run: &Run) -> Shape {
+    pub(crate) fn form(&self, run: &Run) -> LineShape {
         let (x, y, t) = (cut64(bounded(run.x)), cut64(bounded(run.y)), self.weight.t);
         let len = raise64(bounded(run.len));
         if len <= 0.0 {
-            return Shape::Empty;
+            return LineShape::Empty;
         }
         let top = y + self.top;
         match self.style {
-            LineStyle::Solid => Shape::Bars(Bars { from: x, to: x + len, top, t, second: None }),
-            LineStyle::Double => Shape::Bars(Bars { from: x, to: x + len, top, t, second: Some(top + self.step) }),
-            LineStyle::Wavy => Shape::Wave(self.wave(x, x + len, top + self.step, self.reach(y), run)),
+            LineStyle::Solid => LineShape::Bars(Bars { from: x, to: x + len, top, t, second: None }),
+            LineStyle::Double => LineShape::Bars(Bars { from: x, to: x + len, top, t, second: Some(top + self.step) }),
+            LineStyle::Wavy => LineShape::Wave(self.wave(x, x + len, top + self.step, self.reach(y), run)),
             LineStyle::Dotted | LineStyle::Dashed => {
                 let lead = bounded(run.lead);
                 let start = (x - lead).trunc();
                 let long = (x - lead + len).trunc() - start;
-                if long <= 0.0 { Shape::Empty } else { Shape::Dashes(self.dashes(start + lead, long, y)) }
+                if long <= 0.0 { LineShape::Empty } else { LineShape::Dashes(self.dashes(start + lead, long, y)) }
             }
         }
     }
@@ -361,28 +371,28 @@ impl Line {
         let t = self.weight.t;
         let dotted = self.style == LineStyle::Dotted;
         let row = (y + self.mid).floor();
-        let whole =
+        let one_piece =
             |y: f64, t: f64| Dashes { from, to: from + long, y, t, on: long, period: long, count: 1, round: false };
         if self.weight.zero {
-            return whole(row, 1.0);
+            return one_piece(row, 1.0);
         }
         if t < 0.5 {
             // 細かすぎる縞（点は t と t、棒は 3t と 2t）は、並べずに、同じ量の墨の通しの線にする（細いほど数が増えるのを止める）
-            return whole(row, if dotted { t / 2.0 } else { t * 3.0 / 5.0 });
+            return one_piece(row, if dotted { t / 2.0 } else { t * 3.0 / 5.0 });
         }
-        let w = math::max(round(t), 1.0);
+        let w = math::max(half_up(t), 1.0);
         let y = row + if math::rem_euclid(w, 2.0) == 1.0 { 0.5 } else { 0.0 };
         if dotted {
             return self.dots(from, long, y, w);
         }
         let (on, off) = if w < 3.0 { (3.0 * w, 2.0 * w) } else { (2.0 * w, w) };
         if long <= 2.0 * on {
-            return whole(y, t);
+            return one_piece(y, t);
         }
         let pair = 2.0 * on + off;
         if long < pair {
             let k = long / pair;
-            return Dashes { on: on * k, period: (on + off) * k, count: 2, ..whole(y, t) };
+            return Dashes { on: on * k, period: (on + off) * k, count: 2, ..one_piece(y, t) };
         }
         // 両端が棒で終わるように、間がいちばん `off` に近い数にする：間 n − 1 個のときの余りは long ＋ off − n(on ＋ off)
         let n = ((long + off) / (on + off)).floor();
@@ -390,7 +400,7 @@ impl Line {
         // 同じ近さで多い方が、間のない 1 本になってしまうときは、少ない方（長さが棒 3 つ分ちょうど）
         let n = if long - n * on <= 0.0 { n - 1.0 } else { n };
         let gap = (long - n * on) / (n - 1.0);
-        Dashes { on, period: on + gap, count: n as u64, ..whole(y, t) }
+        Dashes { on, period: on + gap, count: n as u64, ..one_piece(y, t) }
     }
 
     /// 点線（太さが 0.5 px 以上）。`w` は四捨五入した太さ。
@@ -428,7 +438,7 @@ impl Line {
         let amp = (3.0 * base + 1.0).floor() + 0.5;
         let t = if self.weight.zero { 1.0 } else { self.weight.t };
         let (dx, dy) = (bounded(run.shift.x), bounded(run.shift.y));
-        let snapped = |v: f64, d: f64| round(v + d) - d;
+        let snapped = |v: f64, d: f64| half_up(v + d) - d;
         let (head, y) = match run.snap {
             WaveSnap::Both => (snapped(x, dx), snapped(mid, dy)),
             WaveSnap::Row => (x, snapped(mid, dy)),
@@ -452,7 +462,7 @@ impl Line {
                 (math::min(a, b), math::max(a, b) + t)
             }
             LineStyle::Dotted | LineStyle::Dashed => {
-                let (row, w) = ((y + self.mid).floor(), round(t));
+                let (row, w) = ((y + self.mid).floor(), half_up(t));
                 (row - w / 2.0, row + w / 2.0)
             }
             LineStyle::Wavy => {
@@ -490,12 +500,12 @@ impl Line {
 
     /// 字の墨から切れ目を作る。字の原点は、線の頭 `head`（[`Run::x`]。1/64 px へ切り捨てる）から `at` だけ先（送りの和。丸めない）。`stretch` は
     /// 字を横に伸ばす倍率（余白も伸びる）、`dx` は [`Run::shift`] の横で、画面の画素に丸めない（斜めの字・道の上の字）なら None。
-    pub(crate) fn gap(&self, ink: Ink, head: f64, at: f64, stretch: f64, dx: Option<f64>) -> Option<Gap> {
+    pub(crate) fn gap(&self, ink: InkSpan, head: f64, at: f64, stretch: f64, dx: Option<f64>) -> Option<Gap> {
         let margin = math::min(self.weight.t, MARGIN_MOST) * bounded(stretch).abs();
         let x = cut64(bounded(head)) + bounded(at);
         let (from, to) = (x + ink.left - margin, x + ink.right + margin);
         let (from, to) = match dx.map(bounded) {
-            Some(dx) => (round(from + dx) - dx, round(to + dx) - dx),
+            Some(dx) => (half_up(from + dx) - dx, half_up(to + dx) - dx),
             None => (from, to),
         };
         (from < to).then_some(Gap { from, to })
@@ -522,12 +532,12 @@ pub(crate) struct Band {
 /// 帯の中の墨の左右の端（字の原点から）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Ink {
+pub(crate) struct InkSpan {
     pub(crate) left: f64,
     pub(crate) right: f64,
 }
 
-impl Plain for Ink {}
+impl Plain for InkSpan {}
 
 /// 墨の覚えの鍵：輪郭と線形の変形の番号（同じ変形なら同じ番号）と、帯。
 #[repr(C)]
@@ -554,9 +564,9 @@ impl InkKey {
 ///
 /// 端に数えるのは、輪郭が帯の上下の端を横切る点と、帯の中（端を含まない）にある、線の端の点と曲線の制御点（曲線の上にない点でも。Chrome と
 /// 同じ）。帯に端で触れるだけの字は通らない。手間は [`ink_cost`] 以下。
-pub(crate) fn ink(path: PathRef<'_>, t: &Transform, band: Band, budget: &Budget<'_>) -> Result<Option<Ink>, Error> {
+pub(crate) fn ink(path: PathRef<'_>, t: &Transform, band: Band, budget: &Budget<'_>) -> Result<Option<InkSpan>, Error> {
     let mut found =
-        Found { band, left: f64::INFINITY, right: f64::NEG_INFINITY, top: f64::INFINITY, bottom: f64::NEG_INFINITY };
+        InkWalk { band, left: f64::INFINITY, right: f64::NEG_INFINITY, top: f64::INFINITY, bottom: f64::NEG_INFINITY };
     let put = |p: Point| {
         let q = t.apply(p);
         Point::new(bounded(q.x), bounded(q.y))
@@ -576,17 +586,17 @@ pub(crate) fn ink(path: PathRef<'_>, t: &Transform, band: Band, budget: &Budget<
         }
     }
     let through = found.top < band.hi && found.bottom > band.lo && found.left <= found.right;
-    Ok(through.then_some(Ink { left: found.left, right: found.right }))
+    Ok(through.then_some(InkSpan { left: found.left, right: found.right }))
 }
 
 /// 命令 `verbs` 個（そのうち 3 次曲線が `cubics` 個）の輪郭の [`ink`] の手間の上限。
 #[allow(dead_code, reason = "D をつなぐ単位の見積もりが使う")]
 pub(crate) const fn ink_cost(verbs: u64, cubics: u64) -> u64 {
-    cost::ink(verbs, cubics)
+    cost::decor_ink(verbs, cubics)
 }
 
 /// [`ink`] の途中の答え。
-struct Found {
+struct InkWalk {
     band: Band,
     left: f64,
     right: f64,
@@ -595,7 +605,7 @@ struct Found {
     bottom: f64,
 }
 
-impl Found {
+impl InkWalk {
     fn hit(&mut self, x: f64) {
         self.left = math::min(self.left, x);
         self.right = math::max(self.right, x);
@@ -614,7 +624,7 @@ impl Found {
     }
 
     /// 帯の上下の端の高さ（同じなら 1 つ）。
-    fn levels(&self) -> [Option<f64>; 2] {
+    fn band_ends(&self) -> [Option<f64>; 2] {
         [Some(self.band.lo), (self.band.hi != self.band.lo).then_some(self.band.hi)]
     }
 
@@ -623,7 +633,7 @@ impl Found {
             self.point(p);
             self.tall(p.y);
         }
-        for y in self.levels().into_iter().flatten() {
+        for y in self.band_ends().into_iter().flatten() {
             let k = (y - a.y) / (b.y - a.y);
             // 始めの点で触れれば数え、終わりの点で触れれば数えない（次の線の始めで数える）
             if a.y != b.y && (0.0..1.0).contains(&k) {
@@ -641,7 +651,7 @@ impl Found {
         if let Some(k) = quad_extremum(a.y, b.y, c.y) {
             self.tall(quad_at(a, b, c, k).y);
         }
-        for y in self.levels().into_iter().flatten() {
+        for y in self.band_ends().into_iter().flatten() {
             for k in quad_roots(a.y - 2.0 * b.y + c.y, 2.0 * (b.y - a.y), a.y - y).into_iter().flatten() {
                 self.hit(quad_at(a, b, c, k).x);
             }
@@ -663,7 +673,7 @@ impl Found {
         let mut from = (0.0, a);
         for (k, p) in ends.into_iter().flatten().map(|k| (k, at(k))).chain([(1.0, d)]) {
             self.tall(p.y);
-            for y in self.levels().into_iter().flatten() {
+            for y in self.band_ends().into_iter().flatten() {
                 let ((lo, start), hi) = (from, k);
                 if start.y == y {
                     self.hit(start.x);
@@ -680,7 +690,7 @@ impl Found {
 
 /// a t² ＋ b t ＋ c ＝ 0 の、0 以上 1 未満の根。
 fn quad_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
-    let inside = |t: f64| (0.0..1.0).contains(&t).then_some(t);
+    let in_unit = |t: f64| (0.0..1.0).contains(&t).then_some(t);
     let disc = b * b - 4.0 * a * c;
     if disc < 0.0 {
         return [None, None];
@@ -691,16 +701,13 @@ fn quad_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
         // b ＝ 0 で a c ＝ 0：曲線なら、始めの点で触れている。まっすぐ横の線は、横切らない
         return [(a != 0.0).then_some(0.0), None];
     }
-    [if a == 0.0 { None } else { inside(k / a) }, inside(c / k)]
+    [if a == 0.0 { None } else { in_unit(k / a) }, in_unit(c / k)]
 }
-
-/// 2 分探索の回数（t の幅は 2⁻³²）。
-pub(crate) const CROSS_STEPS: u32 = 32;
 
 /// `lo` の側にいるか（`before`）が 1 度だけ替わる区間の、替わる所。
 fn cross(lo: f64, hi: f64, before: impl Fn(f64) -> bool) -> f64 {
     let (mut lo, mut hi) = (lo, hi);
-    for _ in 0..CROSS_STEPS {
+    for _ in 0..cost::INK_STEPS {
         let mid = (lo + hi) / 2.0;
         if before(mid) {
             lo = mid;
@@ -743,14 +750,10 @@ impl Cut {
     }
 }
 
-/// 切れ目と、残る矩形の大きさ（バイト。手間の式が使う）。
-pub(crate) const CUT_BYTES: u64 = size_of::<Cut>() as u64;
-pub(crate) const RECT_BYTES: u64 = size_of::<Rect>() as u64;
-
 /// `area` から `cuts` を抜いた残りを、重ならない矩形に分けて `out` に書く（前の中身は捨てる。上から下、左から右の順）。実線はこの矩形をそのまま塗り、ほかの形は、
 /// この矩形の中だけに描く。切れ目の順は問わない。手間と確保は、行の組の数（違う `rows` の数。線自身の切れ目は数えない）を `lines` として
-/// [`cost::keep`] 以下。
-pub(crate) fn keep(area: Rect, cuts: &[Cut], out: &mut MVec<'_, Rect>, budget: &Budget<'_>) -> Result<(), Error> {
+/// [`keep_cost`] 以下。
+pub(crate) fn keep_rects(area: Rect, cuts: &[Cut], out: &mut MVec<'_, Rect>, budget: &Budget<'_>) -> Result<(), Error> {
     out.clear();
     if !area.has_area() {
         return Ok(());
@@ -795,6 +798,12 @@ pub(crate) fn keep(area: Rect, cuts: &[Cut], out: &mut MVec<'_, Rect>, budget: &
         top = bottom;
     }
     Ok(())
+}
+
+/// 切れ目 `cuts` 個（そのうち、外の線の行が違うもので `lines` 組）の [`keep_rects`] の手間と確保の上限。
+#[allow(dead_code, reason = "D をつなぐ単位の見積もりが使う")]
+pub(crate) const fn keep_cost(cuts: u64, lines: u64) -> (u64, u64) {
+    cost::decor_keep(cuts, lines, size_of::<Cut>() as u64, size_of::<Rect>() as u64)
 }
 
 #[cfg(test)]
