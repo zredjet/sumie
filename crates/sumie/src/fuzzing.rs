@@ -6775,6 +6775,11 @@ fn run_font_variations(
     Ok(Check::Ok)
 }
 
+// V1：縦書きの送りと原点
+
+mod vert;
+pub use vert::{VertAnswer, VertUnits, font_verticals};
+
 // H：組版の全体（`shape_run` の中身も）
 
 mod item;

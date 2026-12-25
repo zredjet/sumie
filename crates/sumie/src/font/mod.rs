@@ -27,6 +27,7 @@ pub(crate) mod sfnt;
 pub(crate) mod spec;
 pub(crate) mod var;
 pub(crate) mod varstore;
+pub(crate) mod vert;
 
 use crate::mem::Plain;
 
