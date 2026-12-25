@@ -13,6 +13,8 @@ use crate::error::Stage;
 use crate::limits::Limits;
 use crate::style::ColorScheme;
 
+mod scope;
+
 /// 文書と CSS をカスケードし、id ごとの（プロパティの名前 → 値の文字列・どこから）。
 type Row = (String, Vec<(String, String, u8)>);
 
@@ -24,7 +26,7 @@ fn run(svg: &str, css: &str) -> Vec<Row> {
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b1, Stage::Parse).unwrap();
     let b2 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut sb = SheetBuilder::new(&b2);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let env = Env { color_scheme: ColorScheme::Light, size: Some((100.0, 100.0)), font_size: 12.0 };
@@ -84,7 +86,7 @@ fn byte_of(svg: &str, css: &str, text: bool, id: &str, name: &str) -> Option<(u8
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: Some((100.0, 100.0)), font_size: 12.0 };
     let st = cascade(&doc, input, &sheet, &env, text, &b).unwrap();
@@ -281,7 +283,7 @@ fn viewport_units_and_unitless_css() {
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b0, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b0, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b0);
-    sb.add(b"#s { width: 100 }", None, 0).unwrap();
+    sb.add(b"#s { width: 100 }", None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: None, font_size: 12.0 };
     let st = cascade(&doc, input, &sheet, &env, true, &b0).unwrap();
@@ -337,7 +339,7 @@ fn geometry_width_height_and_font_once() {
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b);
     let css = format!("text {{ font: 12px {fams} }}");
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let env = Env { color_scheme: ColorScheme::Light, size: None, font_size: 12.0 };
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);

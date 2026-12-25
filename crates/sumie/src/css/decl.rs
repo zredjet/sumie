@@ -187,8 +187,43 @@ fn skip_rule_attr(lex: &mut Lexer<'_, '_>, nest: &mut Nest<'_>, first: Token) ->
     }
 }
 
+/// 規則と宣言の混ざる塊（`@scope` のすぐ中）で、読んだ ident の `name` から始まるものが宣言か：`:` が続き、カスタムプロパティ
+/// か、値の深さ 0 に `{` がない（CSS Syntax の「consume a block's contents」）。`lex` は写しなので、呼び手の読む位置は進まない。
+pub(crate) fn starts_declaration(
+    mut lex: Lexer<'_, '_>,
+    s: &[u8],
+    name: &Token,
+    nest: &mut Nest<'_>,
+) -> Result<bool, Error> {
+    let mut t = lex.next()?;
+    while t.kind == Kind::Whitespace {
+        t = lex.next()?;
+    }
+    if t.kind != Kind::Colon {
+        return Ok(false);
+    }
+    if dashed(s, name.inner, name.escaped) {
+        return Ok(true);
+    }
+    nest.clear();
+    loop {
+        let u = lex.next()?;
+        if u.kind == Kind::Eof {
+            return Ok(true);
+        }
+        if nest.top() {
+            match u.kind {
+                Kind::Semicolon | Kind::RBrace => return Ok(true),
+                Kind::LBrace => return Ok(false),
+                _ => {}
+            }
+        }
+        nest.feed(&u)?;
+    }
+}
+
 /// 1 つの宣言（`name` は読んだ ident）。並びが終わった（`}` か終わり）ならその字句を返す。
-fn declaration(
+pub(crate) fn declaration(
     lex: &mut Lexer<'_, '_>,
     s: &[u8],
     name: Token,

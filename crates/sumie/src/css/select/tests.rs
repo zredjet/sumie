@@ -96,7 +96,7 @@ fn parse_full(src: &str, ns: &[(&str, &str)]) -> Option<(String, bool)> {
     }
     let table = NsTable { decls: decls.as_slice(), tail: &[], names: names.as_slice() };
     let s = src.as_bytes();
-    let p = parse_selector_list(s, Span::new(0, s.len()), table, &mut t, &budget).unwrap()?;
+    let p = parse_selector_list(s, Span::new(0, s.len()), Within::TOP, table, &mut t, &budget).unwrap()?;
     assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
     Some((if p.first == NONE { String::new() } else { show(&t, p.first) }, p.unsupported))
 }

@@ -581,18 +581,18 @@ fn read_sheets(doc: &XmlDoc, input: &[u8], budget: &Budget<'_>) -> Result<(Sheet
     let text;
     let counts = {
         let mut b = SheetBuilder::new(budget);
-        text = each_style(doc, input, budget, &mut scratch, &mut |css, media, pos| b.add(css, media, pos))?;
+        text = each_style(doc, input, budget, &mut scratch, &mut |css, media, at| b.add(css, media, at))?;
         b.counts()
     };
     let mut b = SheetBuilder::with_counts(budget, &counts)?;
-    each_style(doc, input, budget, &mut scratch, &mut |css, media, pos| b.add(css, media, pos))?;
+    each_style(doc, input, budget, &mut scratch, &mut |css, media, at| b.add(css, media, at))?;
     Ok((b.finish()?, text))
 }
 
-/// `<style>` を受ける口（中身・media 属性・位置）。
-type StyleFn<'f> = &'f mut dyn FnMut(&[u8], Option<&[u8]>, u32) -> Result<(), Error>;
+/// `<style>` を受ける口（中身・media 属性・位置と親の節）。
+type StyleFn<'f> = &'f mut dyn FnMut(&[u8], Option<&[u8]>, (u32, u32)) -> Result<(), Error>;
 
-/// `<style>` ごとに（中身・media 属性・位置）を渡す。返すのは、SVG の `text` の要素があるか。
+/// `<style>` ごとに（中身・media 属性・位置と親の節）を渡す。返すのは、SVG の `text` の要素があるか。
 fn each_style(
     doc: &XmlDoc,
     input: &[u8],
@@ -625,7 +625,7 @@ fn each_style(
             c = k.next_sibling;
         }
         let media = doc.attr(input, n, NS_NONE, b"media", budget)?;
-        f(scratch.as_slice(), media, n.pos)?;
+        f(scratch.as_slice(), media, (n.pos, n.parent))?;
     }
     Ok(text)
 }

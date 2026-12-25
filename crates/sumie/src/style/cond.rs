@@ -16,7 +16,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::decl::{CALL_SUBST, Item, parse_declarations};
 use crate::css::lex::{Kind, Lexer, Nest, Token, ident_is};
-use crate::css::select::{NsTable, Tables, parse_selector_list};
+use crate::css::select::{NsTable, Tables, Within, parse_selector_list};
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::ColorScheme;
@@ -427,7 +427,7 @@ fn function_leaf(s: &[u8], f: Token, inner: Span, mode: Mode<'_>, budget: &Budge
     // 1 つの複雑なセレクタ（CSS Conditional 4）。当てないセレクタ（`:has()` など）は読めないので分からない（Chrome は
     // 読む。単位 3 の 9 回目のレビュー）
     let mut t = Tables::new(budget_ref(budget));
-    Ok(match parse_selector_list(s, inner, mode.ns, &mut t, budget)? {
+    Ok(match parse_selector_list(s, inner, Within::TOP, mode.ns, &mut t, budget)? {
         // 寛容な並びで捨てた選択子があれば支えない（Chrome と同じ。単位 3 の 10 回目のレビュー）
         Some(p) if p.dropped => Tri::False,
         // 当てないセレクタと、表にない `::-webkit-*` は分からない（Chrome は知るものだけ真。単位 3 の 11 回目のレビュー）

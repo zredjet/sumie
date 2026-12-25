@@ -12,7 +12,8 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::decl::{CALL_SUBST, Decl, Item, parse_declarations};
 use crate::css::lex::{Lexer, decode};
-use crate::css::matcher::{MatchSink, Matcher};
+use crate::css::matcher::MatchSink;
+use crate::css::scoped::Scoped;
 use crate::css::select::NONE;
 use crate::css::sheet::{COND_MEDIA, COND_SUPPORTS_IMPORT, Sheet};
 use crate::error::Error;
@@ -639,7 +640,7 @@ pub(crate) fn cascade_document<'b>(
 ) -> Result<Acc<'b>, Error> {
     let mut prep = prepare(sheet, env, text, vars.as_deref_mut(), budget)?;
     let nodes = doc.nodes.len();
-    let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let mut matcher = Scoped::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let mut acc = Acc::new(prep.unsure, NestedSize::EMPTY, budget);
     acc.index = MVec::with_capacity(budget, nodes.saturating_add(1))?;
     acc.warns = core::mem::replace(&mut prep.warns, MVec::new(budget));
@@ -712,7 +713,7 @@ pub(crate) fn cascade_shadow<'b>(
     budget: &'b Budget<'b>,
 ) -> Result<(MVec<'b, ShadowRoot>, Acc<'b>), Error> {
     let prep = prepare(sheet, env, text, vars.as_deref_mut(), budget)?;
-    let mut matcher = Matcher::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
+    let mut matcher = Scoped::new(doc, input, sheet, prep.active.as_slice(), budget, true)?;
     let kind = if let Some(kept) = kept {
         matcher.only(kept);
         Scope::Merged
@@ -903,7 +904,7 @@ fn prepare<'b>(
     Ok(Prep { active, ranks, text: has_text, unsure, viewport, warns, infos, fonts })
 }
 
-/// 範囲（`scope`。[`Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
+/// 範囲（`scope`。[`crate::css::matcher::Matcher::run`] と同じ）の指定の値を決めて `acc` に足す（`index` には範囲の節の数 ＋ 1 の始まりを
 /// 足す。`kind` は文書か `use` の写しか：[`Scope`]）。
 #[allow(clippy::too_many_arguments, reason = "カスケードの文脈をまとめて渡す")]
 fn cascade_scope<'b>(
@@ -911,7 +912,7 @@ fn cascade_scope<'b>(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &Sheet,
-    matcher: &mut Matcher<'_, 'b>,
+    matcher: &mut Scoped<'_, 'b>,
     scope: Option<(u32, u32, u32)>,
     acc: Acc<'b>,
     kind: Scope,
@@ -2038,9 +2039,11 @@ impl MatchSink for Out<'_, '_> {
         Ok(())
     }
 
-    fn rule(&mut self, rule: u32, spec: u32) -> Result<(), Error> {
+    fn rule(&mut self, rule: u32, spec: u32, near: u32) -> Result<(), Error> {
         let sheet = self.sheet;
         let Some(r) = sheet.rules.as_slice().get(rule as usize) else { return Ok(()) };
+        // 範囲（`@scope`）の規則は、詳細度のあと書いた順の前に近さで比べる（範囲の外の規則は最も遠いとみる）
+        let order = if near == 0 { r.order } else { (sheet.rules.len() as u32).saturating_add(near) };
         // 層のない規則は最も強い。`use` の写しの中では層を見ず、詳細度と順だけで決める（Chrome と同じ）
         let rank = if self.kind != Scope::Doc || r.layer == NONE {
             u32::MAX
@@ -2060,7 +2063,7 @@ impl MatchSink for Out<'_, '_> {
                 tier: if important { TIER_RULE_IMPORTANT } else { TIER_RULE },
                 layer: if important { u32::MAX.saturating_sub(rank) } else { rank },
                 spec,
-                order: r.order,
+                order,
                 idx: k,
             };
             self.board.rule_unsure = self.active.get(rule as usize).copied() == Some(COND_UNKNOWN);

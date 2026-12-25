@@ -7,6 +7,9 @@
 //!   条件は外の条件を `parent` で指す
 //! - 層（`@layer`）は、書いた所ごとの節（名前の 1 段・外の層・条件）として読み、同じ名前の層を [`Layer::canon`] でまとめる。
 //!   順位は条件を照らしたあとに [`Sheet::layer_ranks`] で決める（偽の条件の中で初めて書いた名前は順に入らない）
+//! - 範囲（`@scope`。CSS Cascade 6 §3.5）は、根と限りの選択子の並びを宣言のない規則（[`Region::start`]・[`Region::limit`]）と
+//!   して規則の並びに足し、中の規則の番号の範囲を [`Region`] に書く。照らすのは [`crate::css::scoped`]。範囲のすぐ中の裸の宣言
+//!   は、続くものごとに `:where(:scope)` の規則にする
 //! - `@namespace` は `<style>` ごと。正しい規則（`@charset`・`@import`・`@layer` の文を除く）より前にだけ書ける。`@import`
 //!   は、正しい規則（`@charset`・`@layer` の文を除く）より前にだけ書ける。壊れた規則と知らないアットルールは数えない（Chrome
 //!   と同じ）
@@ -19,9 +22,11 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::decl::{Decl, Item, parse_declarations};
+use crate::css::decl::{Decl, Item, declaration, parse_declarations, starts_declaration};
 use crate::css::lex::{Kind, Lexer, Nest, Token, decode, decode_string, ident_is};
-use crate::css::select::{NONE, NsDecl, NsTable, Tables, ns_of_uri, parse_selector_list};
+use crate::css::select::{
+    NONE, NsDecl, NsTable, Parsed, Selector, Tables, Within, ns_of_uri, parse_selector_list, push_scope_compound,
+};
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, Plain, bytes_cmp, stable_sort_try};
 use crate::report::WarningKind;
@@ -87,6 +92,26 @@ pub(crate) struct Layer {
 
 impl Plain for Layer {}
 
+/// 範囲（`@scope`）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Region {
+    /// 外の範囲（なければ NONE）
+    pub(crate) parent: u32,
+    /// 根の選択子を持つ規則（宣言はなく、外の範囲の規則とみて照らす）。書いていなければ NONE で、根は `owner`
+    pub(crate) start: u32,
+    /// 限りの選択子を持つ規則（宣言はなく、この範囲の規則とみて照らす）。書いていなければ NONE
+    pub(crate) limit: u32,
+    /// `<style>` の親の節
+    pub(crate) owner: u32,
+    /// この範囲の規則（限りの規則と、中の範囲の規則を含む）の番号の範囲
+    pub(crate) rules: Span,
+    /// それらの規則の複合の番号の範囲
+    pub(crate) compounds: Span,
+}
+
+impl Plain for Region {}
+
 /// `@property` で登録した名前（型・初期の値・受け継ぐかは読まない。`var()` が使えば、描く前に断る）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +159,8 @@ pub(crate) struct Sheet {
     pub(crate) ns_names: Frozen<u8>,
     pub(crate) notes: Frozen<Note>,
     pub(crate) registered: Frozen<Registered>,
+    /// 範囲（外の範囲が中の範囲より前。`<style>` の順）
+    pub(crate) regions: Frozen<Region>,
     /// どれかの宣言が値の中で呼んだ関数の印（[`Decl::calls`] を合わせたもの）
     pub(crate) calls: u8,
 }
@@ -156,6 +183,7 @@ impl Sheet {
             self.ns_names.bytes(),
             self.notes.bytes(),
             self.registered.bytes(),
+            self.regions.bytes(),
         ]
         .iter()
         .fold(0u64, |a, &b| a.saturating_add(b))
@@ -286,6 +314,7 @@ pub(crate) struct SheetCounts {
     pub(crate) ns_names: u64,
     pub(crate) notes: u64,
     pub(crate) registered: u64,
+    pub(crate) regions: u64,
 }
 
 /// 規則の並びを作る口（`<style>` を文書の順に足す）。
@@ -303,6 +332,7 @@ pub(crate) struct SheetBuilder<'b> {
     ns_names: MVec<'b, u8>,
     notes: MVec<'b, Note>,
     registered: MVec<'b, Registered>,
+    regions: MVec<'b, Region>,
     order: u32,
     calls: u8,
 }
@@ -316,12 +346,16 @@ enum Step {
     Close,
 }
 
-/// 入れ子の塊（`@media {…}`・`@supports {…}`・`@layer {…}`）。
+/// 入れ子の塊（`@media {…}`・`@supports {…}`・`@layer {…}`・`@scope {…}`）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct Block {
     cond: u32,
     layer: u32,
+    /// いちばん内の範囲（なければ NONE）
+    region: u32,
+    /// 範囲の塊そのものか（すぐ中に裸の宣言を書ける）
+    body: u32,
 }
 
 impl Plain for Block {}
@@ -349,6 +383,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names: MVec::new(budget),
             notes: MVec::new(budget),
             registered: MVec::new(budget),
+            regions: MVec::new(budget),
             order: 0,
             calls: 0,
         }
@@ -375,6 +410,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names: MVec::with_capacity(budget, cap(c.ns_names)?)?,
             notes: MVec::with_capacity(budget, cap(c.notes)?)?,
             registered: MVec::with_capacity(budget, cap(c.registered)?)?,
+            regions: MVec::with_capacity(budget, cap(c.regions)?)?,
             order: 0,
             calls: 0,
         })
@@ -397,11 +433,13 @@ impl<'b> SheetBuilder<'b> {
             ns_names: n(self.ns_names.len()),
             notes: n(self.notes.len()),
             registered: n(self.registered.len()),
+            regions: n(self.regions.len()),
         }
     }
 
-    /// `<style>` 1 つ（`css` は揃えた中身、`media` は `media` 属性の値、`pos` は要素の位置）を足す。
-    pub(crate) fn add(&mut self, css: &[u8], media: Option<&[u8]>, pos: u32) -> Result<(), Error> {
+    /// `<style>` 1 つ（`css` は揃えた中身、`media` は `media` 属性の値、`at` は要素の位置と親の節）を足す。
+    pub(crate) fn add(&mut self, css: &[u8], media: Option<&[u8]>, at: (u32, u32)) -> Result<(), Error> {
+        let (pos, owner) = at;
         // 置き場の中の範囲は u32 で持つ（上限を広げて 4 GiB を超えたら、範囲を切らずに断る）
         let total = self.text.len().saturating_add(css.len()).saturating_add(media.map_or(0, <[u8]>::len));
         if u32::try_from(total).is_err() || u32::try_from(self.tables.names.len().saturating_add(total)).is_err() {
@@ -438,6 +476,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names,
             notes,
             registered,
+            regions,
             order,
             calls,
         } = self;
@@ -445,7 +484,7 @@ impl<'b> SheetBuilder<'b> {
         let budget: &'b Budget<'b> = budget;
         let mut lex = Lexer::over(s, range, budget);
         let mut blocks: MVec<'_, Block> = MVec::new(budget);
-        blocks.push(Block { cond: top, layer: NONE })?;
+        blocks.push(Block { cond: top, layer: NONE, region: NONE, body: 0 })?;
         let mut head = Head { may_import: true, may_namespace: true };
         let mut ctx = Ctx {
             s,
@@ -463,9 +502,12 @@ impl<'b> SheetBuilder<'b> {
             ns_sorted: ns_start,
             notes,
             registered,
+            regions,
             order,
             calls,
             pos,
+            owner,
+            bare: None,
             nest: Nest::new(budget),
         };
         loop {
@@ -473,21 +515,39 @@ impl<'b> SheetBuilder<'b> {
             let t = lex.next()?;
             let Some(&blk) = blocks.last() else { break };
             let nested = blocks.len() > 1;
+            let body = blk.body != 0;
+            if body
+                && t.kind == Kind::Ident
+                && let Some(closed) = ctx.bare_declaration(&mut lex, t)?
+            {
+                if closed {
+                    ctx.close(blk)?;
+                    blocks.pop();
+                }
+                continue;
+            }
             match t.kind {
                 Kind::Whitespace => {}
                 Kind::Eof => break,
+                Kind::Semicolon if body => {}
                 Kind::Cdo | Kind::Cdc if !nested => {}
                 Kind::RBrace if nested => {
+                    ctx.close(blk)?;
                     blocks.pop();
                 }
-                Kind::AtKeyword => match ctx.at_rule(&mut lex, t, blk, nested, &mut head)? {
-                    Step::Open(b) => blocks.push(b)?,
-                    Step::Close => {
-                        blocks.pop();
+                Kind::AtKeyword => {
+                    ctx.end_bare(blk)?;
+                    match ctx.at_rule(&mut lex, t, blk, nested, &mut head)? {
+                        Step::Open(b) => blocks.push(b)?,
+                        Step::Close => {
+                            ctx.close(blk)?;
+                            blocks.pop();
+                        }
+                        Step::Done => {}
                     }
-                    Step::Done => {}
-                },
+                }
                 _ => {
+                    ctx.end_bare(blk)?;
                     let (closed, valid) = ctx.qualified_rule(&mut lex, t, blk, nested)?;
                     // 窓を閉じるのはいちばん外の正しい規則だけ（正しい `@media`・`@supports` は塊を開くときに閉じた。形の壊れた
                     // `@supports` の中の規則は閉じない。CSS の 4 回目のレビュー）
@@ -495,10 +555,15 @@ impl<'b> SheetBuilder<'b> {
                         head = Head { may_import: false, may_namespace: false };
                     }
                     if closed {
+                        ctx.close(blk)?;
                         blocks.pop();
                     }
                 }
             }
+        }
+        // 閉じないまま終わった塊
+        while let Some(blk) = blocks.pop() {
+            ctx.close(blk)?;
         }
         ctx.seal_ns(true)
     }
@@ -521,6 +586,7 @@ impl<'b> SheetBuilder<'b> {
             ns_names: self.ns_names.freeze(),
             notes: self.notes.freeze(),
             registered: self.registered.freeze(),
+            regions: self.regions.freeze(),
             calls: self.calls,
         })
     }
@@ -546,9 +612,14 @@ struct Ctx<'c, 's, 'b> {
     ns_sorted: usize,
     notes: &'c mut MVec<'b, Note>,
     registered: &'c mut MVec<'b, Registered>,
+    regions: &'c mut MVec<'b, Region>,
     order: &'c mut u32,
     calls: &'c mut u8,
     pos: u32,
+    /// `<style>` の親の節
+    owner: u32,
+    /// 範囲のすぐ中で続いている裸の宣言の始まり（`decls` の番号）
+    bare: Option<usize>,
     nest: Nest<'b>,
 }
 
@@ -573,7 +644,6 @@ const KNOWN_AT_RULES: &[&[u8]] = &[
     b"font-feature-values",
     b"font-palette-values",
     b"container",
-    b"scope",
     b"starting-style",
     b"view-transition",
     b"position-try",
@@ -723,9 +793,11 @@ impl<'b> Ctx<'_, '_, 'b> {
         blk: Block,
         nested: bool,
     ) -> Result<(bool, bool), Error> {
-        let (prelude, stop) = self.prelude(lex, first, false, nested)?;
+        let (prelude, stop) = self.prelude(lex, first, blk.body != 0, nested)?;
         match stop.kind {
             Kind::LBrace => {}
+            // 範囲のすぐ中で `;` だけで終わるものは、壊れた宣言（黙って捨てる。規則の中と同じ）
+            Kind::Semicolon => return Ok((false, false)),
             Kind::RBrace => {
                 // 塊の `{` がないまま入れ子の塊が閉じた：規則を捨てる
                 self.note(WarningKind::InvalidSelector)?;
@@ -736,10 +808,8 @@ impl<'b> Ctx<'_, '_, 'b> {
                 return Ok((false, false));
             }
         }
-        self.seal_ns(false)?;
-        let table = rule_ns_table(self.ns.as_slice(), self.ns_start, self.ns_sorted, self.ns_names.as_slice());
-        let sel = parse_selector_list(self.s, prelude, table, self.tables, self.budget)?;
-        let Some(parsed) = sel else {
+        let within = if blk.region == NONE { Within::TOP } else { Within::SCOPE };
+        let Some(parsed) = self.selectors(prelude, within)? else {
             self.note(WarningKind::InvalidSelector)?;
             self.skip_block(lex)?;
             return Ok((false, false));
@@ -761,17 +831,117 @@ impl<'b> Ctx<'_, '_, 'b> {
                 notes.push(Note { href: Span::default(), pos, unread: 0, pad: 0, kind: WarningKind::NestedRule })
             }
         })?;
+        self.push_rule(parsed.first, d0, blk)?;
+        Ok((false, true))
+    }
+
+    /// 選択子の並び `range` をこの `<style>` の名前空間で読む（壊れていれば None）。
+    fn selectors(&mut self, range: Span, within: Within) -> Result<Option<Parsed>, Error> {
+        self.seal_ns(false)?;
+        let table = rule_ns_table(self.ns.as_slice(), self.ns_start, self.ns_sorted, self.ns_names.as_slice());
+        parse_selector_list(self.s, range, within, table, self.tables, self.budget)
+    }
+
+    /// 規則を足す（宣言は `d0` から後ろ）。番号を返す。
+    fn push_rule(&mut self, selector: u32, d0: usize, blk: Block) -> Result<u32, Error> {
         let order = *self.order;
         *self.order = order.saturating_add(1);
+        let id = self.rules.len() as u32;
         self.rules.push(Rule {
-            selector: parsed.first,
+            selector,
             decls: Span::new(d0, self.decls.len()),
             cond: blk.cond,
             layer: blk.layer,
             order,
             pos: self.pos,
         })?;
-        Ok((false, true))
+        Ok(id)
+    }
+
+    /// `@scope` の前置き（`[(根の並び)] [to (限りの並び)]`）を読み、範囲を足す。形か選択子が壊れていれば None（並びは寛容で
+    /// ない）。当てない選択子（`:has()` など）は、根の並びでは捨て、限りの並びにあれば範囲ごと当てない（当てすぎない）。
+    fn region(&mut self, prelude: Span, blk: Block) -> Result<Option<u32>, Error> {
+        let Some((start, limit)) = scope_prelude(self.s, prelude, self.budget)? else { return Ok(None) };
+        let outer = if blk.region == NONE { Within::TOP } else { Within::SCOPE };
+        let mut roots = None;
+        if let Some(range) = start {
+            let Some(p) = self.selectors(range, outer.prelude())? else { return Ok(None) };
+            roots = Some(p);
+        }
+        let from = self.tables.compounds.len();
+        let mut limits = None;
+        if let Some(range) = limit {
+            let Some(p) = self.selectors(range, Within::SCOPE.prelude())? else { return Ok(None) };
+            limits = Some(p);
+        }
+        if roots.is_some_and(|p| p.unsupported) || limits.is_some_and(|p| p.unsupported) {
+            self.note(WarningKind::UnsupportedSelector)?;
+        }
+        let dead = limits.is_some_and(|p| p.unsupported);
+        let d0 = self.decls.len();
+        let start = match roots {
+            None if !dead => NONE,
+            p => {
+                let first = p.filter(|_| !dead).map_or(NONE, |p| p.first);
+                self.push_rule(first, d0, blk)?
+            }
+        };
+        let rules = self.rules.len();
+        let limit = match limits {
+            Some(p) => self.push_rule(p.first, d0, blk)?,
+            None => NONE,
+        };
+        let id = self.regions.len() as u32;
+        self.regions.push(Region {
+            parent: blk.region,
+            start,
+            limit,
+            owner: self.owner,
+            rules: Span::new(rules, rules),
+            compounds: Span::new(from, from),
+        })?;
+        Ok(Some(id))
+    }
+
+    /// 塊 `blk` を閉じる（範囲の塊なら、中の規則と複合の範囲を書く）。
+    fn close(&mut self, blk: Block) -> Result<(), Error> {
+        if blk.body == 0 {
+            return Ok(());
+        }
+        self.end_bare(blk)?;
+        if let Some(r) = self.regions.get_mut(blk.region as usize) {
+            r.rules = Span::new(r.rules.start as usize, self.rules.len());
+            r.compounds = Span::new(r.compounds.start as usize, self.tables.compounds.len());
+        }
+        Ok(())
+    }
+
+    /// 範囲のすぐ中で `name` から始まるものが宣言なら読み、塊を閉じる `}` で止まったかを返す（規則なら読まずに None）。
+    fn bare_declaration(&mut self, lex: &mut Lexer<'_, '_>, name: Token) -> Result<Option<bool>, Error> {
+        if !starts_declaration(*lex, self.s, &name, &mut self.nest)? {
+            return Ok(None);
+        }
+        self.bare.get_or_insert(self.decls.len());
+        let decls = &mut *self.decls;
+        let calls = &mut *self.calls;
+        let end = declaration(lex, self.s, name, true, &mut self.nest, &mut |it| match it {
+            Item::Decl(d) => {
+                *calls |= d.calls;
+                decls.push(d)
+            }
+            Item::Nested => Ok(()),
+        })?;
+        Ok(Some(end.is_some_and(|t| t.kind == Kind::RBrace)))
+    }
+
+    /// 続いていた裸の宣言を `:where(:scope)` の規則にする。
+    fn end_bare(&mut self, blk: Block) -> Result<(), Error> {
+        let Some(d0) = self.bare.take() else { return Ok(()) };
+        let subject = push_scope_compound(self.tables)?;
+        let id = self.tables.selectors.len() as u32;
+        self.tables.selectors.push(Selector { subject, next: NONE, spec: 0, pad: 0 })?;
+        self.push_rule(id, d0, blk)?;
+        Ok(())
     }
 
     /// アットルール。中に規則を読む塊を開いたら、その塊を返す。
@@ -822,7 +992,19 @@ impl<'b> Ctx<'_, '_, 'b> {
             self.seal_ns(true)?;
             let ns = self.ns_range();
             self.conds.push(Cond { text: prelude, parent: blk.cond, ns, kind, pad: [0; 3] })?;
-            return Ok(Step::Open(Block { cond: id, layer: blk.layer }));
+            return Ok(Step::Open(Block { cond: id, body: 0, ..blk }));
+        }
+        if is(b"scope") && block {
+            let Some(region) = self.region(prelude, blk)? else {
+                // 前置きの壊れた `@scope` は規則ごと捨て、`@import`・`@namespace` を閉じない（Chrome と同じ）
+                self.note(WarningKind::AtRule)?;
+                self.skip_block(lex)?;
+                return Ok(Step::Done);
+            };
+            if !nested {
+                *head = closed;
+            }
+            return Ok(Step::Open(Block { region, body: 1, ..blk }));
         }
         if is(b"layer") {
             let names = self.layer_names(prelude)?;
@@ -836,7 +1018,7 @@ impl<'b> Ctx<'_, '_, 'b> {
                     } else {
                         self.register(blk, list.segs.as_slice())?
                     };
-                    return Ok(Step::Open(Block { cond: blk.cond, layer }));
+                    return Ok(Step::Open(Block { layer, body: 0, ..blk }));
                 }
                 (Some(list), false) if !list.segs.is_empty() => {
                     // `@layer` の文は `@import`・`@namespace` の前に書ける
@@ -1007,7 +1189,7 @@ impl<'b> Ctx<'_, '_, 'b> {
             self.conds.push(Cond { text: media, parent: cond, ns: self.ns_range(), kind: COND_MEDIA, pad: [0; 3] })?;
             cond = id;
         }
-        let at = Block { cond, layer: blk.layer };
+        let at = Block { cond, ..blk };
         match name {
             None => {
                 self.anonymous(at)?;
@@ -1179,6 +1361,41 @@ fn namespace_prelude(s: &[u8], prelude: Span, budget: &Budget<'_>) -> Result<Opt
                 }
             }
             Kind::Eof => return Ok(uri.map(|u| (prefix, u))),
+            _ => return Ok(None),
+        }
+    }
+}
+
+/// `@scope` の前置き `[(根)] [to (限り)]` のかっこの中の範囲（書いていなければ None）。形が違えば None。
+fn scope_prelude(
+    s: &[u8],
+    prelude: Span,
+    budget: &Budget<'_>,
+) -> Result<Option<(Option<Span>, Option<Span>)>, Error> {
+    let mut lex = Lexer::over(s, prelude, budget_ref(budget));
+    let mut nest = Nest::new(budget_ref(budget));
+    let mut out = (None, None);
+    // `to` を読んだか
+    let mut to = false;
+    loop {
+        let t = lex.next()?;
+        match t.kind {
+            Kind::Whitespace => {}
+            Kind::Eof => return Ok((!to || out.1.is_some()).then_some(out)),
+            Kind::Ident if !to && ident_is(s, t.inner, t.escaped, b"to") => to = true,
+            Kind::LParen if if to { out.1.is_none() } else { out.0.is_none() } => {
+                nest.clear();
+                nest.feed(&t)?;
+                let start = t.span.end;
+                let end = loop {
+                    let u = lex.next()?;
+                    if u.kind == Kind::Eof || nest.feed(&u)? {
+                        break u.span.start;
+                    }
+                };
+                let range = Some(Span { start, end });
+                if to { out.1 = range } else { out.0 = range }
+            }
             _ => return Ok(None),
         }
     }

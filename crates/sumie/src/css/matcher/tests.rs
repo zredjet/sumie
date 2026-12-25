@@ -37,7 +37,7 @@ impl MatchSink for Collect<'_> {
         Ok(())
     }
 
-    fn rule(&mut self, rule: u32, _spec: u32) -> Result<(), Error> {
+    fn rule(&mut self, rule: u32, _spec: u32, _near: u32) -> Result<(), Error> {
         self.out.last_mut().unwrap().1.push(rule);
         Ok(())
     }
@@ -52,7 +52,7 @@ fn run(svg: &str, css: &str) -> Vec<(String, Vec<u32>)> {
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b1, Stage::Parse).unwrap();
     let b2 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut sb = SheetBuilder::new(&b2);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let active = vec![1u8; sheet.rules.len()];
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
@@ -207,7 +207,7 @@ fn work_covers_compounds_and_attributes() {
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b1, Stage::Parse).unwrap();
     let b2 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut sb = SheetBuilder::new(&b2);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let active = vec![1u8; sheet.rules.len()];
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
@@ -247,7 +247,7 @@ fn key_index_keeps_class_rules_cheap() {
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let active = vec![1u8; sheet.rules.len()];
     let b3 = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
@@ -303,7 +303,7 @@ impl MatchSink for Pairs {
         Ok(())
     }
 
-    fn rule(&mut self, rule: u32, spec: u32) -> Result<(), Error> {
+    fn rule(&mut self, rule: u32, spec: u32, _near: u32) -> Result<(), Error> {
         self.out.last_mut().unwrap().1.push((rule, spec));
         Ok(())
     }
@@ -436,7 +436,7 @@ fn pairs(svg: &str, css: &str, index: bool) -> Vec<(u32, Vec<(u32, u32)>)> {
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let active = vec![1u8; sheet.rules.len()];
     let mut c = Pairs { out: Vec::new() };
@@ -474,7 +474,7 @@ fn match_work(svg: &str, css: &str, active_rule: u8) -> u64 {
     let counts = crate::xml::count(input, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let doc = crate::xml::build(input, &counts, &Limits::DEFAULT, &b, Stage::Parse).unwrap();
     let mut sb = SheetBuilder::new(&b);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sheet = sb.finish().unwrap();
     let active = vec![active_rule; sheet.rules.len()];
     let mb = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);

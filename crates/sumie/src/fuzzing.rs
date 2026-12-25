@@ -661,8 +661,9 @@ impl crate::css::matcher::MatchSink for MatchDigest {
         Ok(())
     }
 
-    fn rule(&mut self, rule: u32, spec: u32) -> Result<(), Error> {
+    fn rule(&mut self, rule: u32, spec: u32, near: u32) -> Result<(), Error> {
         self.mix(u64::from(rule) | (u64::from(spec) << 32));
+        self.mix(u64::from(near));
         Ok(())
     }
 }
@@ -675,7 +676,7 @@ fn index_matches_unindexed(svg: &[u8], css: &[u8]) -> bool {
     let Ok(counts) = crate::xml::count(svg, &limits, &budget, Stage::Parse) else { return true };
     let Ok(doc) = crate::xml::build(svg, &counts, &limits, &budget, Stage::Parse) else { return true };
     let mut sb = crate::css::sheet::SheetBuilder::new(&budget);
-    if sb.add(css, None, 0).is_err() {
+    if sb.add(css, None, (0, 0)).is_err() {
         return true;
     }
     let Ok(sheet) = sb.finish() else { return true };

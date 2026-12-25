@@ -10,6 +10,9 @@
 //! - `:has()`・`:nth-child(… of S)` は中まで確かめて読むが当てず、それを含むいちばん外の選択子を捨てる（[`Parsed::unsupported`]。
 //!   当てないものを `:not()` で裏返して当てすぎないため）
 //! - 既定の名前空間（`@namespace` の接頭辞なし）は、型と `*` と、型のない複合（`:is()` などの中の右端の複合を除く）に効く
+//! - `@scope` の中の規則（[`Within::SCOPE`]）では `:scope` と `&` が範囲の根を指し（[`S_SCOPE`]）、選択子の頭に結合子を書ける。
+//!   どちらも書いていないか、結合子で始まる選択子は、頭に `:where(:scope)` を付けたものと同じ（CSS Cascade 6 §3.5）。`@scope`
+//!   の外の `:scope` と `&` は文書の根（Chrome と同じ）
 //! - 再帰しない（入れ子の並びは明示の積み上げ）
 
 use crate::budget::Budget;
@@ -56,6 +59,8 @@ pub(crate) const S_NOT: u8 = 18;
 pub(crate) const S_IS: u8 = 19;
 pub(crate) const S_LANG: u8 = 20;
 pub(crate) const S_NEVER: u8 = 21;
+/// `@scope` の範囲の根（`:scope`・`&`）
+pub(crate) const S_SCOPE: u8 = 22;
 
 /// 属性のセレクタの比べ方。
 pub(crate) const OP_EXISTS: u8 = 0;
@@ -449,6 +454,10 @@ struct Frame {
     compound: bool,
     /// 関数の擬似の引数の並び（閉じても単純な選択子を足さない）：0 でない、1 ちょうど 1 つ、2 は 1 つ以上
     arg: u8,
+    /// 読んでいる選択子（入れ子の並びなら並びの全部）に `:scope` か `&` がある
+    scope: bool,
+    /// 読んでいる選択子のいちばん左の複合（まだなければ NONE）
+    leftmost: u32,
 }
 
 impl Frame {
@@ -482,6 +491,8 @@ impl Frame {
             webkit_any: false,
             compound: false,
             arg: 0,
+            scope: false,
+            leftmost: NONE,
         }
     }
 
@@ -502,6 +513,7 @@ struct Cursor<'l, 'a, 'b> {
     lex: &'l mut Lexer<'a, 'b>,
     peeked: Option<Token>,
     nest: Nest<'b>,
+    within: Within,
 }
 
 impl Cursor<'_, '_, '_> {
@@ -584,28 +596,69 @@ pub(crate) struct Parsed {
     pub(crate) webkit: bool,
 }
 
+/// 選択子の並びを書いた所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Within {
+    /// `@scope` の中（`:scope`・`&` は範囲の根で、頭の結合子を書ける）
+    scope: bool,
+    /// `@scope` の前置き（擬似要素を書けない）
+    prelude: bool,
+}
+
+impl Within {
+    /// いちばん外の規則。
+    pub(crate) const TOP: Within = Within { scope: false, prelude: false };
+    /// `@scope` の中の規則。
+    pub(crate) const SCOPE: Within = Within { scope: true, prelude: false };
+
+    /// ここに書いた `@scope` の前置き。
+    pub(crate) const fn prelude(self) -> Within {
+        Within { prelude: true, ..self }
+    }
+}
+
 /// 選択子の並び `range` を読む（壊れていれば None。表に足した分は捨てずに残る）。並びの選択子は `next` でつなぐ。
 pub(crate) fn parse_selector_list(
     s: &[u8],
     range: Span,
+    within: Within,
     ns: NsTable<'_>,
     t: &mut Tables<'_>,
     budget: &Budget<'_>,
 ) -> Result<Option<Parsed>, Error> {
-    match parse_list(s, range, ns, t, budget) {
+    match parse_list(s, range, within, ns, t, budget) {
         Ok(p) => Ok(Some(p)),
         Err(Fail::Bad) => Ok(None),
         Err(Fail::Stop(e)) => Err(e),
     }
 }
 
-fn parse_list(s: &[u8], range: Span, ns: NsTable<'_>, t: &mut Tables<'_>, budget: &Budget<'_>) -> R<Parsed> {
+/// `:where(:scope)` だけの複合（既定の名前空間は効かない）を表に足す。
+pub(crate) fn push_scope_compound(t: &mut Tables<'_>) -> Result<u32, Error> {
+    let first = t.push_simple(Simple::new(S_SCOPE))?;
+    let id = t.compounds.len() as u32;
+    t.compounds.push(Compound { first, prev: NONE, comb: COMB_NONE, ns: NS_ANY, pad: [0; 2] })?;
+    Ok(id)
+}
+
+fn parse_list(
+    s: &[u8],
+    range: Span,
+    within: Within,
+    ns: NsTable<'_>,
+    t: &mut Tables<'_>,
+    budget: &Budget<'_>,
+) -> R<Parsed> {
     let budget = budget_ref(budget);
     let default_ns = ns.default_ns();
     let mut lex = Lexer::over(s, range, budget);
-    let mut cur = Cursor { lex: &mut lex, peeked: None, nest: Nest::new(budget) };
+    let mut cur = Cursor { lex: &mut lex, peeked: None, nest: Nest::new(budget), within };
     let mut frames: MVec<'_, Frame> = MVec::new(budget);
-    frames.push(Frame::new(S_NEVER, true, false, false, false))?;
+    let mut top = Frame::new(S_NEVER, true, false, false, false);
+    top.relative = within.scope;
+    frames.push(top)?;
+    // 頭に付ける `:where(:scope)`（左の複合は右の複合より番号が小さい）
+    let implied = if within.scope { push_scope_compound(t)? } else { NONE };
     cur.skip_ws()?;
     let mut dropped = false;
     loop {
@@ -628,7 +681,7 @@ fn parse_list(s: &[u8], range: Span, ns: NsTable<'_>, t: &mut Tables<'_>, budget
             if tok.kind == Kind::RParen && f.top {
                 f.broken = true;
             }
-            end_selector(&mut f, t, default_ns)?;
+            end_selector(&mut f, t, default_ns, implied)?;
             if let Some(x) = frames.last_mut() {
                 *x = f;
             }
@@ -722,6 +775,7 @@ fn close_list(f: &Frame, t: &mut Tables<'_>, p: Option<&mut Frame>) -> R<()> {
     if f.any_unsupported {
         p.unsupported = true;
     }
+    p.scope |= f.scope;
     if f.webkit_any && f.count == 0 {
         p.broken = true;
         return Ok(());
@@ -743,8 +797,9 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
-/// 読んでいる選択子を終え、並びにつなぐ（壊れていれば捨てる。いちばん外の当てない選択子はつながない）。
-fn end_selector(f: &mut Frame, t: &mut Tables<'_>, default_ns: u8) -> R<()> {
+/// 読んでいる選択子を終え、並びにつなぐ（壊れていれば捨てる。いちばん外の当てない選択子はつながない）。`implied` は、いちばん
+/// 外の選択子が `:scope`・`&` を書いていないか、結合子で始まるときに頭に付ける複合（`@scope` の外なら NONE）。
+fn end_selector(f: &mut Frame, t: &mut Tables<'_>, default_ns: u8, implied: u32) -> R<()> {
     if f.broken {
         return Ok(());
     }
@@ -755,6 +810,14 @@ fn end_selector(f: &mut Frame, t: &mut Tables<'_>, default_ns: u8) -> R<()> {
     }
     // 右端の複合：入れ子の並びの中では既定の名前空間が効かない（Selectors 4 の `:is()` などの決まり。ADR-73 (8)）
     let c = push_compound(f, t, if f.top { default_ns } else { NS_ANY })?;
+    if f.top
+        && implied != NONE
+        && let Some(x) = t.compounds.get_mut(f.leftmost as usize)
+        && (!f.scope || x.comb != COMB_NONE)
+    {
+        x.prev = implied;
+        x.comb = if x.comb == COMB_NONE { COMB_DESC } else { x.comb };
+    }
     f.count = f.count.saturating_add(1);
     if f.unsupported {
         f.any_unsupported = true;
@@ -788,6 +851,9 @@ fn reset_selector(f: Option<&mut Frame>) {
         f.has_type = false;
         f.pe = PE_NONE;
         f.broken = false;
+        f.leftmost = NONE;
+        // 入れ子の並びでは、並びの全部で見る
+        f.scope &= !f.top;
     }
 }
 
@@ -803,6 +869,9 @@ fn push_compound(f: &mut Frame, t: &mut Tables<'_>, implied: u8) -> R<u32> {
         pad: [0; 2],
     })?;
     f.prev_compound = id;
+    if f.leftmost == NONE {
+        f.leftmost = id;
+    }
     f.first_simple = NONE;
     f.last_simple = NONE;
     f.compound_empty = true;
@@ -929,6 +998,11 @@ fn step(
             }
             f.spec.b = f.spec.b.saturating_add(1);
             add_simple(f, t, x, false)
+        }
+        Kind::Delim if tok.is_delim(b'&') => {
+            // 入れ子の親の選択子：規則の入れ子は読まないので、範囲の根（なければ文書の根）。詳細度は 0
+            f.scope = true;
+            add_simple(f, t, Simple::new(if cur.within.scope { S_SCOPE } else { S_ROOT }), false)
         }
         Kind::LBracket => {
             let x = attribute(cur, s, t, ns)?;
@@ -1071,7 +1145,7 @@ fn pseudo(
             },
             _ => (false, false),
         };
-        if !known || !f.top {
+        if !known || !f.top || cur.within.prelude {
             return Err(invalid());
         }
         if !listed {
@@ -1148,7 +1222,10 @@ fn pseudo(
                 S_LAST_OF_TYPE
             } else if is(b"only-of-type") {
                 S_ONLY_OF_TYPE
-            } else if is(b"root") || is(b"scope") {
+            } else if is(b"scope") {
+                f.scope = true;
+                if cur.within.scope { S_SCOPE } else { S_ROOT }
+            } else if is(b"root") {
                 S_ROOT
             } else if is(b"empty") {
                 S_EMPTY

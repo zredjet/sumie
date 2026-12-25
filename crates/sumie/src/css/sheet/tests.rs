@@ -38,13 +38,13 @@ fn sheet(sheets: &[(&str, Option<&str>)]) -> Sheet {
     // 数える段と同じに伸ばしながら読み、測った量で読み直して同じになることも確かめる
     let mut a = SheetBuilder::new(&budget);
     for (k, (css, media)) in sheets.iter().enumerate() {
-        a.add(css.as_bytes(), media.map(str::as_bytes), k as u32 * 100).unwrap();
+        a.add(css.as_bytes(), media.map(str::as_bytes), (k as u32 * 100, 0)).unwrap();
     }
     let counts = a.counts();
     let budget2 = Box::leak(Box::new(Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never)));
     let mut b = SheetBuilder::with_counts(budget2, &counts).unwrap();
     for (k, (css, media)) in sheets.iter().enumerate() {
-        b.add(css.as_bytes(), media.map(str::as_bytes), k as u32 * 100).unwrap();
+        b.add(css.as_bytes(), media.map(str::as_bytes), (k as u32 * 100, 0)).unwrap();
     }
     assert_eq!(b.counts(), counts);
     let sh = b.finish().unwrap();
@@ -210,7 +210,7 @@ fn all_three_byte_sequences() {
                 let css = [x, y, z, b'{', x, y, z];
                 let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
                 let mut a = SheetBuilder::new(&budget);
-                a.add(&css, None, 0).unwrap();
+                a.add(&css, None, (0, 0)).unwrap();
                 a.finish().unwrap();
             }
         }
@@ -253,7 +253,7 @@ fn layer_names() {
     let many: String = format!("@layer {};", (0..30000).map(|i| format!("a{i}")).collect::<Vec<_>>().join(","));
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut b = SheetBuilder::new(&budget);
-    b.add(many.as_bytes(), None, 0).unwrap();
+    b.add(many.as_bytes(), None, (0, 0)).unwrap();
     let sh = b.finish().unwrap();
     let all: Vec<u8> = Vec::new();
     sh.layer_ranks(&all, &budget).unwrap();
@@ -323,7 +323,7 @@ fn layer_statements_and_many_namespaces() {
         (0..20_000).map(|i| format!("@namespace p{i} url(urn:{i});")).collect::<String>() + "p19999|rect {}";
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut b = SheetBuilder::new(&budget);
-    b.add(many.as_bytes(), None, 0).unwrap();
+    b.add(many.as_bytes(), None, (0, 0)).unwrap();
     let sh = b.finish().unwrap();
     assert_eq!(sh.rules.len(), 1);
     assert!(budget.work() < 100_000_000, "{}", budget.work());
@@ -335,11 +335,11 @@ fn namespace_counts_cover_the_peak() {
     let css: String = (0..50).map(|i| format!("@namespace p url(urn:{i}); ")).collect();
     let b = Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &crate::cancel::Never);
     let mut sb = SheetBuilder::new(&b);
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let c = sb.counts();
     assert!(c.ns >= 50, "{}", c.ns);
     let mut sb = SheetBuilder::with_counts(&b, &c).unwrap();
-    sb.add(css.as_bytes(), None, 0).unwrap();
+    sb.add(css.as_bytes(), None, (0, 0)).unwrap();
     let sh = sb.finish().unwrap();
     assert_eq!(sh.ns.len(), 1);
 }
@@ -352,7 +352,7 @@ fn namespace_alternation_is_bounded() {
         let css: String = (0..n).map(|i| format!("@namespace p{i} url(urn:{i});{other}")).collect();
         let b = Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &crate::cancel::Never);
         let mut sb = SheetBuilder::new(&b);
-        sb.add(css.as_bytes(), None, 0).unwrap();
+        sb.add(css.as_bytes(), None, (0, 0)).unwrap();
         let _ = sb.finish().unwrap();
         b.work()
     };
