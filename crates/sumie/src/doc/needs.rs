@@ -170,7 +170,7 @@ fn needs_into(
         }
         let local = n.local.of(input);
         if flags.is_empty() {
-            budget.unpaid(cost::display_looks(styles.of(i).len()))?;
+            budget.unpaid(cost::display_looks(styles.of(i).len()).saturating_add(cost::HIDDEN_LOOK))?;
         }
         // filter の直下の fe…（filter の並びの辺で入った filter の子）には、自分の条件と display が効かない（Chrome は display:
         // none・条件が偽の feImage も描く。M4 の単位 C3 の 1 回目のレビュー。木の型紙も fe… の条件を照らさない：ADR-201 (3)）
@@ -360,7 +360,7 @@ fn shadow_flags<'b>(
     // 指定の値から探す手間は、写しのある文書だけ払う（ほかの文書の見積もりには入れていないので、中止の印だけを見る）
     let look = |specs: &[Specified]| {
         let units = cost::display_looks(specs.len());
-        if styles.shadow.copied { budget.spend(units) } else { budget.unpaid(units) }
+        if styles.shadow.copied { budget.spend(units) } else { budget.unpaid(units.saturating_add(cost::HIDDEN_LOOK)) }
     };
     let mut sweep = Sweep::new(budget);
     for i in 0..n {

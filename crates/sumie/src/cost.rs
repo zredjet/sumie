@@ -260,8 +260,14 @@ pub(crate) const fn ceil_log2(n: u64) -> u64 {
     if n <= 1 { 0 } else { u64::BITS.saturating_sub(n.saturating_sub(1).leading_zeros()) as u64 }
 }
 
+/// 要素 1 つの計算した値を作って写す手間（たどりの見積もりには入れていない）。
+pub(crate) const COMPUTED: u64 = 192;
+
 /// 節を含む影の根 1 つを見る手間（根の範囲・指定の値の位置・親の受け継ぐ値を引く分）。
 pub(crate) const CONTEXT_LOOK: u64 = 12;
+
+/// 節 1 つが隠れるかを決める手間（要るもののたどりの見積もりには入れていない）。
+pub(crate) const HIDDEN_LOOK: u64 = 24;
 
 /// 節の `specs` 個の指定の値から、`display` と `content-visibility` を 2 分で 2 度ずつ探す手間。
 pub(crate) const fn display_looks(specs: usize) -> u64 {

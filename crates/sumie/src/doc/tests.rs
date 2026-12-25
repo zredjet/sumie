@@ -146,11 +146,8 @@ fn estimate_is_exact_and_cancel_is_prompt() {
     }
 }
 
-/// 入れ子の祖先をみな `use` で指すと、1 つの節を含む影の根は深さの数になる。根ごとの仕事は見積もりに入れていないが、中止の
-/// 印は、その仕事の分だけ多く読む（単位 V の 3 回目のレビュー）。
-#[test]
-fn many_shadow_contexts_are_polled() {
-    use crate::budget::CANCEL_INTERVAL as CI;
+/// 中止の印を読む間（[`crate::budget::CANCEL_INTERVAL`]）と、`estimate_parse` の手間・印を読んだ回数。
+fn polled(svg: &str) -> (u64, u64, u64) {
     use std::sync::atomic::{AtomicU64, Ordering};
     struct Count(AtomicU64);
     impl Cancel for Count {
@@ -159,6 +156,24 @@ fn many_shadow_contexts_are_polled() {
             false
         }
     }
+    let polls = Count(AtomicU64::new(0));
+    let e = estimate_parse(svg.as_bytes(), &ParseOptions::DEFAULT, &polls).unwrap();
+    (crate::budget::CANCEL_INTERVAL, e.work, polls.0.load(Ordering::Relaxed))
+}
+
+/// 要るもののたどりは、宣言のない節の仕事の分も中止の印を多く読む（単位 V の 4 回目のレビュー）。
+#[test]
+fn many_plain_nodes_are_polled() {
+    let count = 40_000u64;
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", "<g/>".repeat(count as usize));
+    let (ci, work, n) = polled(&svg);
+    assert!(n >= (work + count * cost::HIDDEN_LOOK) / ci, "{n} 回、手間 {work}");
+}
+
+/// 入れ子の祖先をみな `use` で指すと、1 つの節を含む影の根は深さの数になる。根ごとの仕事は見積もりに入れていないが、中止の
+/// 印は、その仕事の分だけ多く読む（単位 V の 3 回目のレビュー）。
+#[test]
+fn many_shadow_contexts_are_polled() {
     let (depth, leaves) = (300u64, 2_000u64);
     let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><style>x > y { fill: red }</style><defs>"#);
     (0..depth).for_each(|k| svg.push_str(&format!(r#"<g id="a{k}">"#)));
@@ -167,12 +182,10 @@ fn many_shadow_contexts_are_polled() {
     svg.push_str("</defs>");
     (0..depth).for_each(|k| svg.push_str(&format!(r##"<use href="#a{k}"/>"##)));
     svg.push_str("</svg>");
-    let polls = Count(AtomicU64::new(0));
-    let e = estimate_parse(svg.as_bytes(), &ParseOptions::DEFAULT, &polls).unwrap();
-    // 節と根の組を回る輪は、参照・指定の値・重みで 4 つより多い
-    let looks = depth * leaves * cost::CONTEXT_LOOK * 4;
-    let n = polls.0.load(Ordering::Relaxed);
-    assert!(n >= (e.work + looks) / CI, "{n} 回、手間 {} ＋ {looks}", e.work);
+    let (ci, work, n) = polled(&svg);
+    // 節と根の組を回る輪の数（どの輪も、払わない分だけ印を多く読む）
+    let looks = depth * leaves * cost::CONTEXT_LOOK;
+    assert_eq!((n * ci - work) / looks, 6, "{n} 回、手間 {work}");
 }
 
 /// `@media` を照らす大きさは FR-OUT-01 の属性の規則（% は viewBox に対する割合、片方は縦横の比で補う、em は既定の文字の

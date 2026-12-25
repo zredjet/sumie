@@ -924,6 +924,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     fn computed_of(&self, top: &Frame, next: u32, base: &Base) -> Result<Computed, Error> {
         // use の中身は影の木の指定の値（ADR-114 (8)）
         let specs = self.d.styles.of_in(top.shadow, next);
+        self.budget.unpaid(cost::COMPUTED)?;
         let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, base, self.budget);
         if let Ok(c) = &mut comp
             && self.opts.build

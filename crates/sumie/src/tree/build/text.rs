@@ -169,6 +169,8 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
         placed = placed.saturating_add(steps).saturating_add(placing);
         // 塗りと線は続きごとに解く（id の長さ・escape・参照の辺の数だけ手間が掛かる）ので、同じに解いて払う
         for part in parts {
+            // 続きの分（`placing`）は budget に払っていない
+            budget.unpaid(cost::TEXT_PART)?;
             if let Some(inner) = drawn_part(item, made.flow, part) {
                 part_paints(d, &inner, budget)?;
             }
