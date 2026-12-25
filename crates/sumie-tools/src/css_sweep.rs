@@ -506,11 +506,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     crate::corpus::check_args(args, &["--out"], &[], 0)?;
     let ws = workspace_root();
     let out_dir = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| ws.join("local/css-sweep"));
-    let work = out_dir.join("work");
     let chrome = Chrome::find()?;
     // 起こせないなら、前の回の出力を消さない
     chrome.guard.check(1)?;
-    crate::compare::keep_shots(&out_dir.join("svg"), "-chrome.png")?;
+    let shots = crate::compare_sumie::shots(&ws);
+    let out_dir = crate::compare::out_folder(&out_dir, "svg", "-chrome.png", &shots)?;
+    let work = out_dir.join("work");
     let _ = std::fs::remove_dir_all(out_dir.join("svg"));
     std::fs::create_dir_all(out_dir.join("svg")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;

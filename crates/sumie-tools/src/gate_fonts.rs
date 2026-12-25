@@ -8,11 +8,14 @@
 //! - システムの書体（`--fonts system`。集まり X2）：Kura と同じフォルダと順と総称の割り当て。Chrome へは
 //!   `antialiased`（字の太らせを切る。A8）と、総称と既定の書体だけを注ぎ込む。それより先の代わりの書体は Chrome が選ぶ
 //!
-//! 絵を撮った写しは DOM でも測り、Chrome が本当に使った書体を報告に書く（[`Used`]）：渡した書体で描けるはずの文をほかの書体で
-//! 描いていたら誤り、resvg と違う書体になったら要約に並べる。
+//! 絵を撮るとき（[`GateFonts::shoot`]）は DOM でも測り、Chrome が本当に使った書体を報告に書く（[`Used`]）：渡した書体で描けるはずの文を
+//! ほかの書体で描いていたら誤り、resvg と違う書体になったら要約に並べる。関門（`compare-sumie`）は撮らず、撮影済みの絵と、そのときの
+//! 書体の記録を使う。
 //!
-//! 渡したもの（書体のバイト列と順・割り当て・注ぎ込む CSS）と機械の様子から印（[`GateFonts::mark`]）を作り、報告と写しの鍵に
-//! 入れる：書体が 1 つでも違えば、前の回の絵も合否も使わない。
+//! 渡したもの（書体のバイト列と順・割り当て・注ぎ込む CSS）から印（[`GateFonts::mark`]）を作り、報告と写しの鍵に入れる：書体が
+//! 1 つでも違えば、前の回の絵も数も使わない。システムの書体の関門だけは、印に機械の様子（[`machine`]）も入れる。試験の書体の関門の印には
+//! 入れない：sumie と resvg は渡した書体だけで描き、Chrome の絵は撮ったときのものを使い続けるので、macOS を更新しても比べられる
+//! （ADR-268 (4)）。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +33,13 @@ const TEST_GENERIC: [(&str, &str); 5] = [
     ("fantasy", "Sedgwick Ave Display"),
     ("monospace", "Noto Mono"),
 ];
+
+/// 試験の書体の印に機械の様子を入れていた前の印と、いまの印の組（いま・前）。撮り直せない絵（`local/compare/sumie-m5-p2-1`。
+/// macOS 26.7（25G229）で撮った）を、機械の様子が変わっても使うため。書体か注ぎ込み方が変われば「いま」の側が変わり、使われなくなる。
+const OLD_MARKS: [(&str, &str); 1] = [(TEST_MARK, "b8b0ff58fd2eb573")];
+
+/// 試験の書体（`tests/fonts/resvg`）の印。
+pub const TEST_MARK: &str = "125d07f90a277894";
 
 /// Chrome が使った書体（PostScript の名前。名前の順）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -178,10 +188,10 @@ impl GateFonts {
             }
         }
         let inject = Inject { faces, system: Vec::new(), antialiased: true, generics, fallback, only_faces: !system };
-        let mark = mark(&files, &inject, &machine());
+        let mark = mark(&files, &inject, &machine_part(system));
         let what = if system { "システムの書体" } else { "試験の書体" };
         let about = format!(
-            "{what} {} ファイル（macOS {}）・既定の書体 {default_family}・印 {mark}",
+            "{what} {} ファイル（この回の機械は macOS {}）・既定の書体 {default_family}・印 {mark}",
             files.len(),
             os_version()
         );
@@ -189,6 +199,11 @@ impl GateFonts {
         let sumie =
             SumieFonts::load(&files, system).map_err(|e| format!("--fonts：sumie が集まりを作れない：{e:?}"))?;
         Ok(GateFonts { mark, about, resvg, inject, sumie })
+    }
+
+    /// 写しに書いた印 `mark` が、この書体の印か。
+    pub fn same_mark(&self, mark: &str) -> bool {
+        mark == self.mark || OLD_MARKS.iter().any(|(now, old)| *now == self.mark && *old == mark)
     }
 
     /// sumie に渡すもの。
@@ -288,7 +303,12 @@ fn read_files(dirs: &[PathBuf]) -> Result<Vec<FontFile>, String> {
         .collect()
 }
 
-/// 印：書体のバイト列と順・注ぎ込む中身と割り当て・機械の様子。渡した書体の置き場所（道）は入れない。
+/// 印に入れる機械の様子（システムの書体の関門だけ。試験の書体なら空）。
+fn machine_part(system: bool) -> String {
+    if system { machine() } else { String::new() }
+}
+
+/// 印：書体のバイト列と順・注ぎ込む中身と割り当て・[`machine_part`]。渡した書体の置き場所（道）は入れない。
 fn mark(files: &[FontFile], inject: &Inject, machine: &str) -> String {
     let mut h = blake3::Hasher::new();
     for (_, b) in files {
@@ -352,6 +372,20 @@ mod tests {
         assert_ne!(base, super::mark(&[file("a", b"1"), file("b", b"2")], &inject, "n"), "機械の様子に依る");
         let serif = Inject { fallback: vec!["Times".into()], ..inject.clone() };
         assert_ne!(base, mark(&[file("a", b"1"), file("b", b"2")], &serif), "既定の書体に依る");
+    }
+
+    /// 撮り直せない文字の絵を使い続ける（ADR-268 (4)）：試験の書体の印は機械の様子に依らず、前の印の写しも受ける。書体か注ぎ込み方を
+    /// 変えてここが落ちたら、前の絵はもう同じ条件の絵でない（印を書き直して通さず、絵をどうするかを決める）。
+    #[test]
+    fn old_text_shots_stay_usable() {
+        let dir = crate::corpus::workspace_root().join("tests/fonts/resvg");
+        let gate = GateFonts::parse(&dir.display().to_string()).unwrap().unwrap();
+        assert_eq!(gate.mark, TEST_MARK);
+        assert!(gate.same_mark(&gate.mark) && gate.same_mark(OLD_MARKS[0].1));
+        assert!(!gate.same_mark("0123456789abcdef"));
+        let other = GateFonts { mark: "ほかの書体".into(), ..gate };
+        assert!(!other.same_mark(OLD_MARKS[0].1), "書体が変われば、前の絵を使わない");
+        assert!(machine_part(false).is_empty() && !machine_part(true).is_empty());
     }
 
     /// どの名前にも当たらない字は、sumie でも Chrome への注ぎ込みと同じ「指定がないときの書体」で描く（集まりの初めの書体でなく）。

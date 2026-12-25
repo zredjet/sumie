@@ -1098,6 +1098,18 @@ mod tests {
             }
         }
         assert!(seen > 100, "見たファイルが少なすぎる：{seen}");
+        // 照合の関門は、撮影済みの絵だけを使う（ADR-267 (2)）
+        let src = root.join("crates/sumie-tools/src");
+        let gate = std::fs::read_dir(src.join("compare_sumie")).unwrap().map(|e| e.unwrap().path());
+        let gate = gate.filter(|f| f.extension().is_some_and(|e| e == "rs"));
+        for f in gate.chain([src.join("compare_sumie.rs")]) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for l in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for word in ["Chrome::", "&Chrome", "shoot(", "chrome_dom", "compare::run", "launch::Guard"] {
+                    assert!(!l.contains(word), "関門が Chrome に触れる：{}：{l}", f.display());
+                }
+            }
+        }
         // 口を持つファイルも、起こすのは `Guard::launch` から
         for f in may_have_headless {
             let text = std::fs::read_to_string(root.join("crates/sumie-tools/src").join(f)).unwrap();

@@ -170,16 +170,38 @@ fn load_items(root: &Path, args: &[String]) -> Result<Vec<Item>, String> {
 /// 比べるときの長い辺の下限（ADR-61 (1)。resvg の試験の 200 × 200 は倍率 1 のまま）。
 pub const DEFAULT_MIN_SIDE: u32 = 200;
 
-/// 初めに消すフォルダに、撮影済みの Chrome の絵（名前の終わりが `end`）があれば断る（撮り直せない絵を失う）。
-pub(crate) fn keep_shots(dir: &Path, end: &str) -> Result<(), String> {
-    let taken = |e: std::fs::DirEntry| e.file_name().to_string_lossy().ends_with(end);
-    if std::fs::read_dir(dir).into_iter().flatten().flatten().any(taken) {
-        return Err(format!(
-            "{} に撮影済みの Chrome の絵がある（始めに消してしまう）。--out に新しい名前を渡す",
-            dir.display()
-        ));
+/// 出力のフォルダを作り、リンクと `..` を解いた本当の道を返す。書き手は初めに中の `sub` を消すので、そこに撮影済みの Chrome の絵（名前の
+/// 終わりが `end`）があるか、`keep`（写しと、撮り直せない絵の置き場）と重なれば断る。
+///
+/// 道を解いてから照らす：まだないフォルダと `..` の混じる道は、作ったあとで、照らしたときと違う所を指す。
+pub(crate) fn out_folder(out: &Path, sub: &str, end: &str, keep: &[PathBuf]) -> Result<PathBuf, String> {
+    let fail = |p: &Path, e: std::io::Error| format!("{}：{e}", p.display());
+    std::fs::create_dir_all(out).map_err(|e| fail(out, e))?;
+    let out = out.canonicalize().map_err(|e| fail(out, e))?;
+    let dir = out.join(sub);
+    for k in keep.iter().filter_map(|k| k.canonicalize().ok()) {
+        if out.starts_with(&k) || k.starts_with(&dir) {
+            return Err(format!(
+                "--out（{}）が、写しか撮影済みの絵のフォルダ（{}）と重なる（始めに絵を消すので失う）",
+                out.display(),
+                k.display()
+            ));
+        }
     }
-    Ok(())
+    let files = match std::fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(fail(&dir, e)),
+    };
+    for f in files {
+        if f.map_err(|e| fail(&dir, e))?.file_name().to_string_lossy().ends_with(end) {
+            return Err(format!(
+                "{} に撮影済みの Chrome の絵がある（始めに消してしまう）。--out に新しい名前を渡す",
+                dir.display()
+            ));
+        }
+    }
+    Ok(out)
 }
 
 /// 照合の働き手のスタック（深い入れ子の SVG で resvg がスタックを使い切って、全体ごと落ちないように）。
@@ -201,7 +223,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let items = load_items(&root, args)?;
     let chrome = Chrome::find()?;
     chrome.guard.check(items.len())?;
-    keep_shots(&out_dir.join("img"), "-b.png")?;
+    let out_dir = out_folder(&out_dir, "img", "-b.png", &crate::compare_sumie::shots(&ws))?;
     // 前の回の出力を残さない（新しい結果と見誤らない）
     for f in ["report.jsonl", "summary.txt", "index.html"] {
         let _ = std::fs::remove_file(out_dir.join(f));
@@ -250,7 +272,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             format!("長い辺が {min_side} 画素に満たない絵は整数倍")
         }
     );
-    write_outputs(&out_dir, &results, &header)?;
+    write_outputs(&out_dir, &results, &header, &chrome.version)?;
     println!("{} に report.jsonl・summary.txt・index.html を書いた", out_dir.display());
     Ok(())
 }
@@ -410,7 +432,8 @@ fn error_kind(e: &str) -> &'static str {
     }
 }
 
-fn write_outputs(out_dir: &Path, results: &[Outcome], header: &str) -> Result<(), String> {
+/// `chrome` は絵を撮った Chrome の版（`compare-sumie` が、写しの絵を使う前に照らす）。
+fn write_outputs(out_dir: &Path, results: &[Outcome], header: &str, chrome: &str) -> Result<(), String> {
     // 1 件 1 行
     let mut jsonl = String::new();
     for o in results {
@@ -437,7 +460,8 @@ fn write_outputs(out_dir: &Path, results: &[Outcome], header: &str) -> Result<()
                 .int("max_diff", m.max_diff)
                 .int("scale", o.scale)
                 .int("chrome_attempts", o.chrome_attempts)
-                .bool("fractional_size", o.fractional);
+                .bool("fractional_size", o.fractional)
+                .str("chrome", chrome);
             if let Some(c) = g.criterion() {
                 l = l.bool("pass", passes(m, &c));
             }
@@ -597,6 +621,14 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 差 8・16 は超えない側。
+    #[test]
+    fn differences_are_counted_over_8_and_over_16() {
+        let gray = |v: [u8; 5]| Rgba { w: 5, h: 1, px: v.iter().flat_map(|v| [*v, 0, 0, 255]).collect() };
+        let (m, _) = measure(&gray([0; 5]), &gray([0, 8, 9, 16, 17])).unwrap();
+        assert_eq!((m.n_all, m.over8, m.over16), (5, 3, 1));
+    }
 
     #[test]
     fn measures_differences_and_interior() {

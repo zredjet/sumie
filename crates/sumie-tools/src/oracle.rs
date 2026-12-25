@@ -342,6 +342,11 @@ pub struct Chrome {
 /// 照合に使う Chrome for Testing の版。上げるときは、新しい版の絵と DOM の測りを今の版と照らしてから替える。
 pub const CHROME_VERSION: &str = "159.0.8154.113";
 
+/// 撮影済みの絵に書いてある Chrome の名前と版（[`Chrome::version`] と同じ文字列。Chrome を探さずに決める）。
+pub fn shot_version() -> String {
+    format!("Google Chrome for Testing {CHROME_VERSION}")
+}
+
 /// 検証用の Chrome のフォルダからの道（macOS の arm64）。
 const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 
@@ -570,7 +575,8 @@ mod tests {
         let dir = &test.0;
         let at = |id: &str, version: &str| Chrome::at(fake_app(dir, id, version), Guard::real()).map(|c| c.version);
         // 撮影済みの絵に書いた版（`--version` の出力）と同じ文字列
-        assert_eq!(at(CHROME_ID, CHROME_VERSION).unwrap(), format!("Google Chrome for Testing {CHROME_VERSION}"));
+        assert_eq!(at(CHROME_ID, CHROME_VERSION).unwrap(), "Google Chrome for Testing 159.0.8154.113");
+        assert_eq!(at(CHROME_ID, CHROME_VERSION).unwrap(), shot_version());
         assert!(at(CHROME_ID, "159.0.8154.114").unwrap_err().contains("でない"));
         // ふだんの Chrome は、版が同じでも断る
         assert!(at("com.google.Chrome", CHROME_VERSION).unwrap_err().contains("検証用の Chrome"));

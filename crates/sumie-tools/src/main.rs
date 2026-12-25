@@ -76,7 +76,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
                                                                          sumie の段ごとの時間と見積もり（ns／単位）
   compare-sumie [--root corpus] [--cache <dir>,…] [--filter …] [--all] [--limit N] [--jobs N] [--min-side N]
       [--fonts none|system|<フォルダ>] [--out …]
-                                                                         sumie を resvg・Chrome と比べ、NFR-11 の合否を出す（ADR-199）
+                                                                         sumie を resvg・撮影済みの Chrome の絵と比べ、絵の合否を出す（NFR-11・ADR-267。Chrome は起こさない）
   css-sweep [--out local/css-sweep]                                      CSS のどのプロパティが Chrome の絵を変えるかを洗い出し、sumie と照らす
   bench [--root corpus|local/heavy] [--filter 道の一部] [--without 道の一部,…] [--all] [--fonts system|none|<dir>] [--repeat N] [--timeout 秒]
       [--out …]                                                          resvg 単体の時間と確保の山（<dir> の書体は、総称も文字の関門と同じ）
