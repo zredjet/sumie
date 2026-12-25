@@ -239,6 +239,14 @@ test = false
 doc = false
 bench = false
 
+# D（装飾の線と基準線）
+[[bin]]
+name = "decor"
+path = "fuzz_targets/decor.rs"
+test = false
+doc = false
+bench = false
+
 # X1（弧長と、道の上の置き方）
 
 # V1（縦の書体の表）

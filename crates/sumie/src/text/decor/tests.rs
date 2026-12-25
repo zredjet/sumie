@@ -762,7 +762,7 @@ fn keep_matches_a_grid() {
         keep(area, &cuts, &mut out, &b).unwrap();
         let (work, bytes) = cost::keep(cuts.len() as u64, lines.len() as u64);
         assert!(b.work() - before.0 <= work && b.peak() - before.1 <= bytes, "{case}");
-        let mut grid = [[0u32; 40]; 40];
+        let mut grid = vec![[0u32; 40]; 40];
         for r in out.as_slice() {
             assert!(r.has_area(), "{case} {r:?}");
             for row in &mut grid[r.y0 as usize..r.y1 as usize] {
@@ -863,7 +863,7 @@ fn ink_cost_and_wild_transforms() {
     for case in 0..400 {
         let b = free();
         let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
-        let mut p = |rng: &mut ChaCha| Point::new(rng.unit_f64(), rng.unit_f64());
+        let p = |rng: &mut ChaCha| Point::new(rng.unit_f64(), rng.unit_f64());
         let cubics = rng.below(60);
         {
             let mut w = PathWriter::new(&mut verbs, &mut coords);

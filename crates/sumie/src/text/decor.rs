@@ -69,12 +69,6 @@ pub(crate) struct Weight {
     zero: bool,
 }
 
-impl Weight {
-    pub(crate) fn px(&self) -> f64 {
-        self.t
-    }
-}
-
 /// 太さを決める。`px` は文字の大きさ（`baseline::screen_px`）。自動と書体の太さは丸めず、長さと % は四捨五入する。
 pub(crate) fn weight(thickness: Thickness, px: f64) -> Weight {
     let px = bounded(px);
@@ -263,7 +257,8 @@ impl Dashes {
     /// `k` 番目の棒の左右の端。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn dash(&self, k: u64) -> (f64, f64) {
-        let from = self.from + k as f64 * self.period;
+        // 最後の点の頭は、刻みの丸めで端を越えうる
+        let from = math::min(self.from + k as f64 * self.period, self.to);
         (from, math::min(from + self.on, self.to))
     }
 }
@@ -631,7 +626,7 @@ impl Found {
         for y in self.levels().into_iter().flatten() {
             let k = (y - a.y) / (b.y - a.y);
             // 始めの点で触れれば数え、終わりの点で触れれば数えない（次の線の始めで数える）
-            if a.y != b.y && k >= 0.0 && k < 1.0 {
+            if a.y != b.y && (0.0..1.0).contains(&k) {
                 self.hit(a.x + k * (b.x - a.x));
             }
         }
@@ -685,7 +680,7 @@ impl Found {
 
 /// a t² ＋ b t ＋ c ＝ 0 の、0 以上 1 未満の根。
 fn quad_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
-    let inside = |t: f64| (t >= 0.0 && t < 1.0).then_some(t);
+    let inside = |t: f64| (0.0..1.0).contains(&t).then_some(t);
     let disc = b * b - 4.0 * a * c;
     if disc < 0.0 {
         return [None, None];
@@ -740,6 +735,11 @@ impl Cut {
     pub(crate) fn new(gap: Gap, rows: Option<(f64, f64)>) -> Cut {
         let (top, bottom) = rows.map_or((-f64::MAX, f64::MAX), |(top, bottom)| (bounded(top), bounded(bottom)));
         Cut { from: bounded(gap.from), to: bounded(gap.to), top, bottom }
+    }
+
+    /// 消す矩形（線自身の切れ目は、上下が f64 の端まで）。
+    pub(crate) fn rect(&self) -> Rect {
+        Rect { x0: self.from, y0: self.top, x1: self.to, y1: self.bottom }
     }
 }
 

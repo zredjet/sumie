@@ -847,8 +847,8 @@ pub(crate) const fn keep(cuts: u64, lines: u64) -> (u64, u64) {
     let edges = cuts.saturating_mul(2).saturating_add(2);
     let (rect_work, rect_bytes) = pushes(strips.saturating_mul(cuts.saturating_add(1)), RECT_BYTES);
     let work = (2 * ALLOC_STEP)
-        .saturating_add(cuts.saturating_mul(KEEP_CUT + OP_STEP + copy(CUT_BYTES)))
-        .saturating_add(edges.saturating_mul(KEEP_CUT + OP_STEP + copy(8)))
+        .saturating_add(cuts.saturating_mul((KEEP_CUT + OP_STEP).saturating_add(copy(CUT_BYTES))))
+        .saturating_add(edges.saturating_mul((KEEP_CUT + OP_STEP).saturating_add(copy(8))))
         .saturating_add(stable_sort(cuts, CUT_BYTES))
         .saturating_add(stable_sort(edges, 8))
         .saturating_add(strips.saturating_mul(cuts).saturating_mul(KEEP_CUT))
