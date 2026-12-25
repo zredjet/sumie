@@ -142,18 +142,23 @@ fn property_takes_one_name() {
     }
 }
 
-/// `var()` のない文書でも、表の行はプロパティの番号の順（`with` が照らす）。
+/// `var()` のない文書でも、文書の表と影の木の表の行はプロパティの番号の順（`with` が照らす）。
 #[test]
 fn rows_stay_in_order_without_references() {
-    let css =
-        "g{stroke:red;fill:lime;opacity:.5}.a{x:1px;clip-rule:evenodd;fill:red!important;all:unset}#a{y:2px;color:red}";
+    let css = "g{stroke:red;fill:lime;opacity:.5}.a{x:1px;clip-rule:evenodd;fill:red!important;all:unset}\
+               #a{y:2px;color:red}";
     let own =
         "stroke='blue' y='3' fill='navy' transform='scale(2)' style='width:4px;fill:tan;stroke-width:2;--b:1;cx:3px'";
     let body = format!("<g id='p' class='a' {own}><rect id='a' class='a' {own}/><svg id='s' {own}/></g>");
     for uses in ["", "<use href='#p' fill='red'/>", "<use href='#p'/><use href='#a' style='y:5px'/>"] {
         for flip in [false, true] {
             let body = if flip { format!("{uses}{body}") } else { format!("{body}{uses}") };
-            assert_eq!(of(&format!("<style>{css}</style>{body}"), "a", "y"), "4px".replace('4', "2"), "{uses}");
+            assert_eq!(of(&format!("<style>{css}</style>{body}"), "a", "y"), "2px", "{uses}");
+            // 結合子のある規則があれば、`use` の中身を影の木として照らし直す
+            with(&format!("<style>{css}g > #a{{ry:3px;cy:1px;fill:tan}}</style>{body}"), |d| {
+                assert_eq!(d.styles.shadow.is_empty(), uses.is_empty(), "{uses}");
+                assert_eq!(text(d, d.styles.of(super::node(d, "a")), "ry"), "3px");
+            });
         }
     }
 }

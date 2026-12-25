@@ -460,6 +460,8 @@ fn position_lists_take_var() {
         ("var(--l);40", &[]),
         ("var(--l) !important", &[]),
         ("5 var(--l)!important 60", &[]),
+        ("var(--l) var(--l)!important 60", &[]),
+        ("var(--l) var() 60", &[]),
         ("5 var(--d) 60", &[]),
         (",var(--l)", &[]),
         (" var(--l)", &[]),

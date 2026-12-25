@@ -1493,6 +1493,23 @@ fn many_text_parts_are_polled() {
     assert!(polls.seen() >= work, "{} < {work}", polls.seen());
 }
 
+/// `var()` を展開した位置の並びの項は、要素の値（文字のほか）を決める所では見ない。
+#[test]
+fn long_expanded_lists_are_read_once() {
+    let work = |items: usize, first: &str| {
+        let part = format!("<tspan x='{first}{}'>a</tspan>", " 1".repeat(items));
+        let src = svg(&format!("<text y='9' style='--a:1'>{}</text>", part.repeat(100)));
+        let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        let budget = Budget::new(Stage::EstimateBuild, u64::MAX, u64::MAX, &Never);
+        super::estimate(&d, &noto(), &budget).unwrap();
+        budget.work()
+    };
+    let more = |first: &str| (work(1_010, first) - work(10, first)) / 100_000;
+    // 直に書いた並びとの差は、文字の値と項を探す 2 つの輪の分だけ
+    let (var, plain) = (more("var(--a)"), more("1"));
+    assert!(var <= plain + 2 * crate::cost::OP_STEP, "{var} と {plain}");
+}
+
 /// 見積もりの段が、まだ描かない書き方を断り、文字のほかの分だけで上限を超える文書では組まない。
 #[test]
 fn the_estimate_refuses_before_building() {

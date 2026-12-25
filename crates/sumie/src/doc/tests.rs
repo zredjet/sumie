@@ -178,14 +178,16 @@ fn many_shadow_contexts_are_polled() {
     let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><style>x > y { fill: red }</style><defs>"#);
     (0..depth).for_each(|k| svg.push_str(&format!(r#"<g id="a{k}">"#)));
     svg.push_str(&"<rect/>".repeat(leaves as usize));
+    // SVG でない要素は、参照をそのまま渡す別の輪で回る
+    svg.push_str(&"<x xmlns=\"\"/>".repeat(leaves as usize));
     svg.push_str(&"</g>".repeat(depth as usize));
     svg.push_str("</defs>");
     (0..depth).for_each(|k| svg.push_str(&format!(r##"<use href="#a{k}"/>"##)));
     svg.push_str("</svg>");
     let (ci, work, n) = polled(&svg);
-    // 節と根の組を回る輪の数（どの輪も、払わない分だけ印を多く読む）
+    // 節と根の組ごとに、`<rect>` は 4 つの輪、SVG でない要素は 2 つの輪と、要るもののたどりの分だけ、印を多く読む
     let looks = depth * leaves * cost::CONTEXT_LOOK;
-    assert_eq!((n * ci - work) / looks, 6, "{n} 回、手間 {work}");
+    assert_eq!((n * ci - work) / looks, 4 + 2 + 2 * (cost::HIDDEN_LOOK / cost::CONTEXT_LOOK), "{n} 回、手間 {work}");
 }
 
 /// `@media` を照らす大きさは FR-OUT-01 の属性の規則（% は viewBox に対する割合、片方は縦横の比で補う、em は既定の文字の
