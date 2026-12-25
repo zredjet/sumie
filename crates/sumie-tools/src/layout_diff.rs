@@ -35,7 +35,7 @@ use crate::chrome_dom::{DomChar, DomFont, DomText, FRESH, in_parallel, measure};
 use crate::corpus::{arg, check_args, num_arg, workspace_root};
 use crate::inject::WebFace;
 use crate::layout_flow::{Span, Walked, lay_text, read_texts};
-use crate::layout_voices::{EMBEDDED, SYSTEM, Voice, declaration, language, line};
+use crate::layout_voices::{EMBEDDED, EMBEDDED_TURNED, SYSTEM, SYSTEM_TURNED, Voice, declaration, language, line};
 use crate::oracle::{Chrome, SYSTEM_FONT_DIRS, font_files};
 use fit::Fit;
 
@@ -245,6 +245,8 @@ struct Mix {
     voice: Option<&'static Voice>,
     voices: &'static [Voice],
     values: bool,
+    /// `direction` と `unicode-bidi`
+    turned: bool,
 }
 
 /// 前の字に付く字を足す：下の点・U+200C・U+200D。半角カナの文では、カナと濁点も（英字の後ろの濁点は、組版の区切りが切れて別のまとまりに
@@ -305,6 +307,13 @@ fn element(r: &mut ChaCha, depth: u32, mut mix: Mix) -> Elem {
                 e.declare(name, value);
             }
         }
+    }
+    if mix.turned && r.chance(1, 2) {
+        e.declare("direction", if r.chance(2, 3) { "rtl" } else { "ltr" });
+    }
+    if mix.turned && r.chance(if top { 1 } else { 3 }, 6) {
+        let ways = ["embed", "isolate", "bidi-override", "isolate-override", "plaintext", "isolate"];
+        e.declare("unicode-bidi", r.pick(&ways).unwrap());
     }
     if mix.values && r.chance(1, 10) {
         e.language = Some(language(r).into());
@@ -721,6 +730,7 @@ fn sample(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
             voice: None,
             voices: &[],
             values: false,
+            turned: false,
         };
         let mut root = element(r, 0, mix);
         root.cut_shaping();
@@ -791,9 +801,10 @@ fn track_line(fonts: &Fonts, seed: u64, no: usize) -> Result<Sample, String> {
     Ok(out)
 }
 
-/// 本物の組みで照らす文：カーニング・合字・約物の詰めを切らず、`voices` の書体と言葉に、位置の指定と組みに効く宣言を混ぜる。
-fn shaped_sample(seed: u64, no: usize, voices: &'static [Voice]) -> Result<Sample, String> {
-    let mut key = [0x51u8; 32];
+/// 本物の組みで照らす文：カーニング・合字・約物の詰めを切らず、`voices` の書体と言葉に、位置の指定と組みに効く宣言を混ぜる。`turned` は、双方向の
+/// 値も混ぜるか。
+fn shaped_sample(seed: u64, no: usize, voices: &'static [Voice], turned: bool) -> Result<Sample, String> {
+    let mut key = [if turned { 0x52u8 } else { 0x51 }; 32];
     key[..8].copy_from_slice(&seed.to_le_bytes());
     key[8..16].copy_from_slice(&(no as u64).to_le_bytes());
     let r = &mut ChaCha::chacha8(key);
@@ -814,12 +825,13 @@ fn shaped_sample(seed: u64, no: usize, voices: &'static [Voice]) -> Result<Sampl
             voice: voices.first(),
             voices,
             values: r.chance(2, 3),
+            turned,
         };
         let root = element(r, 0, mix);
         let matrix = if r.chance(1, 2) { [1.0, 0.0, 0.0, 1.0] } else { transform(r) };
         let singular = matrix[0] * matrix[3] - matrix[1] * matrix[2];
         let s = Sample {
-            name: format!("組 {seed} の {no}"),
+            name: format!("{} {seed} の {no}", if turned { "双" } else { "組" }),
             root,
             matrix,
             transform: None,
@@ -1255,6 +1267,20 @@ fn lay(fonts: &Fonts, w: &Walked, matrix: [f64; 4]) -> Result<Vec<TextCell>, Str
     lay_with(fonts, w, matrix, &[])
 }
 
+/// 右から左のまとまりか。かけらの中では、字の順に、右の端から並ぶ。
+fn back(c: &TextCell) -> bool {
+    c.level & 1 != 0
+}
+
+/// かけらのいちばん左・いちばん右のまとまりか。
+fn leftmost(c: &TextCell) -> bool {
+    if back(c) { c.last } else { c.head }
+}
+
+fn rightmost(c: &TextCell) -> bool {
+    if back(c) { c.head } else { c.last }
+}
+
 /// 分かっている、合わない理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reason {
@@ -1300,6 +1326,10 @@ enum Reason {
     /// (5)）。自動の `opsz` は、ウェブの書体では倍率を掛けたあとの大きさで決まる。システムの書体（`--fonts system`）では、ほかに、書体の寸法の終わりの
     /// 桁で、掛けたあとの大きさの切り捨てが 0.01 px 変わる分と、可変の書体の送りで決まる倍率（`ch-width`・`ic-width`）の丸めの分だけを許す
     Adjusted,
+    /// `spacing` の `textLength` の要素が 24 字以上で、右から左の、記号の付いたまとまりがある：Chrome は、23 字までなら記号の見えない位置を、基の字より
+    /// 間 1 つ分だけ先に置き、24 字からは置かないことがある（字の混ざり方で変わる）。長さの端に来る記号なら、文がその分だけ横にずれる。sumie は、いつも
+    /// 23 字までの方（既知の差）
+    Crowded,
     /// 1 文だけの文書で測れば合う：Chrome は、同じ文書のほかの文が作った、ごく近い大きさの書体を使い回す
     Neighbor,
 }
@@ -1365,7 +1395,7 @@ fn over(v: f64, slack: f64) -> f64 {
     if v.is_nan() { f64::INFINITY } else { v.max(0.0) }
 }
 
-/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`first` はかけらの頭の字、`alone` は 1 字だけのかけら、`across` は、送りの長さで動かない
+/// 字 1 つの、いちばん大きい差（DOM の丸めの分を除く）。`d` の始めと終わりは左右の順。`first` はかけらのいちばん左の字、`alone` は 1 字だけのかけら、`across` は、送りの長さで動かない
 /// もの（回転と、かけらの頭か、回していない字の縦の位置）だけを見る。
 fn gap(c: &TextCell, d: &DomChar, first: bool, alone: bool, across: bool) -> f64 {
     let s = c.scale;
@@ -1425,13 +1455,23 @@ fn renumbered(cells: &[TextCell]) -> Vec<bool> {
 }
 
 /// まとまり `x` の中の、`i` 番目の字の持ち分：Chrome の DOM は、まとまりの幅を、中の書記素（UAX #29）の数で等しく分ける（合字の中の字が
-/// これで、`heads` は書記素の頭の字）。書記素が 1 つならそのまま。
+/// これで、`heads` は書記素の頭の字）。書記素が 1 つならそのまま。右から左では、右の端から分ける。
 fn part(x: &TextCell, heads: &[bool], i: usize) -> TextCell {
     let (from, to) = (x.chars[0] as usize, x.chars[1] as usize);
     let count = |to: usize| 1 + heads[from + 1..to].iter().filter(|&&h| h).count();
     let (k, n) = (count(i + 1) - 1, count(to));
     let at = |k: usize| x.from + (x.to - x.from) * k as f64 / n as f64;
-    if n == 1 { *x } else { TextCell { from: at(k), to: at(k + 1), head: x.head && k == 0, ..*x } }
+    let (left, right) = if back(x) { (n - 1 - k, n - k) } else { (k, k + 1) };
+    if n == 1 {
+        *x
+    } else {
+        TextCell { from: at(left), to: at(right), head: x.head && k == 0, last: x.last && k + 1 == n, ..*x }
+    }
+}
+
+/// DOM の字の答えを、始めが左の端になるようにしたもの（右から左の字の始めは、右の端）。
+fn sided(c: &TextCell, d: &DomChar) -> DomChar {
+    if back(c) { DomChar { start: d.end, end: d.start, ..d.clone() } } else { d.clone() }
 }
 
 /// 書記素の頭の字か。Chrome は、組みの区切りごとに数える（区切りの境が、書記素の途中に来ることがある）。
@@ -1478,8 +1518,10 @@ fn worst(cells: &[TextCell], w: &Walked, d: &DomText, look: Look, ticks: f64) ->
     for (i, c) in w.chars.iter().enumerate() {
         let found = cells.iter().position(|x| x.chars[0] as usize <= i && i < x.chars[1] as usize);
         let v = found.map_or(f64::INFINITY, |no| {
-            let (x, d) = (&part(&cells[no], &heads, i), &d.chars[unit]);
-            let (first, alone) = (x.head && x.chars[0] as usize == i, x.piece_chars == 1);
+            let (x, d) = (&part(&cells[no], &heads, i), &sided(&cells[no], &d.chars[unit]));
+            // 右から左では、いちばん左の書記素の頭の字
+            let lead = if back(x) { heads[i] } else { x.chars[0] as usize == i };
+            let (first, alone) = (leftmost(x) && lead, x.piece_chars == 1);
             // 見えない U+200C だけのまとまりが、DOM では、回さずに、かけらの終わりか次のかけらの頭にあることがある（合字の後ろ・節の境の残りの後ろ・
             // 前へ動く記号のある音節の前）
             let still = w.chars[i] == '\u{200c}' && d.rotation == 0.0 && d.start == d.end;
@@ -1547,7 +1589,9 @@ fn fuse(cells: &[TextCell], w: &Walked) -> Vec<TextCell> {
 /// 長さ（1/64 px に切り捨てた大きさから決める）も 1/65,536 の 1/64 px に丸めるので、送りの単位の数だけ、その半分が積もる。
 fn edges(fonts: &Fonts, cells: &[TextCell]) -> Vec<(u32, f64)> {
     let (mut out, mut own, mut count, mut units) = (Vec::new(), None, 0.0, 0.0);
+    let mut long = 0.0;
     for c in cells {
+        long = if rightmost(c) { c.to } else { long };
         count += 1.0;
         units += if fonts.colored(c) { (c.to - c.from).abs() / c.unit } else { 0.0 };
         // 幅のないまとまりに足すと、負の幅になりうる
@@ -1555,7 +1599,7 @@ fn edges(fonts: &Fonts, cells: &[TextCell]) -> Vec<(u32, f64)> {
         if !c.last {
             continue;
         }
-        let width = (c.to * c.scale) as f32;
+        let width = (long * c.scale) as f32;
         let ticks = f64::from(width) * 64.0;
         let half = if width.abs() > 256.0 { f64::from(width.abs().next_up() - width.abs()) * 32.0 } else { 0.0 };
         let drift = (count - 1.0) * half + (count + 0.5) / 1024.0 + units / 131_072.0;
@@ -1846,7 +1890,7 @@ fn uneven(cells: &[TextCell], s: &Sample, w: &Walked) -> Option<usize> {
         close(c.scale, scale)
             && close(c.px, px)
             && close(c.size * scale, px)
-            && (!c.last || close(c.width * scale, (wide * 64.0).ceil() / 64.0))
+            && (!rightmost(c) || close(c.width * scale, (wide * 64.0).ceil() / 64.0))
             && c.glyph.map_or(c.tail, |g| !c.tail && close(g[0], start[0]) && close(g[1], start[1]))
     };
     cells.iter().find(|c| !fits(c)).map(|c| c.chars[0] as usize)
@@ -2038,6 +2082,9 @@ fn reason_of(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> 
     if foreign(w).contains(&true) {
         return Ok(Verdict::Known(Reason::Foreign, v));
     }
+    if !crowded(&cells, w).is_empty() && level(&cells) {
+        return Ok(Verdict::Known(Reason::Crowded, v));
+    }
     // 残りの字は、Chrome の読み方の行列で並べたときだけできることがある（倍率がちょうど 1 になり、節の境で組みが続く）
     let known = tail_reason(&cells, w, d).or_else(|| tail_reason(&read, w, d));
     // 残りの後ろで増えた切り上げも 1 目盛りなので、境の近くの違いより先に見る（こちらは、残りを抜いた文で測り直す）
@@ -2050,6 +2097,13 @@ fn reason_of(fonts: &Fonts, s: &Sample, d: &DomText) -> Result<Verdict, String> 
         }
     }
     Ok(known.map_or(Verdict::Bad(v, at), |r| Verdict::Known(r, v)))
+}
+
+/// [`Reason::Crowded`] の元：24 字以上の `spacing` の `textLength` の中の、右から左のまとまりの、2 字目からの字。
+fn crowded(cells: &[TextCell], w: &Walked) -> Vec<u32> {
+    let long = |s: &Span| s.length > 0.0 && !s.glyphs && s.to - s.from >= 24;
+    let within = |c: &TextCell| w.spans.iter().any(|s| long(s) && s.from <= c.chars[0] && c.chars[0] < s.to);
+    cells.iter().filter(|c| back(c) && within(c)).flat_map(|c| c.chars[0] + 1..c.chars[1]).collect()
 }
 
 /// `first` より後ろの、自分だけのまとまりになった字のうち、U+200C（前が見えない字でも）と、前の字に付くのに、字の間か大きさが替わって切れた記号。
@@ -2232,10 +2286,15 @@ fn show(fonts: &Fonts, s: &Sample, d: &DomText, v: f64, at: usize) -> Result<(),
     Ok(())
 }
 
-/// `layout-diff [--count N] [--seed N] [--fonts embedded|system] [--svg <file>,…] [--list N] [--shrink] [--keep <dir>] [--ink]`。`--shrink` は、印字する
+/// `layout-diff [--count N] [--seed N] [--fonts embedded|system] [--svg <file>,…] [--list N] [--shrink] [--keep <dir>] [--ink] [--turned]`。`--shrink` は、印字する
 /// 合わない文を、合わないまま縮める。`--ink` は、字の位置でなく、字形の絵を比べる（[`ink`]。`--keep` は、合わない絵の置き場）。
 pub fn run(args: &[String]) -> Result<(), String> {
-    check_args(args, &["--count", "--seed", "--fonts", "--svg", "--list", "--keep"], &["--shrink", "--ink"], 0)?;
+    check_args(
+        args,
+        &["--count", "--seed", "--fonts", "--svg", "--list", "--keep"],
+        &["--shrink", "--ink", "--turned"],
+        0,
+    )?;
     let (count, seed) = (num_arg::<usize>(args, "--count", 1200)?, num_arg::<u64>(args, "--seed", 1)?);
     let list = num_arg::<usize>(args, "--list", 10)?;
     let system = match arg(args, "--fonts").unwrap_or("embedded") {
@@ -2243,6 +2302,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "system" => true,
         f => return Err(format!("知らない書体の集まり {f}（embedded か system）")),
     };
+    let turned = args.iter().any(|a| a == "--turned");
     let fonts = if system { Fonts::system()? } else { Fonts::embedded()? };
     if args.iter().any(|a| a == "--ink") {
         if args.iter().any(|a| a == "--shrink") {
@@ -2274,10 +2334,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
             }
         }
+        None if turned => {
+            let voices = if system { SYSTEM_TURNED } else { EMBEDDED_TURNED };
+            for no in 0..count {
+                samples.push(shaped_sample(seed, no, voices, true)?);
+            }
+        }
         // システムの書体では、組みの混ざった文だけ（位置の指定の細目は、埋め込む書体で見る）
         None if system => {
             for no in 0..count {
-                samples.push(shaped_sample(seed, no, SYSTEM)?);
+                samples.push(shaped_sample(seed, no, SYSTEM, false)?);
             }
             for no in 0..count / 20 {
                 samples.push(track_line(&fonts, seed, no)?);
@@ -2289,7 +2355,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             samples.extend((0..count / 4).map(|no| seam_sample(seed, no)));
             for no in 0..count / 2 {
-                samples.push(shaped_sample(seed, no, EMBEDDED)?);
+                samples.push(shaped_sample(seed, no, EMBEDDED, false)?);
             }
         }
     }

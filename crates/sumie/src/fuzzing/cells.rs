@@ -13,15 +13,16 @@ use crate::font::fallback::FontSelector;
 use crate::font::outline::{Outlines, Scratch};
 use crate::font::var::Variations;
 use crate::mem::MVec;
+use crate::text::bidi::{BidiInput, BidiSpan, BidiWay, NO_PARENT, settle_levels};
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
-use crate::text::input::{TextChar, TextInput, TextRange, TextStyle, WritingMode};
+use crate::text::input::{Seam, TextChar, TextInput, TextRange, TextStyle, WritingMode};
 use crate::text::layout::{
-    ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, TextLayout, arrange_bound, arrange_text, assign_places,
-    places_bound, text_scale,
+    ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, PlacedGlyph, TextLayout, arrange_bound, arrange_text,
+    assign_places, places_bound, text_scale,
 };
 use crate::text::shape::{Shaper, TextDocs};
-use crate::text::shaped::{ShapedRun, ShapedText, glyph_flags, marks};
+use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 
 /// 照らしの要素 1 つの、位置の指定と、組みに効く値のうち単位の要るもの（行きがけの順）。
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,10 @@ pub struct TextElement<'a> {
     pub size: f64,
     pub letter: f64,
     pub word: f64,
+    /// `direction: rtl` か・`unicode-bidi`（`TextValues::bidi` の番号。箱のない要素では 0）・親の要素の番号（`text` では何でもよい）
+    pub rtl: bool,
+    pub bidi: u8,
+    pub parent: u32,
 }
 
 /// [`text_cells`] の入力。
@@ -97,56 +102,79 @@ pub struct TextCell {
     /// 1 em の大きさ（ユーザー単位）と、画面の px のもの
     pub size: f64,
     pub px: f64,
-    /// 頭の字形の原点（回して伸ばしたあと）と、組版が決めた、送りの始めからのずれ（回す前・伸ばす前）。字形がなければ、ない
+    /// いちばん左の字形の原点（回して伸ばしたあと）と、組版が決めた、送りの左の端からのずれ（回す前・伸ばす前）。字形がなければ、ない
     pub glyph: Option<[f64; 2]>,
     pub offset: [f64; 2],
+    /// 双方向の段（奇数なら右から左。かけらの中のまとまりは、字の順に右の端から並ぶ）
+    pub level: u8,
 }
 
-/// 組んだ区切り `run` を、`nudges` のまとまりだけが別の区切りになるように分ける。分けた区切りの値の組は、字の間に足した長さだけが違う。
+/// 区切りの字が右から左か。
+fn backward(chars: &[TextChar], run: &ShapedRun) -> bool {
+    chars.get(run.chars.from as usize).is_some_and(TextChar::backward)
+}
+
+/// `glyphs` のうち、`trak` を足した字形の数。
+fn tracked(shaped: &ShapedText<'_>, glyphs: TextRange) -> u32 {
+    let on = |g: &&RunGlyph| g.flags & glyph_flags::TRACKED != 0;
+    u32::try_from(glyphs.of(shaped.glyphs.as_slice()).iter().filter(on).count()).unwrap_or(u32::MAX)
+}
+
+/// 組んだ区切り `run` を、`nudges` のまとまりだけが別の区切りになるように分ける（字の順。右から左の区切りでは、字形の並びの終わりから）。分けた
+/// 区切りの値の組は、字の間に足した長さだけが違う。
 fn split_run<'b>(
-    run: &ShapedRun,
+    (run, back): (&ShapedRun, bool),
     shaped: &mut ShapedText<'b>,
     runs: &mut MVec<'b, ShapedRun>,
     styles: &mut MVec<'b, TextStyle>,
     nudges: &[(u32, f64)],
 ) -> Result<(), Error> {
-    let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let glyphs = run.glyphs;
+    let first = runs.len();
     let mut rest = *run;
-    let mut tracks = 0u32;
-    // いまの部分の頭までに `trak` を足した数・いまの部分が、間を変えるまとまりか
-    let (mut base, mut held, mut before) = (0u32, false, u32::MAX);
-    for g in glyphs.from..glyphs.to {
-        let Some(glyph) = shaped.glyphs.get_mut(g as usize) else { break };
-        let nudge = nudges.iter().find(|n| n.0 == glyph.cluster).map(|n| n.1);
-        if glyph.cluster != before && (held || nudge.is_some()) {
-            if g > rest.glyphs.from {
-                let (chars, part) = (rest.chars, rest.glyphs);
-                runs.push(ShapedRun {
-                    chars: TextRange { from: chars.from, to: glyph.cluster },
-                    glyphs: TextRange { from: part.from, to: g },
-                    ..rest
-                })?;
-                (rest.chars.from, rest.glyphs.from) = (glyph.cluster, g);
+    // いまの部分が、間を変えるまとまりか
+    let (mut held, mut before) = (false, u32::MAX);
+    for k in 0..run.glyphs.to.saturating_sub(run.glyphs.from) {
+        let g =
+            if back { run.glyphs.to.saturating_sub(k).saturating_sub(1) } else { run.glyphs.from.saturating_add(k) };
+        let Some(cluster) = shaped.glyphs.get(g as usize).map(|g| g.cluster) else { break };
+        let nudge = nudges.iter().find(|n| n.0 == cluster).map(|n| n.1);
+        if cluster != before && (held || nudge.is_some()) {
+            if k > 0 {
+                let TextRange { from, to } = rest.glyphs;
+                let past = g.saturating_add(1);
+                let (done, left) = if back { ([past, to], [from, past]) } else { ([from, g], [g, to]) };
+                let range = |r: [u32; 2]| TextRange { from: r[0], to: r[1] };
+                let chars = TextRange { from: rest.chars.from, to: cluster };
+                if chars.from < chars.to {
+                    runs.push(ShapedRun { chars, glyphs: range(done), ..rest })?;
+                }
+                (rest.chars.from, rest.glyphs) = (cluster, range(left));
             }
-            (base, held, rest.style) = (tracks, nudge.is_some(), run.style);
+            (held, rest.style) = (nudge.is_some(), run.style);
             if let (Some(by), Some(mut s)) = (nudge, styles.get(run.style as usize).copied()) {
                 s.letter_spacing += by;
-                rest.style = no(styles.len());
+                rest.style = u32::try_from(styles.len()).unwrap_or(u32::MAX);
                 styles.push(s)?;
             }
         }
-        before = glyph.cluster;
-        glyph.tracks = glyph.tracks.saturating_sub(base);
-        tracks = tracks.saturating_add(u32::from(glyph.flags & glyph_flags::TRACKED != 0));
+        before = cluster;
     }
-    runs.push(rest)
+    runs.push(rest)?;
+    // `trak` を足した回数は、分けた区切りの左の端から数え直す
+    for part in runs.as_slice().get(first..).unwrap_or(&[]) {
+        let base = tracked(shaped, TextRange { from: run.glyphs.from, to: part.glyphs.from });
+        let own = part.glyphs.from as usize..part.glyphs.to as usize;
+        for g in shaped.glyphs.as_mut_slice().get_mut(own).unwrap_or(&mut []) {
+            g.tracks = g.tracks.saturating_sub(base);
+        }
+    }
+    Ok(())
 }
 
 /// 通しの終わり。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellsDone {
-    /// 並べたか（まだ描かない並び〔右から左〕があれば、並べない）
+    /// 並べたか（並べた結果の形が崩れていれば、`false`）
     pub drawn: bool,
     /// 払った手間と、数えた確保の山（割り当て・組版・並べ方の全部。入力の置き場を含む）
     pub work: u64,
@@ -240,7 +268,7 @@ fn with_layout(
                 1 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            rtl: false,
+            rtl: e.rtl,
             pad: [0; 4],
         })?;
         styles.push(TextStyle { size: e.size, letter_spacing: e.letter, word_spacing: e.word, ..*look })?;
@@ -253,25 +281,47 @@ fn with_layout(
     let (nodes, mode) = (case.nodes, WritingMode::Horizontal);
     let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes, scale, mode };
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
-    let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
+    let ways = bidi_spans(budget, case.spans)?;
+    let (rtl, way) = case.spans.first().map_or((false, BidiWay::Normal), |e| (e.rtl, BidiWay::of(e.bidi)));
+    let bidi = BidiInput { spans: ways.as_slice(), rtl, way };
+    let isolates = settle_levels(budget, &bidi, chars.as_mut_slice())?;
+    let directed = bidi.directed();
+    let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), directed, ..text.input() };
     let variations = &mut Variations::new(budget);
     let mut shaped = shape_once(budget, fonts, &lists, variations, &input)?;
-    if shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0) {
-        return Ok(CellsDone { drawn: false, work: budget.work(), peak: budget.peak() });
-    }
     if !case.nudges.is_empty() {
         let mut runs = MVec::new(budget);
         for i in 0..shaped.runs.len() {
             if let Some(run) = shaped.runs.get(i).copied() {
-                split_run(&run, &mut shaped, &mut runs, &mut styles, case.nudges)?;
+                let back = backward(chars.as_slice(), &run);
+                split_run((&run, back), &mut shaped, &mut runs, &mut styles, case.nudges)?;
             }
         }
         shaped.runs = runs;
     }
-    let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
-    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), &[])?;
+    let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), directed, ..text.input() };
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), isolates.as_slice())?;
     let drawn = see(budget, Laid { chars: &chars, shaped: &shaped, laid: &laid, variations })?;
     Ok(CellsDone { drawn, work: budget.work(), peak: budget.peak() })
+}
+
+/// `unicode-bidi` の付いた要素（本番は `tree::text::values` の同じ名前の関数）。
+fn bidi_spans<'b>(budget: &'b Budget<'b>, spans: &[TextElement<'_>]) -> Result<MVec<'b, BidiSpan>, Error> {
+    let mut out: MVec<'b, BidiSpan> = MVec::new(budget);
+    // 要素ごとの、自分か、それを含むいちばん近い、値の付いた要素
+    let mut near: MVec<'b, u32> = MVec::new(budget);
+    for (i, e) in spans.iter().enumerate() {
+        let parent = near.get(e.parent as usize).copied().unwrap_or(NO_PARENT);
+        let way = if i == 0 { BidiWay::Normal } else { BidiWay::of(e.bidi) };
+        if way == BidiWay::Normal {
+            near.push(parent)?;
+            continue;
+        }
+        near.push(u32::try_from(out.len()).unwrap_or(NO_PARENT))?;
+        let [from, to] = e.chars;
+        out.push(BidiSpan { from, to, parent, way, rtl: e.rtl, pad: [0; 2] })?;
+    }
+    Ok(out)
 }
 
 /// 文 1 つを組む。
@@ -343,33 +393,44 @@ fn show_cells(
     out: &mut dyn FnMut(TextCell),
 ) -> bool {
     let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let mut glyphs = laid.glyphs.as_slice().iter().peekable();
-    // 区切りの頭から、`trak` を足した字形の数
-    let (mut tracks, mut within) = (0u32, u32::MAX);
+    // かけらと、その字形のうち、まだ渡していないもの
+    let (mut piece, mut rest) = (u32::MAX, &[][..]);
     for (i, c) in laid.cells.as_slice().iter().enumerate() {
         let (Some(p), Some(look), Some(run)) =
             (laid.pieces.get(c.piece as usize), laid.runs.get(c.run as usize), shaped.runs.get(c.run as usize))
         else {
             continue;
         };
-        if within != c.run {
-            (tracks, within) = (0, c.run);
+        if piece != c.piece {
+            if !rest.is_empty() {
+                return false;
+            }
+            (piece, rest) = (c.piece, p.glyphs.of(laid.glyphs.as_slice()));
         }
-        let (mut glyph, mut offset) = (None, [0.0; 2]);
-        let (before, mut count, mut missing) = (tracks, 0u32, false);
+        let level = chars.get(c.chars.from as usize).map_or(0, |c| c.level);
         let unit = look.size / f64::from(run.em);
-        // まとまりの字形は、まとまりの順に続いて並ぶ
-        while let Some(g) = glyphs.next_if(|g| {
+        // まとまりの字形は続いて並ぶ。かけらの中は左から右なので、右から左なら、まとまりは終わりから取る
+        let own = |g: &&PlacedGlyph| {
             shaped.glyphs.get(g.glyph as usize).is_some_and(|s| g.run == c.run && s.cluster == c.chars.from)
-        }) {
+        };
+        let mine = if level & 1 == 0 {
+            let (mine, more) = cut(rest, rest.iter().take_while(own).count());
+            rest = more;
+            mine
+        } else {
+            let (more, mine) = cut(rest, rest.len().saturating_sub(rest.iter().rev().take_while(own).count()));
+            rest = more;
+            mine
+        };
+        let (mut glyph, mut offset, mut missing) = (None, [0.0; 2], false);
+        for g in mine {
             let Some(s) = shaped.glyphs.get(g.glyph as usize) else { break };
             if glyph.is_none() {
                 glyph = Some([g.x, g.y]);
+                let before = tracked(shaped, TextRange { from: run.glyphs.from, to: g.glyph });
                 let more = f64::from(s.tracks) - f64::from(before);
                 offset = [(f64::from(s.pos.x_offset) + more * run.track) * unit, -f64::from(s.pos.y_offset) * unit];
             }
-            tracks = tracks.saturating_add(u32::from(s.flags & glyph_flags::TRACKED != 0));
-            count = count.saturating_add(1);
             missing |= s.flags & (glyph_flags::MISSING | glyph_flags::BLANK) == glyph_flags::MISSING;
         }
         out(TextCell {
@@ -391,17 +452,23 @@ fn show_cells(
             grow: run.scale,
             varied: run.coords.0 != 0,
             unit,
-            glyphs: count,
+            glyphs: no(mine.len()),
             missing,
             scale: look.scale,
             size: look.size,
             px: look.px,
             glyph,
             offset,
+            level,
         });
     }
     // 残った字形があれば、まとまりの順が崩れている
-    glyphs.next().is_none()
+    rest.is_empty()
+}
+
+/// `list` を `at` 番目の前で分ける。
+fn cut<T>(list: &[T], at: usize) -> (&[T], &[T]) {
+    (list.get(..at).unwrap_or(list), list.get(at..).unwrap_or(&[]))
 }
 
 /// `text` 1 つ分を、割り当て・組版・並べ方まで通して確かめる（対象 `shape`）。要素は、文の全体のものと、その子の `spans` で、位置の指定は `places` の
@@ -430,8 +497,8 @@ pub fn lay_texts_with(
     out
 }
 
-/// 並べ方が組みの結果に求めること：字と字形を隙間なく覆う・まとまりは並びの頭から順・位置の付いた字と組みを切る字は並びの頭だけ。破れると、本体と
-/// 素朴な求め方が同じ値を読み落として、比べでは分からない。
+/// 並べ方が組みの結果に求めること：字と字形を隙間なく覆う・まとまりは並びの頭から順（右から左では、終わりから）・位置の付いた字と組みを切る字と、
+/// 段の偶奇の変わり目は並びの頭だけ。破れると、本体と素朴な求め方が同じ値を読み落として、比べでは分からない。
 fn broken_runs(chars: &[TextChar], shaped: &ShapedText<'_>) -> Option<&'static str> {
     let (mut next, mut glyphs) = (0u32, 0u32);
     for r in shaped.runs.as_slice() {
@@ -442,8 +509,14 @@ fn broken_runs(chars: &[TextChar], shaped: &ShapedText<'_>) -> Option<&'static s
         if r.chars.of(chars).iter().skip(1).any(|c| c.placed || c.apart) {
             return Some("組みを切る字が、並べる並びの途中にある");
         }
-        let mut last = r.chars.from;
-        for (k, g) in r.glyphs.of(shaped.glyphs.as_slice()).iter().enumerate() {
+        let back = backward(chars, r);
+        if r.chars.of(chars).iter().any(|c| c.backward() != back) {
+            return Some("並べる並びの途中で、向きが替わる");
+        }
+        let (mut last, own) = (r.chars.from, r.glyphs.of(shaped.glyphs.as_slice()));
+        for k in 0..own.len() {
+            let at = if back { own.len().saturating_sub(k).saturating_sub(1) } else { k };
+            let Some(g) = own.get(at) else { break };
             if g.cluster < last || g.cluster >= r.chars.to || k == 0 && g.cluster != last {
                 return Some("並べるまとまりの順が崩れた");
             }
@@ -469,7 +542,11 @@ fn run_lay_texts<'b>(
         chars.push(TextChar { placed: false, apart: false, ..c })?;
     }
     let mut b = PlaceBytes { data: data.iter(), wild: false };
-    let scale = PLACE_SCALES.get(usize::from(b.byte() & 7)).copied().unwrap_or(1.0);
+    let head = b.byte();
+    let scale = PLACE_SCALES.get(usize::from(head & 7)).copied().unwrap_or(1.0);
+    // 要素に双方向の値を書くか（書かなければ、段と境は `items` のまま）
+    let turned = head & 0x18 == 0x18;
+    let (mut ways, mut root) = (MVec::new(budget), (false, BidiWay::Normal));
     let (mut spans, mut numbers, mut nodes) = (MVec::new(budget), MVec::new(budget), MVec::new(budget));
     let (mut fitted, mut levels, mut at) = (0u64, 0u64, 0u32);
     let all = [chars.len()].into_iter().chain(items.iter().map(|i| i.font.text.len()));
@@ -479,6 +556,14 @@ fn run_lay_texts<'b>(
         if i > 0 {
             nodes.push(at)?;
             at = chars.to;
+        }
+        let rtl = turned && more & 0x10 != 0;
+        // 初めの要素が `text`。ほかは、どれもその子
+        let way = BidiWay::of(if turned { more >> 5 } else { 0 });
+        if i == 0 {
+            root = (rtl, way);
+        } else if way != BidiWay::Normal {
+            ways.push(BidiSpan { from: chars.from, to: chars.to, parent: NO_PARENT, way, rtl, pad: [0; 2] })?;
         }
         let length = if what & 0x20 != 0 { b.number() } else { 0.0 };
         fitted = fitted.saturating_add(u64::from(length > 0.0));
@@ -502,7 +587,7 @@ fn run_lay_texts<'b>(
                 2 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            rtl: false,
+            rtl,
             pad: [0; 4],
         })?;
     }
@@ -516,7 +601,15 @@ fn run_lay_texts<'b>(
     if !before.within(budget, est) {
         return Ok(Check::Violation("割り当ての手間か確保が見積もりを超えた"));
     }
-    let input = TextInput { chars: chars.as_slice(), ..text.input() };
+    let (mut isolates, mut directed) = (MVec::new(budget), text.input().directed);
+    if turned {
+        for c in chars.as_mut_slice() {
+            (c.level, c.seam) = (0, Seam::None);
+        }
+        let bidi = BidiInput { spans: ways.as_slice(), rtl: root.0, way: root.1 };
+        (isolates, directed) = (settle_levels(budget, &bidi, chars.as_mut_slice())?, bidi.directed());
+    }
+    let input = TextInput { chars: chars.as_slice(), directed, ..text.input() };
     let shaped = shape_once(budget, fonts, &lists, &mut Variations::new(budget), &input)?;
     if shaped.runs.is_empty() {
         // 書体が 1 つもない
@@ -526,7 +619,7 @@ fn run_lay_texts<'b>(
         return Ok(Check::Violation(v));
     }
     let before = Before::of(budget);
-    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), &[])?;
+    let laid = arrange_text(budget, &input, &shaped, &place, places.as_slice(), isolates.as_slice())?;
     out.digest = layout_digest(chars.as_slice(), places.as_slice(), &laid);
     let size = cost::ArrangeSize {
         chars: chars.len() as u64,
@@ -535,8 +628,8 @@ fn run_lay_texts<'b>(
         spans: spans.len() as u64,
         fitted,
         levels,
-        depth: 0,
-        isolates: 0,
+        depth: chars.as_slice().iter().map(|c| u64::from(c.level)).max().unwrap_or(0),
+        isolates: isolates.len() as u64,
     };
     if !before.within(budget, arrange_bound(size)) {
         return Ok(Check::Violation("並べる手間か確保が見積もりを超えた"));
@@ -549,6 +642,6 @@ fn run_lay_texts<'b>(
     let strayed = |r: &ShapedRun, p: &GlyphPos| far(r, p.x_advance) || far(r, p.x_offset) || far(r, p.y_offset);
     let strayed = |r: &ShapedRun| r.glyphs.of(shaped.glyphs.as_slice()).iter().any(|g| strayed(r, &g.pos));
     let few = !wild && !shaped.runs.as_slice().iter().any(strayed);
-    let asked = Asked { input: &input, shaped: &shaped, place: &place, isolates: &[] };
+    let asked = Asked { input: &input, shaped: &shaped, place: &place, isolates: isolates.as_slice() };
     verify_layout(budget, &asked, &laid, (few, fitted > 0, levels), out)
 }

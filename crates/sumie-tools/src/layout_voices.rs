@@ -1,6 +1,7 @@
 //! `layout-diff` の、本物の組みで照らす文の材料：書体の並びと、その書体（か、並びの後ろの書体）が持つ字の言葉と、組みに効く宣言。
 //!
-//! 右から左の文字は入れない（M6）。字形の並べ替えの要る文字は、`morx` で組む書体だけ（`GSUB` の書体の並べ替えは M6）。
+//! 右から左の文字は、双方向の文（[`EMBEDDED_TURNED`]・[`SYSTEM_TURNED`]）だけ。字形の並べ替えの要る文字は、`morx` で組む書体だけ（`GSUB` の
+//! 書体の並べ替えは M6）。
 
 use sumie_testkit::chacha::ChaCha;
 
@@ -186,6 +187,51 @@ const NEUMES: &[&str] = &[
     "\u{1cf70}\u{1cf05}",
 ];
 
+/// ヘブライ文字（試験の書体の持つ字だけ）：点の付いた字・かっこ・数字。
+const HEBREW: &[&str] = &[
+    "\u{5d0}\u{5d1}",
+    "\u{5e9}\u{5dc}\u{5d1}",
+    "\u{5d1}\u{5bc}\u{5b7}\u{5dc}",
+    "\u{5dc}\u{5d0}",
+    "(\u{5d0}\u{5d1})",
+    "1\u{5d0}",
+    "\u{5d0}\u{5b7}\u{5d1}\u{5b0}",
+    "\u{5e9}\u{5c1}",
+    "\u{5d1}",
+];
+/// ヘブライ文字の、ふつうの言葉と、数・記号の混ざったもの。
+const HEBREW_WORDS: &[&str] = &[
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+    "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+    "\u{5d1}\u{5bc}\u{5b0}\u{5e8}\u{5b5}\u{5d0}\u{5e9}\u{5b4}\u{5c1}\u{5d9}\u{5ea}",
+    "\u{5d1}\u{5b5}\u{5bc}\u{5d9}\u{5ea}\u{5be}\u{5dc}\u{5b6}\u{5d7}\u{5b6}\u{5dd}",
+    "\u{5d0}-\u{5d1}",
+    "(\u{5d2}\u{5d3})",
+    "\u{20aa}5",
+    "12.5%",
+    "\u{5d4}\u{5f3}",
+    "\u{5d0}\u{5f4}\u{5d1}",
+    "!",
+];
+/// アラビア文字：つながる形・ラームアリフ・母音の点・2 種類の数字・記号。
+const ARABIC: &[&str] = &[
+    "\u{633}\u{644}\u{627}\u{645}",
+    "\u{644}\u{627}",
+    "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629}",
+    "\u{643}\u{650}\u{62a}\u{64e}\u{627}\u{628}",
+    "\u{645}\u{62d}\u{645}\u{62f}",
+    "\u{661}\u{662}\u{663}",
+    "12",
+    "(\u{628})",
+    "\u{61f}",
+    "\u{60c}",
+    "\u{628}\u{640}\u{628}",
+    "\u{67e}\u{686}",
+    "\u{6f4}\u{6f5}",
+];
+/// 右から左の文に混ざる、左から右の言葉。
+const MIXED_IN: &[&str] = &["AV", "To", "abc", "fi", "x.", "12", "(a)", "3,4", "1-2", "$5", "%", "a b"];
+
 const WESTERN: &[&[&str]] = &[LATIN, LATIN, SIGNS, MARKS, GREEK, CYRILLIC, VIETNAMESE];
 const EUROPEAN: &[&[&str]] = &[LATIN, LATIN, SIGNS];
 const ENGLISH: &[&[&str]] = &[LATIN];
@@ -253,6 +299,30 @@ pub const SYSTEM: &[Voice] = &[
     Voice { families: "'Khmer Sangam MN'", words: &[KHMER] },
     Voice { families: "'Apple SD Gothic Neo'", words: &[KOREAN, KOREAN, LATIN] },
     Voice { families: "'Songti SC'", words: &[CHINESE, CHINESE, LATIN] },
+];
+
+/// 双方向の文の、埋め込む書体の並び。
+pub const EMBEDDED_TURNED: &[Voice] = &[
+    Voice { families: "'Sumie Test Hebrew','Noto Sans','Mplus 1p'", words: &[HEBREW, HEBREW, MIXED_IN] },
+    Voice { families: "'Noto Sans','Sumie Test Hebrew','Mplus 1p'", words: &[HEBREW, MIXED_IN] },
+    Voice { families: "Amiri,'Noto Sans','Mplus 1p'", words: &[ARABIC, ARABIC, MIXED_IN] },
+    Voice { families: "'Noto Sans',Amiri,'Mplus 1p'", words: &[ARABIC, MIXED_IN] },
+    Voice { families: "'Sumie Test Hebrew',Amiri,'Mplus 1p'", words: &[HEBREW, ARABIC, MIXED_IN] },
+];
+
+/// 同じく、macOS のシステムの書体の並び。
+pub const SYSTEM_TURNED: &[Voice] = &[
+    Voice { families: "Arial", words: &[HEBREW_WORDS, ARABIC, MIXED_IN] },
+    Voice { families: "'Times New Roman'", words: &[HEBREW_WORDS, ARABIC, MIXED_IN] },
+    Voice { families: "'Arial Hebrew'", words: &[HEBREW_WORDS, HEBREW_WORDS, MIXED_IN] },
+    Voice { families: "'Lucida Grande'", words: &[HEBREW_WORDS, MIXED_IN] },
+    Voice { families: "'Geeza Pro'", words: &[ARABIC, ARABIC, MIXED_IN] },
+    Voice { families: "Tahoma", words: &[HEBREW_WORDS, ARABIC, MIXED_IN] },
+    Voice { families: "'Al Nile'", words: &[ARABIC, MIXED_IN] },
+    Voice { families: "Baghdad", words: &[ARABIC, MIXED_IN] },
+    Voice { families: "'SF Arabic'", words: &[ARABIC, MIXED_IN] },
+    Voice { families: "'SF Hebrew'", words: &[HEBREW_WORDS, MIXED_IN] },
+    Voice { families: "Helvetica,'Arial Hebrew','Geeza Pro'", words: &[HEBREW_WORDS, ARABIC, MIXED_IN] },
 ];
 
 /// 組みに効く宣言と、その値。`opsz` は 1 つの値だけ：`system-ui` では、書いた値が画面の px と（軸の範囲に収めたあとで）ちょうど同じなら、Chrome が

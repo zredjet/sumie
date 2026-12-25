@@ -43,6 +43,11 @@ pub struct Span {
     pub anchor: u8,
     /// 空白の残し方：0 まとめる・1 `pre`・2 `pre-wrap` か `break-spaces`
     pub keeps: u8,
+    /// `direction: rtl` か・`unicode-bidi` の番号（箱のない要素では 0）・親の要素の番号
+    pub rtl: bool,
+    pub bidi: u8,
+    pub parent: u32,
+    pub boxless: bool,
     pub set: Setting,
 }
 
@@ -139,6 +144,8 @@ fn put_value(s: &mut Span, more: &mut [u32; 4], name: &str, v: f64) {
         "anchor" => s.anchor = small,
         // 残す（1）で、行の途中で折れる書き方（2）か
         "space" => s.keeps = u8::from(v == 1.0),
+        "rtl" => s.rtl = v != 0.0,
+        "bidi" if !s.boxless => s.bidi = small,
         "wrap" => s.keeps *= if v == 2.0 { 2 } else { 1 },
         "font-weight" => set.weight = v,
         "font-stretch" => set.stretch = v,
@@ -180,9 +187,10 @@ pub fn read_texts(svg: &str) -> Result<Vec<Walked>, String> {
         let Some(w) = out.last_mut() else { return };
         match p {
             FlowPart::Text { .. } => {}
-            FlowPart::Elem { from, to, x, y, dx, dy, rotate, text_length: length, glyphs, .. } => {
+            FlowPart::Elem { parent, from, to, x, y, dx, dy, rotate, text_length: length, glyphs, boxless, .. } => {
                 let lists = [x, y, dx, dy, rotate].map(<[f64]>::to_vec);
-                w.spans.push(Span { from, to, lists, length, glyphs, ..Span::default() });
+                let parent = parent.unwrap_or(0);
+                w.spans.push(Span { from, to, lists, length, glyphs, parent, boxless, ..Span::default() });
             }
             FlowPart::Value { name, value } => {
                 if let Some(s) = w.spans.last_mut() {
@@ -211,6 +219,8 @@ pub fn read_texts(svg: &str) -> Result<Vec<Walked>, String> {
                 w.chars.push(c);
                 w.owners.push(elem);
             }
+            // 右から左の並びは、断る前に、この照らしで確かめる
+            FlowPart::Later { what: sumie::Later::Direction, .. } => {}
             FlowPart::Later { what, .. } => w.odd = Some(format!("{what:?}")),
             FlowPart::Unsure => w.odd = Some("解けない長さ".into()),
         }
@@ -219,7 +229,7 @@ pub fn read_texts(svg: &str) -> Result<Vec<Walked>, String> {
     bad.map_or(Ok(out), Err)
 }
 
-/// 組んで並べた、まとまりごとの答え。`nudges` は、送りを少しだけ変えるまとまり。まだ描かない並びがあれば誤り。
+/// 組んで並べた、まとまりごとの答え。`nudges` は、送りを少しだけ変えるまとまり。字形とまとまりの順が崩れていれば誤り。
 pub fn lay_text(
     fonts: &FontSet,
     defaults: &StyleDefaults<'_>,
@@ -232,7 +242,7 @@ pub fn lay_text(
     Ok(out)
 }
 
-/// 組んで並べた字形を、置いた順に渡す（描く輪郭と変形）。まだ描かない並びがあれば誤り。
+/// 組んで並べた字形を、置いた順に渡す（描く輪郭と変形）。字形とまとまりの順が崩れていれば誤り。
 pub fn ink_text(
     fonts: &FontSet,
     defaults: &StyleDefaults<'_>,
@@ -264,6 +274,9 @@ fn with_case(
             size: s.size,
             letter: s.letter,
             word: s.word,
+            rtl: s.rtl,
+            bidi: s.bidi,
+            parent: s.parent,
         })
         .collect();
     let names: Vec<Vec<(&str, bool)>> =
@@ -304,7 +317,7 @@ fn with_case(
         TextCase { chars: &w.chars, owners: &w.owners, nodes: &w.nodes, spans: &spans, looks: &looks, linear, nudges };
     match run(&case) {
         Ok(done) if done.drawn => Ok(()),
-        Ok(_) => Err("まだ描かない並びがある（右から左）".into()),
+        Ok(_) => Err("並べた字形とまとまりの順が合わない".into()),
         Err(e) => Err(format!("{e:?}")),
     }
 }

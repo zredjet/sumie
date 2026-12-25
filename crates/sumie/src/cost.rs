@@ -773,8 +773,8 @@ pub(crate) const fn bidi_levels(n: u64) -> (u64, u64) {
     let brackets = MAX_BRACKETS as u64;
     let bracket = if UNICODE_MIRROR > brackets { UNICODE_MIRROR } else { brackets };
     // 規則：結合の記号とアラビア文字・数字（見る・書く）・括弧・中立の字（見る・書く。並びの終わりも 1 字に数え、並びは字の数まで）と、
-    // 終わりの 2 度
-    let each = BIDI_CLASS + BIDI_EXPLICIT + BIDI_RUN + BIDI_GATHER + 9 * BIDI_STEP + 3 * OP_STEP;
+    // 終わりの 1 度
+    let each = BIDI_CLASS + BIDI_EXPLICIT + BIDI_RUN + BIDI_GATHER + 8 * BIDI_STEP + 3 * OP_STEP;
     // 飛ぶのは、囲みの始めと終わりの 2 字に 1 度まで
     let each = each + BIDI_JUMP / 2;
     let each = each

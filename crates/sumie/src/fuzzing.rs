@@ -2935,12 +2935,12 @@ fn naive_bidi<'b>(
             *l = paragraph;
         }
     }
-    // 取り除いた字：前の残る字、なければ次の残る字
+    // 取り除いた字：次の残る字、なければ段落の段
     let mut all: MVec<'b, u8> = MVec::new(budget);
     for i in 0..text.len() {
         budget.spend(text.len() as u64)?;
         let shown = |i: usize| level.get(i).copied().filter(|&l| l != NAIVE_REMOVED);
-        let near = (0..=i).rev().find_map(shown).or_else(|| (i..text.len()).find_map(shown));
+        let near = (i..text.len()).find_map(shown);
         all.push(near.unwrap_or(paragraph))?;
     }
     Ok((paragraph, all))

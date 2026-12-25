@@ -291,7 +291,7 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         let n = rng.range(60, 600);
         (format!("{k} 件目"), (0..n).map(|_| rng.next_u32() as u8).collect())
     });
-    let [mut count, mut compared, mut fitted, mut many] = [0usize; 4];
+    let [mut count, mut compared, mut fitted, mut many, mut turned] = [0usize; 5];
     let mut all = 0u64;
     for (name, data) in shape_seeds().into_iter().map(|(n, d)| (n.to_string(), d)).chain(made) {
         let (out, heap) = lay(&data, &Never);
@@ -301,10 +301,12 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         compared += usize::from(out.compared);
         fitted += usize::from(out.compared && out.fitted);
         many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
+        turned += usize::from(out.compared && out.turned);
         all = (all ^ out.digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "99302449ef68d0ae");
+    assert_eq!(format!("{all:016x}"), "5d8b83a944afcbd1");
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
+    assert!(turned > count / 20, "見た目の順が違った文 {turned} / {count}");
 }
 
 /// 置き換えの重なりで字形が増え、かけらが画面で 2²⁵ px を超える文（[`shape_case`] の入力。16 進）。幅は 1/64 px に切り上げない。
@@ -381,6 +383,9 @@ fn through(fonts: &FontSet, unit: &str, caps: u8, placed: Placed, n: usize) -> (
         size: 13.3,
         letter: 0.0,
         word: 0.0,
+        rtl: false,
+        bidi: 0,
+        parent: 0,
     };
     let mut spans = vec![root];
     let (mut owners, mut nodes) = (vec![0u32; n], vec![0u32]);

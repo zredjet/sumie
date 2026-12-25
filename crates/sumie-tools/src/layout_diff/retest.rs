@@ -65,7 +65,7 @@ pub(super) fn step(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason, v: f64
     let settled = match reason {
         Reason::Edge | Reason::Neighbor => true,
         // 違いの大きさを、量では決めていない
-        Reason::Pulled | Reason::Renumbered | Reason::Veiled | Reason::Foreign => false,
+        Reason::Pulled | Reason::Renumbered | Reason::Veiled | Reason::Foreign | Reason::Crowded => false,
         // 残りを 1 字にした文では、切り上げが増えるだけ
         Reason::Shifted => small && t.done.contains(&reason) && bares(fonts, &t.s)? < 2,
         Reason::Matrix | Reason::Varied | Reason::Halved | Reason::Colored => small,
@@ -176,6 +176,8 @@ fn ways(fonts: &Fonts, t: &Retry, d: &DomText, reason: Reason) -> Result<Vec<(Sa
             }
             out
         }
+        // 記号を抜いた文
+        Reason::Crowded => vec![(made(&|e| drop_chars(e, &w, crowded(&cells, &w).into_iter())), t.faces)],
         // 残りを抜いた文と、残りはそのままで、すぐ後ろの区切りの替わり目をなくした文
         Reason::Renumbered => {
             let mut after = Vec::new();
