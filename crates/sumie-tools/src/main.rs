@@ -94,7 +94,7 @@ const USAGE: &str = "使い方：sumie-tools <命令> …
   check-variations --random <数> [--seed <種の始め>] [--jobs N] [--out <file>]
                                                                          可変の書体の座標・輪郭・送り・高さを、軸の端・間・名前つきの実体で skrifa と照らす（M5 の単位 V。引数は check-outlines と同じ。--glyphs は書体ごとに読む字形の数の上限）。理由の分からない違い・上限に当たる字形があれば誤り
   check-verticals [--fonts system|<dir>] [--list <道の一覧>] [--filter 名の一部] [--jobs N] [--out <file>]
-                                                                         縦書きの送りと原点を、手元の hb-shape と照らす（M6 の単位 V1。引数は check-outlines と同じ）。理由の分からない違いがあれば誤り
+                                                                         縦書きの送りと原点を、手元の hb-shape と、別に書いた読みに照らす（M6 の単位 V1。引数は check-outlines と同じ）。違いか、読めない書体か、壊れた縦の表があれば誤り
   check-lint-probe                                                       禁じる口が clippy で本当に拾われるかを確かめる
   gen-fonts [--check] [--python <道>]                                     AAT の試験の書体を作る・置いてあるものと照らす（tests/fonts/aat/）
   gen-unicode [--check] [--ucd <フォルダ>]                                Unicode の表を作る・元のデータと公式の試験で照らす（architecture.md §7.2）

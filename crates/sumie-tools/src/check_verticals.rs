@@ -5,14 +5,15 @@
 //!
 //! - `hb-shape` は出力だけを使い、コードは読まない。字形の番号を私用の字に写した `cmap` を付けた、一時の書体に縦書きで組ませる
 //!   （`fvar` は渡さないので、既定の実体。可変の縦の差分は、Chrome と同じく sumie が使わないため、比べる相手がない）
-//! - 送りは同じ数、`VORG` の書体は原点も同じ数であること。ほかの書体は、sumie の上の余白に字形の頭の yMax を足した数が `hb-shape` の
+//! - 送りは同じ数、`VORG` の書体は原点も同じ数であること。`glyf` の書体は、sumie の上の余白に字形の頭の yMax を足した数が `hb-shape` の
 //!   原点と同じであること（sumie の箱の上の端は、頭の yMax でなく点の箱から作る。違う字形の数と最大の差を出す）
 //! - USE_MY_METRICS の部品のある複合の字形の原点に、`hb-shape` は部品の値を使う（Chrome は使わない）。一時の書体ではこの印を消すので、
 //!   受ける違いはない
 //! - 箱の上の端・送り・原点は、別に書いた読みとも照らす。可変の書体は、軸の端と間でも
 //! - 値に効く表と 1 em の大きさが全部同じ書体（TTC の名前だけの違いなど）は 1 度だけ照らし、飛ばした数を出す。輪郭の表がない書体（`hvgl`
-//!   など）は、送りと `VORG` だけを照らす
-//! - 縦の表が壊れている書体があれば、誤り（手元にはない。壊れの見分け方を本体と別に書いた読みが両方とも誤れば、ここで見つかる）
+//!   など）と、`VORG` のない `CFF ` の書体（`hb-shape` は上の余白を使わず、箱を送りの真ん中に置く。手元にはない）は、送りと `VORG` だけを
+//!   照らす。`glyf` の書体の `VORG` は、`hb-shape` が見てしまうので渡さない
+//! - 読めない書体・sumie が飛ばした書体・縦の表が壊れている書体があれば、誤り（手元にはない。壊れの見分け方を本体と別に書いた読みが両方とも誤れば、ここで見つかる）
 //!
 //! 結果は手元（`local/`）だけに置き、リポジトリに入れない。
 
@@ -69,12 +70,21 @@ fn without_my_metrics(font: &FontRef<'_>) -> Option<Vec<u8>> {
     Some(glyf)
 }
 
+/// 輪郭を `glyf` から読む書体か。
+fn quadratic(font: &FontRef<'_>) -> bool {
+    [b"glyf", b"loca"].iter().all(|t| font.table_data(Tag::new(t)).is_some())
+}
+
 /// `hb-shape` の答え：字形の番号の順に、縦の送りと、原点の高さ。
 fn hb_shape(font: &FontRef<'_>, glyphs: u16) -> Result<Vec<(i32, i32)>, String> {
     let n = glyphs.min(MOST);
     // 縦の値に効く表だけを写す（基本の 4 つは、組み立て器のものを置き換える）
     let mut b = FontBuilder::new(1000, &[(0, 0)]);
+    let quadratic = quadratic(font);
     for tag in [b"head", b"maxp", b"hhea", b"hmtx", b"OS/2", b"vhea", b"vmtx", b"VORG", b"glyf", b"loca", b"CFF "] {
+        if tag == b"VORG" && quadratic {
+            continue;
+        }
         if let Some(d) = font.table_data(Tag::new(tag)) {
             b = b.table(tag, d.as_bytes().to_vec());
         }
@@ -146,8 +156,7 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
     let hb = hb_shape(&font, glyphs)?;
     let naive = VertFace::open(data, index).ok_or("別に書いた読みが開けない")?;
     let var = VarFace::open(data, index);
-    let has = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
-    let outlined = has(b"CFF ") || has(b"glyf") && has(b"loca");
+    let quadratic = quadratic(&font);
     let source = FontSource { key: FontKey([0; 32]), data: data.clone() };
     let mut t = Tally { faces: 1, ..Tally::default() };
 
@@ -208,12 +217,14 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
         }
         // `hb-shape`
         t.glyphs += 1;
-        let Some(&(advance, origin)) = hb.get(usize::from(g)) else { return };
+        let Some(&(advance, origin)) = hb.get(usize::from(g)) else {
+            *t.kinds.entry("hb-shape に渡せない番号（別に書いた読みとだけ照らす）").or_default() += 1;
+            return;
+        };
         let (kind, own, same) = match units {
             Units::FromHeights => ("縦の表がない", None, true),
             Units::At(_, y) => ("VORG", Some(y), y == i64::from(origin)),
-            // 箱がないので、原点の比べようがない
-            Units::OverInk(..) if !outlined => ("輪郭の表も VORG もない（送りだけ）", None, true),
+            Units::OverInk(..) if !quadratic => ("glyf も VORG もない（送りだけ）", None, true),
             Units::OverInk(_, bearing) => {
                 let y = bearing + i64::from(head_top(&font, g));
                 ("箱の上の端 ＋ 余白", Some(y), y == i64::from(origin))
@@ -228,7 +239,7 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
             wrong(format!("送り {own_advance:?}・原点 {own:?}、hb-shape は {advance}・{origin}"));
         }
         let gap = (a.top - f64::from(head_top(&font, g)) / upem).abs();
-        if matches!(units, Units::OverInk(..)) && gap > 1e-6 {
+        if quadratic && gap > 1e-6 {
             taller = (taller.0 + 1, taller.1.max(gap));
         }
     });
@@ -238,8 +249,11 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
     if let Some(tag) = broken {
         t.wrong.push(format!("{name}#{index}：縦の表が壊れている（{}）", String::from_utf8_lossy(&tag)));
     }
-    if out.check != Check::Ok {
-        t.wrong.push(format!("{name}#{index}：{:?}", out.check));
+    // sumie が飛ばした書体は、1 度も呼ばれない
+    let all = u64::from(glyphs) * asks.len() as u64;
+    if out.check != Check::Ok || out.faces != 1 || out.glyphs as u64 != all {
+        let (faces, read) = (out.faces, out.glyphs);
+        t.wrong.push(format!("{name}#{index}：{:?}。書体 {faces}・字形 {read}（{all} のはず）を読んだ", out.check));
     }
     Ok(t)
 }
@@ -260,21 +274,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if let Some(part) = arg(args, "--filter") {
         files.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(part)));
     }
-    let (mut work, mut none, mut again) = (Vec::new(), 0usize, 0usize);
+    let (mut work, mut none, mut again, mut t) = (Vec::new(), 0usize, 0usize, Tally::default());
     for path in &files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let data = Arc::new(std::fs::read(path).map_err(|e| format!("{name}：{e}"))?);
         let mut seen = BTreeSet::new();
         for index in 0..face_count(&data) {
-            let Ok(font) = FontRef::from_index(&data, index) else { continue };
-            let at = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes().as_ptr() as usize);
+            let Ok(font) = FontRef::from_index(&data, index) else {
+                t.wrong.push(format!("{name}#{index}：表の一覧が読めない"));
+                continue;
+            };
+            let at = |tag: &[u8; 4]| {
+                font.table_data(Tag::new(tag)).map(|d| (d.as_bytes().as_ptr() as usize, d.as_bytes().len()))
+            };
             let vertical = [at(b"vhea"), at(b"vmtx"), at(b"VORG")];
             if vertical.iter().all(Option::is_none) {
                 none += 1;
                 continue;
             }
             // 値に効く表と数が全部同じ書体は 1 度だけ
-            let (Ok(head), Ok(maxp)) = (font.head(), font.maxp()) else { continue };
+            let (Ok(head), Ok(maxp)) = (font.head(), font.maxp()) else {
+                t.wrong.push(format!("{name}#{index}：head か maxp が読めない"));
+                continue;
+            };
             let numbers = (head.units_per_em(), head.index_to_loc_format(), maxp.num_glyphs());
             let shapes = [b"glyf", b"loca", b"CFF ", b"fvar", b"avar", b"gvar", b"hmtx", b"hhea"].map(at);
             if seen.insert((vertical, numbers, shapes)) {
@@ -302,7 +324,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by_key(|(k, _)| *k);
-    let mut t = Tally::default();
     results.into_iter().for_each(|(_, one)| t.join(one));
     println!("書体 {}・字形 {}", t.faces, t.glyphs);
     t.kinds.iter().for_each(|(kind, n)| println!("{n:>9} {kind}"));
