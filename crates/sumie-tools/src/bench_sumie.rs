@@ -10,10 +10,10 @@
 //! `check-fonts` で測る）を頭の 1 行に書く。`gen-heavy` の書体の爆弾は、
 //! `index.jsonl` の `fonts` のフォルダを渡す。集まりを作れなければ、断った理由の行を書いて終わる。
 //!
-//! 見積もりの段（`estimate_parse`・`estimate_build`・`Tree::estimate`・全体の `estimate_region`）も時間を測り、その段が
-//! 自分で払った手間の下限（中止の印を読んだ回数 × 2¹⁶。印は払った手間が 2¹⁶ の倍数を越えるたびに読む）で割った ns／単位の
-//! 上限を出す（見積もりの段の時間が `estimate_work` の上限で抑えられているか。単位 4 のレビュー）。払った手間が 2¹⁶ に
-//! 満たない段は、ns／単位を出さない。
+//! 見積もりの段（`estimate_parse`・`estimate_build`・`Tree::estimate`・全体の `estimate_region`）も時間を測り、印を読んだ回数
+//! から出した手間（回数 × 2¹⁶）で割った ns／単位を出す（見積もりの段の時間が、読んだ回数に見合うか。単位 4 のレビュー）。回数には
+//! 見積もりに入れていない仕事の分（`Budget::unpaid`）も入るので、払った手間そのものではない。手間が 2¹⁶ に満たない段は、
+//! ns／単位を出さない。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -67,7 +67,7 @@ fn estimate_stage<T>(
         return l;
     };
     let l = l.str(&format!("{key}_ms"), format!("{ms:.3}")).int(&format!("{key}_self_work_seen"), work);
-    if work > 0 { l.str(&format!("{key}_ns_per_unit_max"), format!("{:.3}", ms * 1e6 / work as f64)) } else { l }
+    if work > 0 { l.str(&format!("{key}_ns_per_unit_seen"), format!("{:.3}", ms * 1e6 / work as f64)) } else { l }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
