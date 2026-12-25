@@ -1,7 +1,7 @@
 //! Budget の試験。
 #![allow(clippy::disallowed_macros, clippy::disallowed_methods, clippy::arithmetic_side_effects)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::*;
 use crate::cancel::Never;
@@ -90,6 +90,15 @@ fn chunk_len_keeps_chunks_below_the_interval() {
     assert_eq!(chunk_len(1) as u64, CANCEL_INTERVAL - 1);
 }
 
+/// 印を読んだ回数を数える（立てない）。
+struct Polls(AtomicU64);
+impl Cancel for Polls {
+    fn cancelled(&self) -> bool {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        false
+    }
+}
+
 /// 払わない仕事も、中止の印を見る間には数える（手間と上限には数えない）。
 #[test]
 fn unpaid_work_brings_the_check_closer() {
@@ -103,6 +112,14 @@ fn unpaid_work_brings_the_check_closer() {
         }
         assert!(b.work() < CANCEL_INTERVAL + paid);
     }
+    // 手間がほとんど進まなくても、印を読むのは和が倍数を越えるときだけ
+    let polls = Polls(AtomicU64::new(0));
+    let b = Budget::new(Stage::Parse, u64::MAX, 0, &polls);
+    b.spend(CANCEL_INTERVAL - 1).unwrap();
+    for _ in 0..CANCEL_INTERVAL {
+        b.unpaid(64).unwrap();
+    }
+    assert_eq!(polls.0.load(Ordering::Relaxed), 64);
     let b = Budget::new(Stage::Parse, 0, 0, &Never);
     assert_eq!(b.unpaid(1 << 15), Ok(()));
     assert_eq!(b.work(), 0);
