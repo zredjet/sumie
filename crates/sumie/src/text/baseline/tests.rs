@@ -39,10 +39,13 @@ fn drops_by_kind() {
     let drops = KINDS.map(|k| e.drop(k));
     assert_eq!(drops, [0.0, 10.5, 11.0, 31.0 * 0.8, 15.5, 31.0, -9.0]);
     assert_eq!((e.shift_of(Shift::Sub), e.shift_of(Shift::Super)), (20.0, -20.0));
-    assert_eq!((e.shift_of(Shift::Length(2.3)), e.shift_of(Shift::Length(-4.0))), (-2.3, 4.0));
+    // 上下の和が奇数でも、半分は丸めない
+    assert_eq!(Extents::new(15.0, 4.0, 9.0, 19.0).shift_of(Shift::Sub), 9.5);
+    let len = |len, scale| e.shift_of(Shift::Length { len, scale });
+    assert_eq!((len(2.25, 1.0), len(-4.0, 1.5)), (-2.25, 6.0));
 }
 
-/// % は四捨五入した文字の大きさに対する割合（7.3 px の 50% は 3.5、倍率 2 なら 14.6 → 15 px の 50% で 7.5 px）。長さは丸めない。
+/// % は四捨五入した文字の大きさに対する割合（7.3 px の 50% は 3.5、倍率 2 なら 14.6 → 15 px の 50% で 7.5 px）。長さは四捨五入しない。
 #[test]
 fn percent_uses_the_rounded_size() {
     for (size, scale, want) in [(7.3, 1.0, 3.5), (7.3, 2.0, 7.5), (7.5, 1.0, 4.0), (7.49, 1.0, 3.5)] {
@@ -63,6 +66,27 @@ fn screen_px_is_single_precision() {
     for bad in [f64::NAN, f64::INFINITY, -1e300, 1e300] {
         assert!(screen_px(bad, 1e300).is_finite() && screen_px(1e300, bad).is_finite());
     }
+}
+
+/// 画面の px は、f32 どうしを掛けて f32 に丸めたもの（Chrome 159 で、答えの分かれる位置 82 例・ずれ 200 例の外れ 0）。
+#[test]
+fn screen_values_are_single_precision() {
+    let mut rng = ChaCha::from_u64(0x51f2);
+    let e = Extents::new(6.0, 2.0, 4.0, 99.0);
+    for _ in 0..5000 {
+        let v = (rng.below(20000) as f64 - 10000.0) / 100.0;
+        let scale = f64::from(1 + rng.below(40) as u32) / 10.0;
+        let want = f64::from(v as f32 * scale as f32);
+        assert_eq!(screen_px(v, scale), want, "{v} {scale}");
+        assert_eq!(e.shift_of(Shift::Length { len: v, scale }), -want, "{v} {scale}");
+    }
+    // f64 の積は、上は 31.5 に届かず、下は 58.5 ちょうど。点線の行はここで 1 px 分かれる
+    assert_eq!(screen_px(45.0, 0.7), 31.5);
+    assert!(screen_px(45.0, 1.3) < 58.5);
+    // 倍率だけが f32 でも合わない（25.999…）
+    assert_eq!(screen_px(20.0, single(1.3)), 26.0);
+    // `em` は、f64 で掛けてから丸める（0.59 を先に丸めると 29.5 に届かない）
+    assert_eq!(screen_px(0.59 * 50.0, 1.0), 29.5);
 }
 
 /// % のずれは、全部を f32 で計算したものと同じ（ユーザー単位の大きさ → 割合 → 画面の px）。x の高さは、先に掛けたものと同じ。
@@ -305,7 +329,12 @@ fn everything_stays_finite() {
                     );
                 }
             }
-            for s in [Shift::Sub, Shift::Super, Shift::Length(a), Shift::Percent { percent: a, px: b, scale: a }] {
+            for s in [
+                Shift::Sub,
+                Shift::Super,
+                Shift::Length { len: a, scale: b },
+                Shift::Percent { percent: a, px: b, scale: a },
+            ] {
                 assert!(e.shift_of(s).abs() <= FAR);
             }
             let sum = Shifts::NONE.with(a).with(b);
@@ -314,5 +343,8 @@ fn everything_stays_finite() {
         }
     }
     assert_eq!(Shifts::NONE.with(FAR).with(FAR), Shifts { sum: FAR, cut: FAR });
+    // 1 つずつ切り捨てる（和の .01 を切り捨てると 0）
+    assert_eq!(Shifts::NONE.with(0.02).with(-0.01).cut, 1.0 / 64.0);
+    assert_eq!(x_height(Some(5.0), 0.0, 0.0, 0.0, 20.0), FAR);
     assert_eq!(bounded(f64::NAN), 0.0);
 }

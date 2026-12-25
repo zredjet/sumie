@@ -823,7 +823,7 @@ pub(crate) const JOIN_CHAR: u64 = UNICODE_PROPS + 4;
 // D：装飾の線と基準線
 /// 途切れの墨を探す：輪郭の命令 1 つ（写して、帯の上下の端と横切る所を式で解く）・3 次曲線の余分（縦の極を解く）・3 次曲線と帯の端の交わり 1 つ
 /// （2 分探索。`INK_STEPS` 回で、1 回は曲線の値 1 つを順に求める分の 9 ns ほど）。
-pub(crate) const INK_SEGMENT: u64 = 32;
+pub(crate) const INK_SEGMENT: u64 = 48;
 pub(crate) const INK_CUBIC: u64 = 64;
 pub(crate) const INK_ROOT: u64 = 10 * INK_STEPS as u64;
 /// 3 次曲線と帯の端の交わりを探す 2 分探索の回数（t の幅は 2⁻³²。値に入る定数）。

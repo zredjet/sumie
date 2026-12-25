@@ -51,7 +51,17 @@ fn px(v: f64) -> Weight {
 }
 
 fn run(x: f64, y: f64, len: f64) -> Run {
-    Run { x, y, len, lead: 0.0, shift: Point::new(0.0, 0.0), snap: WaveSnap::Both }
+    Run { x, y, len, lead: 0.0, across: by(0.0), down: by(0.0), snap: WaveSnap::Both }
+}
+
+/// 画面と同じ向きの軸。
+fn by(by: f64) -> Axis {
+    Axis { by, back: false }
+}
+
+/// 画面と逆の向きの軸。
+fn back(by: f64) -> Axis {
+    Axis { by, back: true }
 }
 
 /// 上 16・下 4・20 px の字の線。
@@ -70,6 +80,10 @@ fn weights() {
     for (v, want) in [(2.5, w(3.0, false)), (2.49, w(2.0, false)), (0.5, w(1.0, false)), (0.49, w(0.0, true))] {
         assert_eq!(line_weight(Thickness::Length(v), 27.0), want);
         assert_eq!(line_weight(Thickness::Percent(v * 5.0), 20.0), want);
+    }
+    // 長さは f32 に丸めてから四捨五入する：`0.58em` × 25 px は f64 で 14.499…、Chrome は 15（反対に `0.59em` × 50 px は 29.5 のまま 30）
+    for (em, size, want) in [(0.58, 25.0, 15.0), (0.29, 50.0, 15.0), (0.7, 45.0, 32.0), (0.59, 50.0, 30.0)] {
+        assert_eq!(line_weight(Thickness::Length(em * size), 27.0), w(want, false), "{em}em {size}");
     }
     // 先に大きさを掛ける（先に 100 で割ると 14.499… で 14。Chrome は 15）
     assert_eq!(line_weight(Thickness::Percent(58.0), 25.0), w(15.0, false));
@@ -108,6 +122,10 @@ fn from_font_weights() {
         }
     }
     assert_eq!(from_font(Some(50), 0, 0.2, 40.0), 2000.0);
+    // 先に掛ける（先に 1 em で割ると 14.499…。破線の棒の長さが変わる）
+    assert_eq!(from_font(Some(145), 1000, 0.2, 100.0), 14.5);
+    // 下の高さの比は 16.16 に四捨五入してから：50/1000 は少し大きくなり、40 px でちょうど 2 px にならない
+    assert_eq!((from_font(None, 1000, 0.05, 40.0), from_font(None, 1024, 0.25, 40.0)), (3.0 * 0.2362, 10.0 * 0.2362));
 }
 
 /// 高さの式（A ＝ 16・D ＝ 4・20 px と、A − D が奇数の A ＝ 15・D ＝ 4・19 px）。上の端と、2 本目のずれ。
@@ -138,6 +156,11 @@ fn heights_by_rule() {
     // Arial の 12.5 px × 1.2：主な書体の大きさは 15 px ちょうど（f32 の積の 15.000001 だと 1 px 上がる。`m6-d1/refute1-size/fine.py`）
     assert_eq!(of(under, 1.5, up, &Extents::new(14.0, 3.0, 8.0, 15.0)).0, -15.0);
     assert_eq!(of(under, 1.5, up, &Extents::new(14.0, 3.0, 8.0, f64::from(12.5f32 * 1.2f32))).0, -16.0);
+    // 太さが整数なら、そのまま（切り上げと同じにならない）
+    assert_eq!(of(under, 2.0, up, &even), (-16.0 - 2.0 - 1.0, -3.0));
+    // 字の下に出す線は、箱の端の半端を切り捨てる：(20 − 15 ＋ 4) ÷ 2 ＝ 4.5
+    let half = Extents::new(15.0, 4.0, 9.0, 20.0);
+    assert_eq!((of(under, 1.9, down, &half).0, of(over, 1.9, up, &half).0), (4.0 + 1.0, 4.0 + 1.0));
     // 下の方が高い書体でも、奇数は奇数
     let deep = Extents::new(4.0, 15.0, 9.0, 19.0);
     assert_eq!(of(over, 1.9, down, &deep).0, -4.0 - 1.0 - 1.0);
@@ -327,7 +350,13 @@ fn dashes_of_fractional_weights() {
     // 2.4 px は 2 px
     let d = of(LineStyle::Dotted, 24.0, 40.0);
     assert_eq!((d.on, d.period, d.count, d.t, d.y), (2.0, 4.0, 25, 2.4, 43.0));
-    // 3.6 px は丸い点（4 px）
+    // 1 px に足りない取り消し線の中心は、上の端（−16/3 − .35）から .5
+    let thin = drawn(LineKind::Through, LineStyle::Dashed, line_weight(Thickness::Auto, 7.0));
+    let LineShape::Dashes(d) = thin.form(&run(0.0, 40.25, 100.0)) else { panic!() };
+    assert_eq!(d.y, 35.5);
+    // 3.6 px は丸い点（4 px）。頭と間も 4 px の点として並べる
+    let d = of(LineStyle::Dotted, 36.0, 40.0);
+    assert_eq!((d.from, d.to, d.period, d.count, d.t), (2.0, 98.0, 8.0, 13, 3.6));
     assert!(of(LineStyle::Dotted, 36.0, 40.0).round && !of(LineStyle::Dotted, 34.0, 40.0).round);
     // 1 px に足りない線の中心は、1 px とみて寄せる：下線の上の端 1 ＋ .5
     assert_eq!([40.45, 40.55].map(|y| of(LineStyle::Dotted, 7.0, y).y), [41.5, 42.5]);
@@ -465,10 +494,10 @@ fn wave_snapping() {
     let mut rng = ChaCha::from_u64(0x3a7e);
     for _ in 0..2000 {
         let mut u = || rng.below(64_000) as f64 / 640.0 - 50.0;
-        let r = Run { shift: Point::new(u(), u()), ..run(u(), u(), u() + 60.0) };
+        let r = Run { across: by(u()), down: by(u()), ..run(u(), u(), u() + 60.0) };
         let v = wave(px(2.0), &r);
         let one_piece = |v: f64| (v - v.round()).abs() < 1e-9;
-        assert!(one_piece(v.head + r.shift.x) && one_piece(v.y + r.shift.y - 0.5), "{r:?} {v:?}");
+        assert!(one_piece(v.head + r.across.by) && one_piece(v.y + r.down.by - 0.5), "{r:?} {v:?}");
         let mid = r.y + 4.0;
         assert!((v.y - 0.5 - mid).abs() <= 0.5 + 1.0 / 64.0, "{r:?} {v:?}");
         let phase = |v: &Wave| (v.head - v.from).rem_euclid(2.0 * v.half);
@@ -484,8 +513,16 @@ fn wave_snapping() {
         }
     }
     // ちょうど .5 は大きい方へ
-    let v = wave(px(2.0), &Run { shift: Point::new(0.25, 0.25), ..run(5.25, 40.25, 60.0) });
+    let v = wave(px(2.0), &Run { across: by(0.25), down: by(0.25), ..run(5.25, 40.25, 60.0) });
     assert_eq!((v.head + 2.0 * 5.5 + 0.25, v.y + 0.25), (6.0, 45.5));
+    // 0 より小さい側でも、軸が画面と逆を向いていても、文字の側で大きい方（Chrome 159 の縦の 40 例。`m6-d1/waveflip.py`）
+    for axis in [by, back] {
+        let v = wave(px(2.0), &Run { across: axis(0.0), down: axis(-0.25), ..run(-5.5, -44.25, 60.0) });
+        assert_eq!((v.head + 2.0 * 5.5, v.y - 0.25), (-5.0, -39.5));
+    }
+    // 切る升は、寄せる前の中心（40.59375 ＋ 4）から。振れ 7.5 × .2887 ＋ 1 ＝ 3.165
+    let v = wave(px(2.0), &run(5.0, 40.6, 60.0));
+    assert_eq!((v.top, v.bottom), (44.59375 - 3.0, 44.59375 + 4.0));
 }
 
 /// 周期の並びは、線の端（太さの分だけ外まで）を覆い、外に余らない。
@@ -572,7 +609,7 @@ fn bands() {
 /// 後の線に残る行：上の端の行から、下の端の行まで（下の端がちょうど整数なら、その下の 1 行も）。平行移動の端数は、画面で数える。
 #[test]
 fn rows_left_for_later_lines() {
-    let rows = |style, w: f64, y: f64, dy: f64| drawn(LineKind::Under, style, px(w)).rows(y, dy);
+    let rows = |style, w: f64, y: f64, dy: f64| drawn(LineKind::Under, style, px(w)).rows(y, by(dy));
     assert_eq!(rows(LineStyle::Solid, 4.0, 50.0, 0.0), (52.0, 57.0));
     assert_eq!(rows(LineStyle::Solid, 4.0, 50.3, 0.0), (52.0, 57.0));
     assert_eq!(rows(LineStyle::Solid, 4.0, 50.0, 0.25), (51.75, 56.75));
@@ -582,14 +619,23 @@ fn rows_left_for_later_lines() {
     assert_eq!(rows(LineStyle::Dotted, 4.0, 50.0, 0.0), (52.0, 57.0));
     // 波（2 px）：上の端 1 ＋ ずれ 3 の中心から、−3 と ＋4
     assert_eq!(rows(LineStyle::Wavy, 2.0, 50.0, 0.0), (51.0, 59.0));
+    // 字の下が画面の上か左を向けば、画面で大きい方の端は、線の上の端
+    let turned = |y, dy| drawn(LineKind::Under, LineStyle::Solid, px(4.0)).rows(y, back(dy));
+    assert_eq!(
+        (turned(50.0, 0.0), turned(50.0, 0.25), turned(50.25, 0.0)),
+        ((51.0, 56.0), (51.75, 56.75), (52.0, 57.0))
+    );
+    // 1 px より細い線は、1 px とみる（8 px の字の自動の太さ ＝ .8 px）
+    let thin = drawn(LineKind::Under, LineStyle::Solid, line_weight(Thickness::Auto, 8.0));
+    assert_eq!((thin.rows(40.0, by(0.0)), thin.rows(40.0, back(0.0))), ((41.0, 43.0), (40.0, 42.0)));
 }
 
 /// 切れ目：余白は太さ（13 px まで。字を伸ばせば一緒に伸びる）、画面の画素へ四捨五入。
 #[test]
 fn gaps() {
     let ink = InkSpan { left: 14.0, right: 24.0 };
-    let gap = |w, x, stretch, dx| {
-        let g = drawn(LineKind::Under, LineStyle::Solid, w).gap(ink, x, 0.0, stretch, dx).unwrap();
+    let gap = |w, x, stretch, dx: Option<f64>| {
+        let g = drawn(LineKind::Under, LineStyle::Solid, w).gap(ink, x, 0.0, stretch, dx.map(by)).unwrap();
         (g.from, g.to)
     };
     assert_eq!(gap(px(4.0), 16.0, 1.0, Some(0.0)), (26.0, 44.0));
@@ -601,14 +647,24 @@ fn gaps() {
     assert_eq!(gap(px(40.0), 16.0, 1.0, Some(0.0)), (17.0, 53.0));
     assert_eq!(gap(px(4.0), 16.0, 1.5, Some(0.0)), (24.0, 46.0));
     assert_eq!(gap(px(4.0), 16.0, -1.5, Some(0.0)), (24.0, 46.0));
+    // 上限は、伸ばす前の太さに掛かる
+    assert_eq!((gap(px(40.0), 16.0, 1.5, None), gap(px(10.0), 16.0, 1.5, None)), ((10.5, 59.5), (15.0, 55.0)));
+    // ちょうど .5 は、画面で大きい方へ（0 より小さい側でも）。軸が逆を向けば、文字の側では小さい方
+    assert_eq!(gap(px(4.0), -36.5, 1.0, Some(0.0)), (-26.0, -8.0));
+    let turned =
+        |x, dx| drawn(LineKind::Under, LineStyle::Solid, px(4.0)).gap(ink, x, 0.0, 1.0, Some(back(dx))).unwrap();
+    assert_eq!(turned(16.5, 0.0), Gap { from: 26.0, to: 44.0 });
+    assert_eq!(turned(16.51, 0.0), Gap { from: 26.0, to: 44.0 });
+    assert_eq!(turned(16.52, 0.0), Gap { from: 27.0, to: 45.0 });
+    assert_eq!(turned(-36.25, -0.25), Gap { from: -26.75, to: -8.75 });
     assert_eq!(gap(line_weight(Thickness::Auto, 27.0), 16.0, 1.0, None), (27.3, 42.7));
     // 余白 0 と、幅のない墨：切れ目なし
     let line = drawn(LineKind::Under, LineStyle::Dotted, px(0.0));
-    assert_eq!(line.gap(InkSpan { left: 5.0, right: 5.0 }, 0.0, 0.0, 1.0, Some(0.0)), None);
-    assert_eq!(line.gap(ink, 0.0, 0.0, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
+    assert_eq!(line.gap(InkSpan { left: 5.0, right: 5.0 }, 0.0, 0.0, 1.0, Some(by(0.0))), None);
+    assert_eq!(line.gap(ink, 0.0, 0.0, 1.0, Some(by(0.0))), Some(Gap { from: 14.0, to: 24.0 }));
     // 線の頭は 1/64 px へ切り捨て、そこからの送りの和は丸めない
     assert_eq!(line.gap(ink, 0.51, 0.0, 1.0, None), Some(Gap { from: 14.5, to: 24.5 }));
-    assert_eq!(line.gap(ink, 0.499, 0.01, 1.0, Some(0.0)), Some(Gap { from: 14.0, to: 24.0 }));
+    assert_eq!(line.gap(ink, 0.499, 0.01, 1.0, Some(by(0.0))), Some(Gap { from: 14.0, to: 24.0 }));
     assert_eq!(line.gap(ink, -0.51, 0.25, 1.0, None), Some(Gap { from: 13.75, to: 23.75 }));
 }
 
@@ -628,7 +684,11 @@ fn ends_sit_on_the_grid() {
     for style in STYLES {
         let l = drawn(LineKind::Under, style, px(3.0));
         for dy in [0.3, 0.012] {
-            assert_eq!((l.band(40.99), l.rows(40.99, dy)), (l.band(40.984_375), l.rows(40.984_375, dy)), "{style:?}");
+            assert_eq!(
+                (l.band(40.99), l.rows(40.99, by(dy))),
+                (l.band(40.984_375), l.rows(40.984_375, by(dy))),
+                "{style:?}"
+            );
         }
         assert_eq!(l.form(&run(3.99, 40.99, 50.99)), l.form(&run(3.984_375, 40.984_375, 51.0)), "{style:?}");
     }
@@ -640,7 +700,23 @@ fn ink_of(d: &str, lo: f64, hi: f64) -> Option<(f64, f64)> {
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-    ink(path, &ID, Band { lo, hi }, &b).unwrap().map(|i| (i.left, i.right))
+    ink(path, &ID, Band { lo, hi }, 0.0, &b).unwrap().map(|i| (i.left, i.right))
+}
+
+/// 合成の太字：帯と左右を、太らせる幅の半分だけ広げる（負と NaN は 0）。
+#[test]
+fn ink_grows_with_the_bold() {
+    let b = free();
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    path_data(b"M2 0H6V4H2Z", &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let at = |lo, grow| ink(path, &ID, Band { lo, hi: 9.0 }, grow, &b).unwrap().map(|i| (i.left, i.right));
+    assert_eq!((at(3.0, 0.0), at(3.0, 0.5)), (Some((2.0, 6.0)), Some((1.5, 6.5))));
+    // 下の端（4）より下の帯は、広げて届くときだけ切る
+    assert_eq!((at(4.25, 0.0), at(4.25, 0.125), at(4.25, 0.5)), (None, None, Some((1.5, 6.5))));
+    assert_eq!((at(3.0, -0.5), at(3.0, f64::NAN)), (at(3.0, 0.0), at(3.0, 0.0)));
+    let far = at(3.0, f64::INFINITY).unwrap();
+    assert!(far.0.is_finite() && far.1.is_finite());
 }
 
 /// 帯の端に触れる字（Chrome 159 で測った組。`m6-d1/edge.py`〜`edge3.py`）。
@@ -768,7 +844,7 @@ fn ink_matches_a_fine_walk() {
         let hi = if case % 4 == 0 { lo } else { lo + rng.below(80) as f64 / 10.0 };
         // 上が正の 1 em の座標から、縮めて裏返す
         let t = Transform { a: 0.5, b: 0.0, c: 0.125, d: -0.25, e: 1.0, f: 2.0 };
-        let got = ink(path, &t, Band { lo, hi }, &b).unwrap();
+        let got = ink(path, &t, Band { lo, hi }, 0.0, &b).unwrap();
         let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut hit = |x: f64| {
             left = left.min(x);
@@ -906,6 +982,27 @@ fn keep_cost_of_nested_rows() {
     }
 }
 
+/// 行の組が 1 つで切れ目が多い線：始まりがばらばらでも、並べ替えと境の分まで [`keep_cost`] の内。
+#[test]
+fn keep_cost_of_many_cuts() {
+    for n in [32u64, 64, 1000, 4096] {
+        let area = Rect { x0: -1.0, y0: 0.0, x1: 10.0 * n as f64, y1: 200.0 };
+        // 2 で割り切れない歩幅で、全部の位置を 1 度ずつ回る
+        let step = 2 * (n / 3) + 1;
+        let cuts: Vec<Cut> = (0..n)
+            .map(|k| 10.0 * ((k * step) % n) as f64)
+            .map(|from| Cut::new(Gap { from, to: from + 5.0 }, Some((1.0, 199.0))))
+            .collect();
+        let b = free();
+        let mut out = MVec::new(&b);
+        keep_rects(area, &cuts, &mut out, &b).unwrap();
+        let (work, bytes) = keep_cost(n, 1);
+        assert!(b.work() <= work && b.peak() <= bytes, "{n}：{} ≤ {work}、{} ≤ {bytes}", b.work(), b.peak());
+        // 緩すぎない
+        assert!(b.work() * 2 > work, "{n}：{} と {work}", b.work());
+    }
+}
+
 /// 払いの値そのもの：払い忘れた所があれば、ここで減る（見積もりとの大小だけでは見つからない）。
 #[test]
 fn work_is_paid_everywhere() {
@@ -919,8 +1016,8 @@ fn work_is_paid_everywhere() {
     w.close().unwrap();
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
     let before = b.work();
-    ink(path, &Transform::IDENTITY, Band { lo: 2.0, hi: 4.0 }, &b).unwrap();
-    assert_eq!(b.work() - before, 1504, "墨");
+    ink(path, &Transform::IDENTITY, Band { lo: 2.0, hi: 4.0 }, 0.0, &b).unwrap();
+    assert_eq!(b.work() - before, 1584, "墨");
     let cut = |from: f64, rows| Cut::new(Gap { from, to: from + 2.0 }, rows);
     let cuts = [cut(1.0, None), cut(5.0, Some((2.0, 4.0))), cut(9.0, Some((3.0, 6.0))), cut(4.0, Some((50.0, 60.0)))];
     let mut out = MVec::new(&b);
@@ -944,6 +1041,15 @@ fn counts_do_not_grow_with_the_position() {
     {
         let shape = l.form(&Run { lead, ..run(x, 40.0, len) });
         assert!(shape.count() as f64 <= len / 2.0 + 1.0, "{x} {lead} {len}：{}", shape.count());
+        let waves = drawn(LineKind::Under, LineStyle::Wavy, px(1.0)).form(&run(x, 40.0, len)).count();
+        assert!(waves as f64 <= len / 7.0 + 3.0, "{x} {len}：{waves}");
+    }
+    // 二重は 2 本
+    let bars = |style| drawn(LineKind::Under, style, px(1.0)).form(&run(0.0, 40.0, 9.0)).count();
+    assert_eq!((bars(LineStyle::Solid), bars(LineStyle::Double)), (1, 2));
+    // 整数の升に載せると長さが 0 になる点線・破線は、描かない
+    for style in [LineStyle::Dotted, LineStyle::Dashed] {
+        assert_eq!(drawn(LineKind::Under, style, px(1.0)).form(&run(0.25, 40.0, 0.5)), LineShape::Empty);
     }
     assert_eq!(line_weight(Thickness::FromFont(5e-324), 20.0), Weight { t: 0.0, zero: false });
 }
@@ -992,19 +1098,26 @@ fn wild_values_stay_finite() {
                         let rule = [PLAIN, LineRule::Central { above: true }, LineRule::Central { above: false }][i];
                         let Some(l) = line(kind, style, w, rule, &Extents::new(c, a, c, a)) else { continue };
                         for y in [40.0, a, c] {
-                            let r = Run { lead: y, shift: Point::new(a, c), ..run(a, y, c) };
+                            let r = Run { lead: y, across: by(a), down: back(c), ..run(a, y, c) };
                             let shape = l.form(&r);
                             if shape != LineShape::Empty {
                                 assert!(good(shape.clip_area()), "{l:?} {r:?} {shape:?}");
                             }
                             // 点は 2 px に 1 つ、波は 7 px に 1 つまで
                             let long = math::max(bounded(c), 0.0);
-                            assert!(shape.count() as f64 <= long / 2.0 * 1.001 + 4.0, "{l:?} {r:?} {shape:?}");
-                            let (top, bottom) = l.rows(y, a);
+                            let least = if style == LineStyle::Wavy { 7.0 } else { 2.0 };
+                            assert!(shape.count() as f64 <= long / least * 1.001 + 4.0, "{l:?} {r:?} {shape:?}");
+                            let (top, bottom) = l.rows(y, Axis { by: a, back: i == 1 });
                             assert!(top.is_finite() && bottom.is_finite() && top <= bottom);
                             let Some(band) = l.band(y) else { continue };
                             assert!(band.lo.is_finite() && band.hi.is_finite() && band.lo <= band.hi, "{band:?}");
-                            if let Some(g) = l.gap(InkSpan { left: -bounded(a).abs(), right: 3.0 }, c, y, a, Some(c)) {
+                            if let Some(g) = l.gap(
+                                InkSpan { left: -bounded(a).abs(), right: 3.0 },
+                                c,
+                                y,
+                                a,
+                                Some(Axis { by: c, back: i == 1 }),
+                            ) {
                                 assert!(g.from.is_finite() && g.to.is_finite());
                                 let mut out = MVec::new(&b);
                                 let cuts = [Cut::new(g, None), Cut::new(g, Some((top, bottom)))];
@@ -1047,7 +1160,7 @@ fn ink_cost_and_wild_transforms() {
         };
         let c = free();
         let lo = rng.unit_f64();
-        let got = ink(path, &t, Band { lo, hi: lo + 0.2 * rng.unit_f64() }, &c).unwrap();
+        let got = ink(path, &t, Band { lo, hi: lo + 0.2 * rng.unit_f64() }, 0.0, &c).unwrap();
         assert!(c.work() <= ink_cost(verbs.len() as u64, cubics) && c.max_spend() < CANCEL_INTERVAL);
         assert!(got.is_none_or(|i| i.left.is_finite() && i.right.is_finite() && i.left <= i.right));
     }
@@ -1058,7 +1171,7 @@ fn ink_cost_and_wild_transforms() {
     path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
     let c = free();
     let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
-    ink(path, &ID, Band { lo: 0.45, hi: 0.55 }, &c).unwrap();
+    ink(path, &ID, Band { lo: 0.45, hi: 0.55 }, 0.0, &c).unwrap();
     assert!(c.work() * 2 > ink_cost(2, 1), "{} {}", c.work(), ink_cost(2, 1));
 }
 
@@ -1097,7 +1210,7 @@ fn digest_is_the_same_everywhere() {
         let mut pick = || baselines[r.below(7) as usize];
         let (text, own, align) = (pick(), pick(), pick());
         let shifts = Shifts::NONE
-            .with(e.shift_of(Shift::Length(r.unit_f64() * 9.0 - 4.0)))
+            .with(e.shift_of(Shift::Length { len: r.unit_f64() * 9.0 - 4.0, scale: 1.0 }))
             .with(e.shift_of(Shift::Percent { percent: r.unit_f64() * 90.0, px: size, scale: 1.0 }));
         let own = (r.below(2) == 0).then_some(own);
         let placed = Placing {
@@ -1125,8 +1238,15 @@ fn digest_is_the_same_everywhere() {
             continue;
         };
         let shift = Point::new(r.unit_f64(), r.unit_f64());
-        let run =
-            Run { x: r.unit_f64() * 40.0 - 10.0, y, len: r.unit_f64() * 200.0, lead: 0.0, shift, snap: WaveSnap::Both };
+        let run = Run {
+            x: r.unit_f64() * 40.0 - 10.0,
+            y,
+            len: r.unit_f64() * 200.0,
+            lead: 0.0,
+            across: by(shift.x),
+            down: by(shift.y),
+            snap: WaveSnap::Both,
+        };
         let shape = line.form(&run);
         match shape {
             LineShape::Empty => put(-2.0),
@@ -1152,10 +1272,10 @@ fn digest_is_the_same_everywhere() {
             w.close().unwrap();
             let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
             let t = Transform { a: size, b: 0.0, c: 0.0, d: -size, e: 0.0, f: 0.0 };
-            if let Some(ink) = ink(path, &t, band, &b).unwrap() {
+            if let Some(ink) = ink(path, &t, band, 0.0, &b).unwrap() {
                 [ink.left, ink.right].into_iter().for_each(&mut put);
                 for at in [0.0, size * 1.1, size * 2.3] {
-                    cuts.extend(line.gap(ink, run.x, at, 1.0, Some(shift.x)).map(|g| Cut::new(g, None)));
+                    cuts.extend(line.gap(ink, run.x, at, 1.0, Some(by(shift.x))).map(|g| Cut::new(g, None)));
                 }
             }
         }
@@ -1163,7 +1283,7 @@ fn digest_is_the_same_everywhere() {
         keep_rects(shape.clip_area(), &cuts, &mut out, &b).unwrap();
         out.as_slice().iter().for_each(|q| [q.x0, q.y0, q.x1, q.y1].into_iter().for_each(&mut put));
     }
-    assert_eq!(format!("{h:016x}"), "107ee91e26b7f70d");
+    assert_eq!(format!("{h:016x}"), "d7c8746b51edb654");
 }
 
 /// 途切れの切り抜きの範囲：実線は矩形そのもの、点線・破線・二重は、丸い端も入れて 1 px 広い。波は、左右と升の上下の端ちょうど。
@@ -1210,7 +1330,7 @@ fn calibrate() {
         path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
         let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
         say(name, &|b| {
-            std::hint::black_box(ink(path, &ID, Band { lo: 2.5, hi: 5.5 }, b).unwrap());
+            std::hint::black_box(ink(path, &ID, Band { lo: 2.5, hi: 5.5 }, 0.0, b).unwrap());
         });
     }
     let area = Rect { x0: 0.0, y0: 0.0, x1: 9000.0, y1: 40.0 };

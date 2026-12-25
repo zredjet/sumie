@@ -37,10 +37,16 @@ fn near64(v: f64) -> f64 {
     (v * 64.0 - 0.5).ceil() / 64.0
 }
 
-/// 画面の px の、文字の大きさ。Chrome は大きさも倍率も f32 で持つので、f32 に丸めてから掛ける（積も f32）。`size` と `scale` は、文字の大きさ
-/// （ユーザー単位）と、画面への倍率。
+/// f32 に丸める（Chrome が f32 で持つ値と同じにする）。
+pub(crate) fn single(v: f64) -> f64 {
+    f64::from(bounded(v) as f32)
+}
+
+/// ユーザー単位の値を、画面の px にする。Chrome は値も倍率も f32 で持つので、f32 に丸めてから掛ける（積も f32）。**文字の大きさ・長さ・位置
+/// （[`Placed::line_y`] の `y`、[`Placed::line_x`] の `x`、`decor::Run::x`）のどれも、この口を通す**：f64 で掛けると、45 × 0.7（f64 では
+/// 31.499…、f32 では 31.5）のような所で、線が 1 px ずれる。`dy`・`dx` は、`y`・`x` と別々にこの口を通し、足すたびに f32 に丸める。
 ///
-/// 大きさは 2 つを使い分ける（`font-size-adjust` のある字で違う。Chrome 159 の実測）：
+/// 文字の大きさは 2 つを使い分ける（`font-size-adjust` のある字で違う。Chrome 159 の実測）：
 /// - **書いた大きさ**（`font-size`。調整の前）の [`screen_px`]：`baseline-shift` の %（[`Shift::Percent`]）と、自動と % の太さ（`decor::line_weight`）。
 ///   `em` の長さも、調整の前の大きさで解いておく
 /// - **主な書体の大きさ**（`text::layout::main_px` の答え。調整の後で、0.01 px に切り捨てたもの）：上下の高さ・`x` の高さ・`central` の線の式
@@ -48,16 +54,16 @@ fn near64(v: f64) -> f64 {
 ///
 /// 縮めた小文字（`small-caps`）と代わりの書体の字でも、この 2 つのまま（区切りごとの `text::layout::RunLook::px` は使わない）。
 #[allow(dead_code, reason = "D をつなぐ単位が使う")]
-pub(crate) fn screen_px(size: f64, scale: f64) -> f64 {
-    let (size, scale) = (bounded(size) as f32, bounded(scale) as f32);
-    bounded(f64::from(size * scale))
+pub(crate) fn screen_px(value: f64, scale: f64) -> f64 {
+    // f32 どうしの積は f64 で正確に出るので、丸めは 1 回だけ
+    single(single(value) * single(scale))
 }
 
 /// 基準線の種類。`text-top`・`use-script`・`no-change`・`reset-size` は値を書いていないのと同じ（呼び手が落とす）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Baseline {
-    /// `alphabetic`・`baseline` と、横書きの `auto`
+    /// `alphabetic` と、横書きの `auto`。`alignment-baseline` の `baseline` は、これではなく `auto` と同じ（[`Placing::align`] を None にする）
     Alphabetic,
     /// `x` の高さの半分
     Middle,
@@ -122,15 +128,13 @@ impl Extents {
         match shift {
             Shift::Sub => (self.up + self.down) / 2.0,
             Shift::Super => -(self.up + self.down) / 2.0,
-            Shift::Length(v) => -bounded(v),
+            Shift::Length { len, scale } => -screen_px(len, scale),
             // % は、四捨五入した文字の大きさに対する割合。Chrome は大きさをユーザー単位に戻してから割合を取り、1 回ごとに f32 に丸める（58% × 25 が
             // 14.5 に届くか、−50% × 15 px × 1.5 倍が 11.5 に届かないかは、この順で決まる）
             Shift::Percent { percent, px, scale } => {
-                let scale = f64::from(bounded(scale) as f32);
-                let user = f64::from((half_up(bounded(px)) / scale) as f32);
-                let part = f64::from((bounded(user) * bounded(percent)) as f32);
-                let part = f64::from((bounded(part) / 100.0) as f32);
-                bounded(-f64::from((part * scale) as f32))
+                let user = single(half_up(bounded(px)) / single(scale));
+                let part = single(single(user * bounded(percent)) / 100.0);
+                -screen_px(part, scale)
             }
         }
     }
@@ -141,8 +145,12 @@ impl Extents {
 pub(crate) enum Shift {
     Sub,
     Super,
-    /// 画面の px の長さ（書いた長さ × 倍率。丸めない）。正は上へ
-    Length(f64),
+    /// ユーザー単位の長さと、画面への倍率。正は上へ。`em` は、書いた数 × 調整の**前**の `font-size` を f64 のまま渡す（積だけを f32 に
+    /// 丸める。書いた数を先に f32 に丸めると、0.59em × 50 が 29.5 に届かない）
+    Length {
+        len: f64,
+        scale: f64,
+    },
     /// `percent` は書いた数のまま（50% は 50）、`px` は、書いた要素の文字の大きさ（調整の**前**の [`screen_px`]）、`scale` は
     /// 画面への倍率
     Percent {
@@ -181,7 +189,7 @@ pub(crate) struct Placing {
     pub(crate) text: Baseline,
     /// 字の直下の要素の `dominant-baseline`（書いたか受け継いだ値）。`auto` なら None（`text` の値に戻る）
     pub(crate) own: Option<Baseline>,
-    /// 字の直下の要素の `alignment-baseline`（`auto`・効かない値・`text` に書いたものは None）
+    /// 字の直下の要素の `alignment-baseline`（`auto`・`baseline`・効かない値・`text` に書いたものは None）
     pub(crate) align: Option<Baseline>,
     /// 書字方向の既定（`text` の `auto` を直した値）
     pub(crate) usual: Baseline,
@@ -207,7 +215,7 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
-    /// 横書きの、飾りの線が乗るベースライン（`decor::Run::y`）。`y` は、`y`・`dy` で決まる点の画面の px（文字の座標）。
+    /// 横書きの、飾りの線が乗るベースライン（`decor::Run::y`）。`y` は、`y`・`dy` で決まる点の画面の px（[`screen_px`] の答え。文字の座標）。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn line_y(&self, y: f64) -> f64 {
         bounded(cut64(bounded(y) + self.shift - self.up) + self.up + self.snap)

@@ -2804,8 +2804,8 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
     use crate::geom::{PathRef, PathWriter, Point, Transform};
     use crate::text::baseline::{Baseline, Extents, Placing, Shift, Shifts, bounded, screen_px, x_height};
     use crate::text::decor::{
-        Cut, Gap, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, above, from_font, ink, ink_cost,
-        keep_cost, keep_rects, line, line_weight, noskip::uncut,
+        Axis, Cut, Gap, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, above, from_font, ink,
+        ink_cost, keep_cost, keep_rects, line, line_weight, noskip::uncut,
     };
     let mut d = DecorBytes { data };
     // 書体の高さと、字の基準線
@@ -2820,7 +2820,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
         shifts = shifts.with(e.shift_of(match d.byte() % 4 {
             0 => Shift::Sub,
             1 => Shift::Super,
-            2 => Shift::Length(d.number()),
+            2 => Shift::Length { len: d.number(), scale: zoom },
             _ => Shift::Percent { percent: d.number(), px: written, scale: zoom },
         }));
     }
@@ -2834,13 +2834,16 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
     if ![px, x, placed.at, placed.nudge, y, placed.line_x(y)].iter().all(|v| v.is_finite()) {
         return Ok(Check::Violation("基準線の答えが有限でない"));
     }
+    let (x, len, lead) = (d.number(), d.number(), d.number());
+    let (dx, dy, bits) = (d.number(), d.number(), d.byte());
     let run = Run {
-        x: d.number(),
+        x,
         y,
-        len: d.number(),
-        lead: d.number(),
-        shift: Point::new(d.number(), d.number()),
-        snap: match d.byte() % 3 {
+        len,
+        lead,
+        across: Axis { by: dx, back: bits & 64 != 0 },
+        down: Axis { by: dy, back: bits & 128 != 0 },
+        snap: match bits % 3 {
             0 => WaveSnap::Both,
             1 => WaveSnap::Row,
             _ => WaveSnap::Off,
@@ -2924,7 +2927,8 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
                 return Ok(Check::Violation("線の範囲が壊れている"));
             }
             // 点は 2 px に 1 つ、波は 7 px に 1 つまで
-            if shape.count() as f64 > math::max(run.len, 0.0) / 2.0 * 1.001 + 4.0 {
+            let least = if *style == LineStyle::Wavy { 7.0 } else { 2.0 };
+            if shape.count() as f64 > math::max(run.len, 0.0) / least * 1.001 + 4.0 {
                 return Ok(Check::Violation("点・棒・波の数が、長さに見合わない"));
             }
             if !sound_shape(&shape, *style) {
@@ -2948,16 +2952,18 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
                 };
                 let t = Transform { a: g.scale * stretch, b: 0.0, c: 0.0, d: -g.scale, e: 0.0, f: 0.0 };
                 let before = Before::of(budget);
-                let found = ink(path, &t, band, budget)?;
+                // 合成の太字の分。負は 0 とみる
+                let grow = if across { math::max(g.scale / 64.0, 0.0) } else { 0.0 };
+                let found = ink(path, &t, band, grow, budget)?;
                 if !before.within(budget, (ink_cost(path.verbs.len() as u64, g.cubics), 0)) {
                     return Ok(Check::Violation("墨の手間が見積もりを超えた"));
                 }
-                if !ink_holds(budget, path, &t, (band.lo, band.hi), found.map(|i| (i.left, i.right)))? {
+                if !ink_holds(budget, path, &t, (band.lo, band.hi), found.map(|i| (i.left, i.right)), grow)? {
                     return Ok(Check::Violation("墨の範囲が、輪郭の上の点を含まない"));
                 }
                 let Some(found) = found else { continue };
                 out.inks = out.inks.saturating_add(1);
-                if let Some(Gap { from, to }) = line.gap(found, run.x, g.at, stretch, snapped.then_some(run.shift.x)) {
+                if let Some(Gap { from, to }) = line.gap(found, run.x, g.at, stretch, snapped.then_some(run.across)) {
                     if !(from.is_finite() && to.is_finite() && from < to) {
                         return Ok(Check::Violation("切れ目が壊れている"));
                     }
@@ -2986,7 +2992,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
         }
         out.cuts = out.cuts.saturating_add(cuts.len());
         out.rects = out.rects.saturating_add(fresh.len());
-        let rows = line.rows(y, run.shift.y);
+        let rows = line.rows(y, run.down);
         for g in gaps.as_slice() {
             carried.push(Cut::new(Gap { from: g.from, to: g.to }, Some(rows)))?;
         }
@@ -3048,6 +3054,7 @@ fn ink_holds(
     t: &crate::geom::Transform,
     band: (f64, f64),
     found: Option<(f64, f64)>,
+    grow: f64,
 ) -> Result<bool, Error> {
     use crate::geom::{PathSeg, Point, cubic_at, quad_at};
     if found.is_some_and(|(left, right)| !(left.is_finite() && right.is_finite() && left < right)) {
@@ -3057,6 +3064,8 @@ fn ink_holds(
     if path.coords.iter().any(|&v| coarse(v)) {
         return Ok(true);
     }
+    // 帯を広げ、左右を縮めて、広げない形にそろえる
+    let (band, found) = ((band.0 - grow, band.1 + grow), found.map(|(left, right)| (left + grow, right - grow)));
     let slack = 1e-4;
     let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
     // `found` がないときの、当たった所の全部に共通の範囲

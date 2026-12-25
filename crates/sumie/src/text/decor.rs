@@ -11,8 +11,9 @@
 //!    [`noskip`]
 //!
 //! 座標：長さは画面の px（文字の大きさに画面への倍率を掛けたもの）で、縦は下が正。**文字の座標**は、文字の座標系の値に倍率だけを掛けたもので、
-//! 平行移動を含まない。**画面の座標**は平行移動も入れた画素の位置で、[`Run::shift`] を足して移る（裏返しと直角の回転は、平行移動の方を文字の
-//! 向きに直して足す。画面で丸めるのと、文字の側で丸めるのとは、ちょうど .5 の向きだけが違い、Chrome は文字の側の向きになる）。
+//! 平行移動を含まない。**画面の座標**は平行移動も入れた画素の位置で、軸ごとの [`Axis`] で移る（裏返しと直角の回転は、平行移動の方を文字の
+//! 向きに直して足す）。向きが逆の軸では、ちょうど .5 の寄せと、ちょうど整数に乗る端の行が、画面で決めるのと文字の側で決めるのとで違う。
+//! Chrome は、切れ目（[`Line::gap`]）と外の線の行（[`Line::rows`]）は画面の側で、波（[`Line::form`]）は文字の側で決める。
 //!
 //! 縦書きは、字の始点 (x′, y′) に書いた**横書きの線**として渡し、答えの全部を (x′, y′) のまわりに 90 度回す。x′ は画面の x の、アルファベットの
 //! ベースライン（`baseline::Placed::line_x`）、y′ は並ぶ向きの始点を 1/64 px へ切り捨てたもの（`baseline::cut64`）で、`Run::x` ＝ x′、`Run::y` ＝ y′、
@@ -23,7 +24,7 @@
 //!
 //! どの値も Chrome 159 を測って決めた（ADR-241・ADR-253）。答えは、どんな入力でも有限で、点・棒・波の数は、位置に依らず長さに比例する上限を持つ。
 
-use super::baseline::{Baseline, Extents, bounded, cut64, half_up};
+use super::baseline::{Baseline, Extents, bounded, cut64, half_up, single};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -61,7 +62,8 @@ pub(crate) enum Thickness {
     Auto,
     /// 書体の太さ（画面の px。[`from_font`] の答え）
     FromFont(f64),
-    /// 長さ（`em` などを直した px。`em` は調整の前の `font-size`。画面への倍率を掛けない）
+    /// 長さ（`em` などを直した px。画面への倍率を掛けない）。`em` は、書いた数 × 飾りを書いた要素の、調整の前の `font-size` を f64 のまま渡す（積だけ
+    /// を f32 に丸める）
     Length(f64),
     /// 文字の大きさ（画面の px）に対する割合。書いた数のまま（50% は 50）
     Percent(f64),
@@ -83,12 +85,9 @@ pub(crate) fn line_weight(thickness: Thickness, px: f64) -> Weight {
     let (v, whole) = match thickness {
         Thickness::Auto => (px / 10.0, false),
         Thickness::FromFont(v) => (bounded(v), false),
-        Thickness::Length(v) => (half_up(bounded(v)), true),
+        Thickness::Length(v) => (half_up(single(v)), true),
         // 先に掛け、1 回ごとに f32 に丸める（Chrome と同じ。先に 100 で割ると、58% × 25 が 14.5 に届かない）
-        Thickness::Percent(p) => {
-            let part = f64::from((bounded(p) * px) as f32);
-            (half_up(bounded(f64::from((bounded(part) / 100.0) as f32))), true)
-        }
+        Thickness::Percent(p) => (half_up(single(single(bounded(p) * px) / 100.0)), true),
     };
     // 半分にすると 0 になるほど小さい太さは、0 とみる
     if v >= f64::MIN_POSITIVE { Weight { t: v, zero: false } } else { Weight { t: 0.0, zero: whole } }
@@ -101,14 +100,15 @@ const NO_THICKNESS: f64 = 0.2362;
 /// `upem` は 1 em の単位の数、`descent` は下の高さ（1 em に対する比。正）、`px` は主な書体の大きさ（`text::layout::main_px` の答え。[`line_weight`] の
 /// `px` と違い、`font-size-adjust` の調整の後）。取り消し線にも同じ値を使う。
 ///
-/// 0（と、表のないとき）は、下の高さを画面の px で切り上げたものの [`NO_THICKNESS`] 倍、負の値は 1 em の 1/1000（Chrome のとおり）。
+/// 0（と、表のないとき）は、下の高さ（比を 16.16 に四捨五入したもの）を画面の px で切り上げたものの [`NO_THICKNESS`] 倍、負の値は 1 em の 1/1000（Chrome のとおり）。
 #[allow(dead_code, reason = "D をつなぐ単位が使う")]
 pub(crate) fn from_font(written: Option<i16>, upem: u16, descent: f64, px: f64) -> f64 {
     let px = math::max(bounded(px), 0.0);
     let v = match written.unwrap_or(0) {
-        0 => bounded(bounded(descent) * px).ceil() * NO_THICKNESS,
+        0 => bounded(half_up(bounded(descent) * 65536.0) / 65536.0 * px).ceil() * NO_THICKNESS,
         v if v < 0 => px / 1000.0,
-        v => f64::from(v) / f64::from(upem.max(1)) * px,
+        // 先に掛ける（先に割ると、145/1000 × 100 px が 14.5 に届かない）
+        v => f64::from(v) * px / f64::from(upem.max(1)),
     };
     math::max(v, 0.0)
 }
@@ -220,9 +220,40 @@ pub(crate) struct Run {
     pub(crate) len: f64,
     /// 点線・破線の頭を寄せるときに、頭から引いておく長さ：横書きは 0、縦書きは箱の端までの下の高さ（`sideways-lr` は上の高さ）
     pub(crate) lead: f64,
-    /// 文字の座標から画面の座標への平行移動（文字の向きに直したもの：平行移動に、線形の変形の逆を掛けて倍率を掛ける）
-    pub(crate) shift: Point,
+    /// 並ぶ向き（`x`）と、字の下の向き（`y`）の、画面への写し方
+    pub(crate) across: Axis,
+    pub(crate) down: Axis,
     pub(crate) snap: WaveSnap,
+}
+
+/// 文字の座標の軸 1 つの、画面の座標への写し方（平行移動・一様な倍率・裏返し・直角の回転だけ）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Axis {
+    /// 平行移動（文字の向きに直したもの：画面の座標は ±(値 ＋ `by`)）。直角の倍数の向きだけなので、画面の平行移動の x か y の、符号だけを替えた
+    /// 値になる。倍率で割って掛け戻さない（端数がずれて、行が替わる）
+    pub(crate) by: f64,
+    /// 値の増える向きが、画面では左か上になる（180 度の回転・裏返しのほか、縦書きの、字の下の向き）
+    pub(crate) back: bool,
+}
+
+impl Axis {
+    /// 画面の画素に四捨五入する。ちょうど .5 は、画面で大きい方へ。
+    fn pixel(&self, v: f64) -> f64 {
+        let by = bounded(self.by);
+        if self.back { (v + by - 0.5).ceil() - by } else { half_up(v + by) - by }
+    }
+
+    /// `top` から `bottom` までが触れる画面の画素の行（画面で小さい方の端の行から、大きい方の端の行まで。大きい方の端がちょうど整数なら、その先の
+    /// 1 行も入る）。
+    fn lines(&self, top: f64, bottom: f64) -> (f64, f64) {
+        let by = bounded(self.by);
+        let (top, bottom) = (top + by, bottom + by);
+        if self.back {
+            (top.ceil() - 1.0 - by, bottom.ceil() - by)
+        } else {
+            (top.floor() - by, bottom.floor() + 1.0 - by)
+        }
+    }
 }
 
 /// 波を画面の画素に寄せるか。
@@ -371,7 +402,7 @@ impl Line {
         match self.style {
             LineStyle::Solid => LineShape::Bars(Bars { from: x, to: x + len, top, t, second: None }),
             LineStyle::Double => LineShape::Bars(Bars { from: x, to: x + len, top, t, second: Some(top + self.step) }),
-            LineStyle::Wavy => LineShape::Wave(self.wave(x, x + len, top + self.step, self.reach(y), run)),
+            LineStyle::Wavy => LineShape::Wave(self.wave(x, len, top + self.step, self.reach(y), run)),
             LineStyle::Dotted | LineStyle::Dashed => {
                 let lead = bounded(run.lead);
                 let start = (x - lead).trunc();
@@ -447,13 +478,15 @@ impl Line {
         Dashes { to: from + room, period: room / n, count: (n + 1.0) as u64, ..one }
     }
 
-    /// 波（`x` から `to` まで。`mid` は寄せる前の中心、`reach` はそのまわりの升の上下の端）。
-    fn wave(&self, x: f64, to: f64, mid: f64, reach: (f64, f64), run: &Run) -> Wave {
+    /// 波（`x` から `len` だけ。`mid` は寄せる前の中心、`reach` はそのまわりの升の上下の端）。
+    fn wave(&self, x: f64, len: f64, mid: f64, reach: (f64, f64), run: &Run) -> Wave {
+        let to = x + len;
         let base = math::max(self.weight.t, 1.0);
         let half = (2.0 * base + 1.0).floor() + 0.5;
         let amp = (3.0 * base + 1.0).floor() + 0.5;
         let t = if self.weight.zero { 1.0 } else { self.weight.t };
-        let (dx, dy) = (bounded(run.shift.x), bounded(run.shift.y));
+        // 向きが逆の軸でも、ちょうど .5 は文字の側で大きい方へ（Chrome の実測）
+        let (dx, dy) = (bounded(run.across.by), bounded(run.down.by));
         let snapped = |v: f64, d: f64| half_up(v + d) - d;
         let (head, y) = match run.snap {
             WaveSnap::Both => (snapped(x, dx), snapped(mid, dy)),
@@ -463,7 +496,9 @@ impl Line {
         // 線の端の外の周期も、太さの分だけ中へ出る
         let first = ((x - t - head) / (2.0 * half)).floor();
         let last = ((to + t - head) / (2.0 * half)).ceil();
-        let count = math::max(last - first, 0.0) as u64;
+        // 桁の大きな位置では、足し算の丸めで長さが伸びうる
+        let most = ((len + 2.0 * t) / (2.0 * half)).ceil() + 1.0;
+        let count = math::clamp(last - first, 0.0, most) as u64;
         let (top, bottom) = reach;
         Wave { from: x, to, top, bottom, head: head + first * 2.0 * half, y: y + 0.5, t, half, amp, count }
     }
@@ -507,24 +542,21 @@ impl Line {
         Some(Band { lo, hi: math::max(bottom - 0.5, lo) })
     }
 
-    /// この線の切れ目が、後に描く線にも残る行（文字の座標。画面の行 `floor(上の端)` から `floor(下の端)` まで）。`dy` は [`Run::shift`] の縦。
-    pub(crate) fn rows(&self, y: f64, dy: f64) -> (f64, f64) {
-        let dy = bounded(dy);
+    /// この線の切れ目が、後に描く線にも残る行（文字の座標。画面の行 `floor(上の端)` から `floor(下の端)` まで）。`down` は [`Run::down`]。
+    pub(crate) fn rows(&self, y: f64, down: Axis) -> (f64, f64) {
         let (top, bottom) = self.reach(cut64(bounded(y)));
-        ((top + dy).floor() - dy, (bottom + dy).floor() + 1.0 - dy)
+        // 1 px より細い線は、上の端から 1 px とみる
+        down.lines(top, math::max(bottom, top + 1.0))
     }
 
     /// 字の墨から切れ目を作る。字の原点は、線の頭 `head`（[`Run::x`]。1/64 px へ切り捨てる）から `at` だけ先（送りの和。丸めない）。`stretch` は
-    /// 字を横に伸ばす倍率（余白も伸びる。`ink` と `at` は伸ばした後の値を渡す）、`dx` は [`Run::shift`] の横で、画面の画素に丸めない（斜めの字・
+    /// 字を横に伸ばす倍率（余白も伸びる。`ink` と `at` は伸ばした後の値を渡す）、`across` は [`Run::across`] で、画面の画素に丸めない（斜めの字・
     /// 道の上の字）なら None。
-    pub(crate) fn gap(&self, ink: InkSpan, head: f64, at: f64, stretch: f64, dx: Option<f64>) -> Option<Gap> {
+    pub(crate) fn gap(&self, ink: InkSpan, head: f64, at: f64, stretch: f64, across: Option<Axis>) -> Option<Gap> {
         let margin = math::min(self.weight.t, MARGIN_MOST) * bounded(stretch).abs();
         let x = cut64(bounded(head)) + bounded(at);
         let (from, to) = (x + ink.left - margin, x + ink.right + margin);
-        let (from, to) = match dx.map(bounded) {
-            Some(dx) => (half_up(from + dx) - dx, half_up(to + dx) - dx),
-            None => (from, to),
-        };
+        let (from, to) = across.map_or((from, to), |a| (a.pixel(from), a.pixel(to)));
         (from < to).then_some(Gap { from, to })
     }
 }
@@ -556,7 +588,7 @@ pub(crate) struct InkSpan {
 
 impl Plain for InkSpan {}
 
-/// 墨の覚えの鍵：輪郭と線形の変形の番号（同じ変形なら同じ番号）と、帯。字形の縦のずれ（結合の記号など）は、[`ink`] の変形に入れると鍵に入らない
+/// 墨の覚えの鍵：輪郭（合成の量も含めた番号）と線形の変形の番号（同じ変形なら同じ番号）と、広げる前の帯。字形の縦のずれ（結合の記号など）は、[`ink`] の変形に入れると鍵に入らない
 /// ので、帯の方から引いておく。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -584,8 +616,19 @@ impl InkKey {
 /// 同じ）。帯の端に触れるだけでも当たる：直線は始めの点、曲線は両端の点で（帯の端に沿ってまっすぐ横に走る線は数えない）。当たった点が左右に離れて
 /// いれば切る（足が 2 本触れる「#」は切り、1 点で触れる字や、帯の中に点が 1 つだけの字は切らない）。手間は [`ink_cost`] 以下。
 ///
+/// `grow` は、合成の太字で太らせる幅の半分（画面の px。`text::synth::synth_amount` の比 × 大きさ ÷ 2。太字でなければ 0）。帯と左右をその分だけ広げる：
+/// 角の尖りまでは見ないので、合成の太字の字の 10 に 1 つほどで、切れ目が Chrome と 1 px 違う（既知の差）。合成の斜体の傾きは `t` に入れる。
+///
 /// `t` は線形の部分だけにする：横の送りは [`Line::gap`] の `at` に、縦のずれは `band` から引いて渡す（答えを [`InkKey`] で覚えられるように）。
-pub(crate) fn ink(path: PathRef<'_>, t: &Transform, band: Band, budget: &Budget<'_>) -> Result<Option<InkSpan>, Error> {
+pub(crate) fn ink(
+    path: PathRef<'_>,
+    t: &Transform,
+    band: Band,
+    grow: f64,
+    budget: &Budget<'_>,
+) -> Result<Option<InkSpan>, Error> {
+    let grow = math::max(bounded(grow), 0.0);
+    let band = Band { lo: band.lo - grow, hi: band.hi + grow };
     let mut found = InkWalk { band, left: f64::INFINITY, right: f64::NEG_INFINITY };
     let put = |p: Point| {
         let q = t.apply(p);
@@ -605,7 +648,7 @@ pub(crate) fn ink(path: PathRef<'_>, t: &Transform, band: Band, budget: &Budget<
             }
         }
     }
-    Ok((found.right - found.left > INK_LEAST).then_some(InkSpan { left: found.left, right: found.right }))
+    Ok((found.right - found.left > INK_LEAST).then_some(InkSpan { left: found.left - grow, right: found.right + grow }))
 }
 
 /// 当たった点の左右の幅が、これより広ければ切る（画面の px）。同じ点を式で 2 度求めたときの差を、幅とみないため。
