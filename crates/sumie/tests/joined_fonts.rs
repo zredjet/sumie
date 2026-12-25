@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{ShapeInput, ShapeMethod, shape_run};
-use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
+use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
 use sumie_testkit::font_gen::aat::{self, Chain, Machine, Track};
 use sumie_testkit::font_gen::glyph::simple;
 use sumie_testkit::font_gen::item::char_font;
@@ -95,8 +95,8 @@ impl Case {
         }
     }
 
-    /// 組んで、`hb-shape` と同じ書き方にする。断ったら `None`。
-    fn shape(&self) -> Option<String> {
+    /// 組んで、`hb-shape` と同じ書き方にする。
+    fn shape(&self) -> String {
         let sources = [FontSource { key: FontKey([1; 32]), data: Arc::new(self.file.clone()) }];
         let set = FontSet::new(&sources, &FontLimits::DEFAULT, &Never).unwrap();
         let mut out: Vec<String> = Vec::new();
@@ -108,14 +108,8 @@ impl Case {
             };
             out.push(format!("{}={}{shift}+{}", g.glyph, g.cluster, g.advance[0]));
         });
-        match done {
-            Ok(done) => {
-                assert!(done, "{}：組めない", self.name);
-                Some(format!("[{}]", out.join("|")))
-            }
-            Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Direction), .. })) => None,
-            Err(e) => panic!("{}：{e:?}", self.name),
-        }
+        assert!(done.unwrap(), "{}：組めない", self.name);
+        format!("[{}]", out.join("|"))
     }
 }
 
@@ -232,6 +226,82 @@ fn cases() -> Vec<Case> {
     parted(&mut out);
     selectors(&mut out);
     out
+}
+
+/// 向きが文字の種類の本来の向きと逆の区切り（字の並びを裏返して組む）：[`cases`] の全部の向きを逆にしたものと、裏返し方だけの例。箱から置く記号が
+/// カーニングで動く例（`stay`）は、本家と違う所を引く式が本来の向きのものなので、入れない。
+fn turned_cases() -> Vec<Case> {
+    let mut out: Vec<Case> = cases()
+        .into_iter()
+        .filter(|c| c.stay.is_empty())
+        .map(|c| Case { name: format!("{}〔逆〕", c.name), rtl: !c.rtl, ..c })
+        .collect();
+    turning(&mut out);
+    out
+}
+
+/// 裏返す単位と、並びの頭の記号。どの例も、両方の向きで。
+fn turning(out: &mut Vec<Case>) {
+    let chars = "abאב\u{301}\u{302}\u{323}\u{5b7}\u{5bc}áạ\u{200d}\u{200c}\u{1f1ee}\u{1f1f1}\u{1f1ef}\u{1f1f5}❤\u{1f525}\u{1f44d}\u{1f3fb}カ\u{ff9e}1٣۱.()½ก\u{e33}\u{e4d}\u{e32}\u{e48}가\u{1100}\u{1161}\u{11a8}\u{200b}\u{ad}\u{fe0f}²ߊ\u{7eb}\u{7ec}\u{e0067}\u{e007f}";
+    let font = letters(chars, 0);
+    let texts: &[(&[u8; 4], &str)] = &[
+        (b"Latn", "ab\u{301}"),
+        (b"Latn", "\u{301}ab"),
+        (b"Latn", "\u{301}\u{302}a"),
+        (b"Latn", "\u{301}\u{323}a"),
+        (b"Latn", "\u{301}a\u{323}"),
+        (b"Latn", "\u{323}a\u{301}"),
+        (b"Latn", "\u{302}a\u{301}b"),
+        (b"Latn", "\u{301}"),
+        (b"Latn", "\u{301}\u{200c}a"),
+        (b"Latn", "\u{301}\u{200d}a"),
+        (b"Latn", "\u{200d}\u{301}a"),
+        (b"Latn", "\u{200d}a"),
+        (b"Latn", "a\u{200d}b"),
+        (b"Latn", "a\u{200c}\u{301}b"),
+        (b"Latn", "a\u{200b}\u{301}b"),
+        (b"Latn", "a\u{ad}b\u{fe0f}"),
+        (b"Latn", "a(b)."),
+        (b"Latn", "1a2"),
+        (b"Latn", "11"),
+        (b"Hebr", "\u{5b7}אב"),
+        (b"Hebr", "\u{5bc}\u{5b7}א"),
+        (b"Hebr", "\u{5b7}א\u{5bc}ב"),
+        (b"Hebr", "א(ב)1."),
+        (b"Hebr", "11.()"),
+        // 十進の数字でない数は、裏返さない理由にならない
+        (b"Hebr", "²½"),
+        (b"Hebr", "1²"),
+        (b"Hebr", "1\u{301}."),
+        (b"Arab", "٣."),
+        (b"Hebr", ".()"),
+        (b"Hebr", "\u{1f1ee}\u{1f1f1}"),
+        (b"Hebr", "א\u{1f1ee}\u{1f1f1}\u{1f1ef}\u{1f1f5}"),
+        (b"Hebr", "א\u{1f1ee}\u{1f1f1}\u{1f1ef}"),
+        (b"Hebr", "\u{1f44d}\u{1f3fb}א\u{1f44d}\u{1f3fb}"),
+        (b"Hebr", "❤\u{fe0f}\u{200d}\u{1f525}א"),
+        (b"Hebr", "\u{1f3fb}א"),
+        (b"Hebr", "\u{1f44d}\u{e0067}\u{e007f}א"),
+        (b"Kana", "カ\u{ff9e}カ"),
+        (b"Kana", "\u{ff9e}カ"),
+        (b"Thai", "ก\u{e33}ก"),
+        (b"Thai", "ก\u{e48}\u{e33}ก"),
+        (b"Hang", "\u{1100}\u{1161}\u{11a8}가"),
+        (b"Hang", "\u{1100}\u{1161}"),
+        (b"Hang", "\u{1161}\u{1100}"),
+        (b"Hang", "\u{11a8}\u{1161}\u{1100}가"),
+        (b"Hang", "\u{11a8}가\u{1100}"),
+        (b"Nkoo", "\u{7eb}\u{7ec}"),
+        (b"Nkoo", "ߊ\u{7eb}\u{7ec}ߊ"),
+        (b"Arab", "٣۱"),
+        (b"Zyyy", ".(1)"),
+    ];
+    for (k, (script, text)) in texts.iter().enumerate() {
+        for rtl in [false, true] {
+            let way = if rtl { "右から左" } else { "左から右" };
+            out.push(Case::new(&format!("裏返す単位 {k} {way}"), &font, script, rtl, text));
+        }
+    }
 }
 
 /// つなぎの形：どの文字の種類でも・書体での名前・前後の区切り・アラフ・異体字セレクタ。
@@ -1172,19 +1242,28 @@ fn contexts(out: &mut Vec<Case>) {
     }
 }
 
-fn answers() -> String {
-    format!("{}/tests/data/joined_fonts.txt", env!("CARGO_MANIFEST_DIR"))
+fn answers(name: &str) -> String {
+    format!("{}/tests/data/{name}.txt", env!("CARGO_MANIFEST_DIR"))
 }
 
 /// どの例も、`hb-shape` 15.2.0 の出力（`data/joined_fonts.txt`。`write_answers_of_harfbuzz` が書く）のとおりに組む。
 #[test]
 fn every_case_keeps_the_answer_of_harfbuzz() {
-    let file = std::fs::read_to_string(answers()).unwrap();
-    let all = cases();
+    keeps_answers("joined_fonts", &cases());
+}
+
+/// 向きが逆の区切りも（`data/turned_fonts.txt`）。
+#[test]
+fn every_turned_case_keeps_the_answer_of_harfbuzz() {
+    keeps_answers("turned_fonts", &turned_cases());
+}
+
+fn keeps_answers(name: &str, all: &[Case]) {
+    let file = std::fs::read_to_string(answers(name)).unwrap();
     assert_eq!(file.lines().count(), all.len(), "例を変えたら、答えを書き直す");
     let mut bad = vec![];
     for (c, line) in all.iter().zip(file.lines()) {
-        let ours = format!("{}\t{}", c.name, c.shape().unwrap_or("断った".into()));
+        let ours = format!("{}\t{}", c.name, c.shape());
         if ours != line {
             bad.push(format!("{:?}\n  本家 {line}\n  うち {ours}", c.parts));
         }
@@ -1195,7 +1274,7 @@ fn every_case_keeps_the_answer_of_harfbuzz() {
 /// 段の順の例は、どれも 1 つ目の feature が当たる（当たらなければ、段の順を見ていない）。12 になる組と、11 のままの組の両方がある。
 #[test]
 fn every_pair_of_stages_does_something() {
-    let file = std::fs::read_to_string(answers()).unwrap();
+    let file = std::fs::read_to_string(answers("joined_fonts")).unwrap();
     for script in ["Arab ", "Hebr ", "Nkoo ", "Syrc "] {
         // 11 のまま・12 になる
         let mut seen = [0; 2];
@@ -1236,7 +1315,7 @@ fn marks_stay_when_the_letter_is_kerned() {
     let shape = |by: i16, text: &str| {
         let kern = vec![(1, KernPairs::Sorted(vec![(1, 2, by), (2, 1, by)]))];
         let font = Spec { kern, ..Spec::default() }.tables(drawn(chars, 0, &boxes)).table(b"hmtx", hmtx.0.clone());
-        Case::new("", &font, b"Arab", true, text).shape().unwrap()
+        Case::new("", &font, b"Arab", true, text).shape()
     };
     for (by, text, want) in [
         (0, "ب\u{64e}ل", "[2=2+600|3=0@220,-19+0|1=0+500]"),
@@ -1255,10 +1334,15 @@ fn marks_stay_when_the_letter_is_kerned() {
 #[test]
 #[ignore = "手で回す：hb-shape（15.2.0）が要る"]
 fn write_answers_of_harfbuzz() {
+    write_answers("joined_fonts", &cases());
+    write_answers("turned_fonts", &turned_cases());
+}
+
+fn write_answers(name: &str, all: &[Case]) {
     let path = std::env::temp_dir().join(format!("sumie-joined-{}.ttf", std::process::id()));
     let list = |s: &str| s.chars().map(|c| format!("{:X}", u32::from(c))).collect::<Vec<_>>().join(",");
     let mut out = String::new();
-    for c in cases() {
+    for c in all {
         std::fs::write(&path, &c.file).unwrap();
         let mut run = std::process::Command::new("hb-shape");
         run.args(["--no-glyph-names", &format!("--direction={}", if c.rtl { "rtl" } else { "ltr" })]);
@@ -1283,31 +1367,7 @@ fn write_answers_of_harfbuzz() {
         out += &format!("{}\t{}\n", c.name, unmoved(str::from_utf8(&got.stdout).unwrap().trim_end(), c.stay));
     }
     std::fs::remove_file(&path).unwrap();
-    std::fs::write(answers(), out).unwrap();
-}
-
-/// 字の並びを裏返して組む区切りは、断る（単位 Y がつなぐ）。裏返さないものは組む。
-#[test]
-fn refuses_only_items_to_be_turned() {
-    let font = letters("אבa1٣\u{1f1ee}\u{1f1f1}\u{301}.ᠠ", 0);
-    let refused = |script: &[u8; 4], rtl: bool, text: &str| Case::new("", &font, script, rtl, text).shape().is_none();
-    for (script, text) in
-        [(b"Hebr", "אב"), (b"Hebr", "א1"), (b"Hebr", "."), (b"Arab", "ب"), (b"Hebr", "\u{1f1ee}\u{1f1f1}א")]
-    {
-        assert!(refused(script, false, text), "左から右の {text}");
-        assert!(!refused(script, true, text), "右から左の {text}");
-    }
-    for text in ["1", "٣.", "\u{1f1ee}\u{1f1f1}", "1\u{301}"] {
-        assert!(!refused(b"Hebr", false, text) && !refused(b"Arab", false, text), "数字と国旗 {text}");
-    }
-    // 十進の数字でない数は、裏返さない理由にならない
-    for text in ["²", "Ⅷ", "½", "②"] {
-        assert!(refused(b"Hebr", false, text) && !refused(b"Hebr", true, text), "数 {text}");
-        assert!(!refused(b"Hebr", false, &format!("1{text}")), "数字と数 {text}");
-    }
-    for (script, text) in [(b"Latn", "a"), (b"Latn", "1"), (b"Mong", "ᠠ"), (b"Zyyy", ".")] {
-        assert!(refused(script, true, text) && !refused(script, false, text), "{text}");
-    }
+    std::fs::write(answers(name), out).unwrap();
 }
 
 /// 書式の字でない前置きの字（U+0D4E など）が、同じ文字の種類の字の間にある文。
@@ -1324,7 +1384,7 @@ fn prefixed(aat: bool) -> FontBuilder {
 #[test]
 fn prefixes_of_syllables_share_the_cluster() {
     for (script, text) in PREFIXED {
-        let shaped = Case::new("", &prefixed(false), script, false, text).shape().unwrap();
+        let shaped = Case::new("", &prefixed(false), script, false, text).shape();
         let clusters: Vec<_> = shaped.split(['=', '+']).skip(1).step_by(2).map(|c| c.to_owned()).collect();
         assert_eq!(clusters, ["0", "1", "1"], "{text}");
     }
@@ -1339,7 +1399,7 @@ fn abbreviation_lines_take_no_room() {
         let gsub = Some(layout(&[b"syrc"], &[(tag, &[0])], vec![split]));
         Spec { gsub, ..Spec::default() }.tables(letters("ܒܠ\u{70f}", 5))
     };
-    let shape = |font: &FontBuilder| Case::new("", font, b"Syrc", true, "ܒ\u{70f}ܠܒ").shape().unwrap();
+    let shape = |font: &FontBuilder| Case::new("", font, b"Syrc", true, "ܒ\u{70f}ܠܒ").shape();
     // 9 は空白の字形（描くもののない字形は、空白で出る）
     assert_eq!(shape(&font(vec![4, 5, 6], b"stch")), "[1=3+307|2=2+314|9=1+0|9=1+0|9=1+0|1=0+307]");
     assert_eq!(shape(&font(vec![4], b"stch")), "[1=3+307|2=2+314|4=1+328|1=0+307]");
@@ -1347,7 +1407,7 @@ fn abbreviation_lines_take_no_room() {
     // 字の間（24 の大きさで 80）も、線の分は足さない
     let spaced = |parts| {
         let font = spaced(font(parts, b"stch"));
-        Case::new("", &font, b"Syrc", true, "ܒ\u{70f}ܠܒ").sized(24).shape().unwrap()
+        Case::new("", &font, b"Syrc", true, "ܒ\u{70f}ܠܒ").sized(24).shape()
     };
     assert_eq!(spaced(vec![4, 5, 6]), "[1=3+387|2=2+394|9=1+0|9=1+0|9=1+0|1=0+387]");
     assert_eq!(spaced(vec![4]), "[1=3+387|2=2+394|4=1+408|1=0+387]");

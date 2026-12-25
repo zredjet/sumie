@@ -356,7 +356,7 @@ fn build_items<'b>(
     let mut out = Built { items, glyphs: MVec::new(budget), ends: MVec::new(budget), besides: MVec::new(budget) };
     let mut normalizer = Normalizer::new(budget, set);
     for i in out.items.items.as_slice() {
-        out.besides.push(out.items.normalize(input, i, ways(i.face), &mut normalizer, &mut out.glyphs)?)?;
+        out.besides.push(out.items.normalize(input, i, (ways(i.face), false), &mut normalizer, &mut out.glyphs)?)?;
         out.ends.push(u32::try_from(out.glyphs.len()).map_err(|_| budget.too_large())?)?;
     }
     Ok(out)
@@ -366,7 +366,6 @@ fn build_items<'b>(
 /// 種類の決まった初めの字のもの（`hb-shape` と同じ）。可変の軸は、書いたもののほかは既定の値。
 ///
 /// 照らす相手の `hb-shape` に揃えて、`trak` の量と空白の幅は書体の単位に丸め、見えない字は空白の字形で渡す。右から左なら、字形は見える順。
-/// 字の並びを裏返して組む区切り（[`turns`](crate::text::script::turns)）は、まだ [`Later::Direction`](crate::error::Later::Direction)で断る。
 pub(super) fn shape_auto(
     fonts: &crate::FontSet,
     face: usize,
@@ -461,10 +460,6 @@ fn show_glyphs(
     let blank = own.glyph(budget, ' ')?.filter(|g| g.0 != 0);
     let upem = u32::from(own.record().upem);
     for run in shaped.runs.as_slice() {
-        if run.marks & marks::LATER_BIDI != 0 {
-            let feature = crate::error::Feature::NotYet(crate::error::Later::Direction);
-            return Err(Error::Unsupported(crate::error::Unsupported { feature, position: None }));
-        }
         let fine = f64::from(run.em) / f64::from(upem);
         // `trak` の量は、大きさを渡したときだけ `hb-shape` と同じになる
         if run.marks & marks::CAPPED != 0 || size.is_some() && run.track != own_track(own, size) * fine {
@@ -946,14 +941,14 @@ fn check_later<'b>(
     // 正規化も：前の `text` を通したものと、区切りごとに作り直したもの
     let (mut used, mut known, mut want) = (Normalizer::new(again, set), MVec::new(again), MVec::new(again));
     for i in built.items.items.as_slice() {
-        let _ = built.items.normalize(input, i, pretend_ways(i.face), &mut used, &mut known)?;
+        let _ = built.items.normalize(input, i, (pretend_ways(i.face), false), &mut used, &mut known)?;
     }
     for i in items.items.as_slice() {
         known.clear();
         want.clear();
         let ways = pretend_ways(i.face);
-        let beside = items.normalize(&later, i, ways, &mut used, &mut known)?;
-        if beside != items.normalize(&later, i, ways, &mut Normalizer::new(again, set), &mut want)?
+        let beside = items.normalize(&later, i, (ways, false), &mut used, &mut known)?;
+        if beside != items.normalize(&later, i, (ways, false), &mut Normalizer::new(again, set), &mut want)?
             || known.as_slice() != want.as_slice()
         {
             return Ok(Some("前の `text` を通した正規化で、後の `text` の答えが変わった"));

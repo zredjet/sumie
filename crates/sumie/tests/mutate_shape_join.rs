@@ -75,12 +75,12 @@ fn many(seed: u64) -> ([usize; 6], u64, u64) {
 /// 並びと字形のすべての欄のダイジェスト（値が動いたら変わる）、手間（`cost` の式を直したときだけ変わる）。
 #[test]
 fn joined_texts_keep_the_rules_1() {
-    assert_eq!(many(0x5eed_0b51), ([2_981, 39_718, 0, 341, 2_837, 12_295], 553_536_096_715_308_154, 50_997_047));
+    assert_eq!(many(0x5eed_0b51), ([2_981, 44_316, 0, 0, 3_166, 13_724], 10_217_464_790_716_427_850, 52_708_872));
 }
 
 #[test]
 fn joined_texts_keep_the_rules_2() {
-    assert_eq!(many(0x5eed_0b61), ([2_980, 41_889, 3, 343, 2_868, 13_720], 11_189_652_307_648_777_514, 52_331_280));
+    assert_eq!(many(0x5eed_0b61), ([2_980, 47_154, 3, 0, 3_239, 15_574], 15_757_245_951_796_619_712, 54_276_536));
 }
 
 /// 字のない区切りも、確かめが通る。
@@ -112,7 +112,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (490, 13_307_214_751_471_959_369));
+    assert_eq!((glyphs, digest), (680, 10_790_601_922_884_277_022));
 }
 
 #[test]

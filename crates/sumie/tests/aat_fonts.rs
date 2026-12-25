@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 use sumie::fuzzing::{AatInput, Check, ShapeInput, ShapeMethod, ShapedGlyph, aat_shape, shape_run};
-use sumie::{Error, Feature, FontKey, FontLimits, FontSet, FontSource, Later, Never, Unsupported};
+use sumie::{FontKey, FontLimits, FontSet, FontSource, Never};
 
 struct Font(FontSet);
 
@@ -33,8 +33,8 @@ impl Font {
         glyphs
     }
 
-    /// [`shape_run`] が文を断る機能（断らなければ `None`）。
-    fn refusal(&self, text: &str, rtl: Option<bool>) -> Option<Later> {
+    /// [`shape_run`] の組版（方式を選ぶ道）。書き方は `hb-shape` のもの。
+    fn run(&self, text: &str, rtl: bool, script: [u8; 4]) -> String {
         let input = ShapeInput {
             text,
             lang: "",
@@ -42,16 +42,14 @@ impl Font {
             variations: &[],
             point_size: None,
             method: ShapeMethod::Auto,
-            rtl,
-            script: None,
+            rtl: Some(rtl),
+            script: Some(script),
             before: "",
             after: "",
         };
-        match shape_run(&self.0, 0, &input, &mut |_| {}) {
-            Ok(_) => None,
-            Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(later), position: None })) => Some(later),
-            Err(e) => panic!("{text}：{e:?}"),
-        }
+        let mut out = vec![];
+        assert!(shape_run(&self.0, 0, &input, &mut |g| out.push(g)).unwrap());
+        out.iter().map(|g| format!("{}={}+{}", g.glyph, g.cluster, g.advance[0])).collect::<Vec<_>>().join("|")
     }
 
     fn line(&self, text: &str, size: f64, features: &[([u8; 4], u32)]) -> String {
@@ -143,15 +141,18 @@ fn rearrangement_and_insertion() {
     assert_eq!(line("spy k"), "84=0+479 81=1+615 90=2+510 1=3+260 76=4+534");
 }
 
-/// 1 つの区切りを組む口は、`morx` の書体でも、字の並びを裏返す区切りだけを断る（文字の種類の本来の向きなら、右から左でも組む）。
+/// 向きが文字の種類の本来の向きと逆の区切りは、`morx` の書体でも、字の並びを裏返して本来の向きで組む（「:」のまわりの規則は、裏返した並びで当たる）。
 #[test]
-fn only_turned_items_are_later() {
-    for f in [font("AATLater"), font("AAT")] {
-        for (text, rtl) in [("Hello", false), ("Ham \u{5d0}", false), ("\u{5d0}\u{5d1}", true), ("\u{627}", true)] {
-            assert_eq!(f.refusal(text, None), None, "{text}");
-            assert_eq!(f.refusal(text, Some(rtl)), None, "{text}");
-            assert_eq!(f.refusal(text, Some(!rtl)), Some(Later::Direction), "{text}");
-        }
+fn turned_items() {
+    let f = font("AAT");
+    for (script, rtl, text, want) in [
+        (b"Latn", false, "Hello", "41=0+775|70=1+598|77=2+292|77=3+292|80=4+639"),
+        (b"Latn", true, "Hello", "80=4+639|77=3+292|77=2+292|70=1+598|41=0+775"),
+        (b"Latn", true, "Ham \u{5d0}", "0=4+634|1=3+294|78=2+969|66=1+595|41=0+775"),
+        (b"Latn", true, "10:30", "17=4+606|20=3+606|27=2+302|17=1+606|18=0+606"),
+        (b"Hebr", false, "\u{5d0}\u{5d1}", "0=0+634|0=1+634"),
+    ] {
+        assert_eq!(f.run(text, rtl, *script), want, "{text}");
     }
 }
 

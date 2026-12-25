@@ -19,8 +19,8 @@
 use super::book::{StyleBook, StyleNumbers};
 use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle, single};
-use super::normalize::{ItemWays, MarkRule, NON_JOINER, NormChar, Normalizer, Ways};
-use super::script::{ScriptRun, script_runs, turns};
+use super::normalize::{ItemWays, MarkRule, NON_JOINER, NormChar, Normalizer, Ways, am_parts};
+use super::script::{ScriptRun, script_runs, turning_heads};
 use super::shaped::marks;
 use crate::budget::Budget;
 use crate::cost;
@@ -32,7 +32,7 @@ use crate::font::set::FontSet;
 use crate::mem::{MVec, Plain};
 use crate::unicode::case::CaseLang;
 use crate::unicode::cluster::Breaker;
-use crate::unicode::{Category, Script, props};
+use crate::unicode::{Break, Category, Script, props};
 
 /// 区切り 1 つ。
 #[repr(C)]
@@ -224,18 +224,16 @@ impl<'b> TextItems<'b> {
         Ok(work.out)
     }
 
-    /// 書体を選ばずに、`whole` の字を 1 つの区切りにする（組み手だけを照らす口が使う）。字の並びを裏返して組む区切り（[`turns`]）には、断る印を付ける。
+    /// 書体を選ばずに、`whole` の字を 1 つの区切りにする（組み手だけを照らす口が使う）。
     pub(crate) fn whole_text(
         budget: &'b Budget<'b>,
         input: &TextInput<'_>,
         set: &FontSet,
-        WholeItem { chars, face, script, rtl }: WholeItem,
+        WholeItem { chars, face, script, rtl: _ }: WholeItem,
     ) -> Result<TextItems<'b>, Error> {
         let mut out = TextItems { items: MVec::new(budget), clusters: MVec::new(budget), cased: None };
         let number = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
-        let later = turns(budget, script, rtl, chars.of(input.chars), |c| c.c)?;
-        let found = (if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 })
-            | if later { marks::LATER_BIDI } else { 0 };
+        let found = if COMPLEX.contains(&script) { marks::WARN_COMPLEX } else { 0 };
         let mut breaker = Breaker::new();
         let mut no_marks = false;
         for (i, c) in (chars.from..).zip(chars.of(input.chars)) {
@@ -271,11 +269,13 @@ impl<'b> TextItems<'b> {
     ///
     /// [`TextItem::beside`] の端には、隣のまとまりの字も、この書体の字形で足す（持たない字は「ない字」の字形）。返す数がその字の
     /// 数。組む側は全部をひと続きに組んでから、隣のまとまりの字形（番号が `item.chars` の外）だけを捨てる。
+    ///
+    /// `turned` なら、字の並びを裏返して足す（[`turns`](super::script::turns)。[`TextItems::put_turned`]）。
     pub(crate) fn normalize(
         &self,
         input: &TextInput<'_>,
         item: &TextItem,
-        ways: Ways,
+        (ways, turned): (Ways, bool),
         normalizer: &mut Normalizer<'_, 'b>,
         out: &mut MVec<'_, NormChar>,
     ) -> Result<Beside, Error> {
@@ -293,9 +293,16 @@ impl<'b> TextItems<'b> {
         let mut plain = MVec::new(self.clusters.budget());
         // 1 字ずつ組む書体では、隣の字は関わらない
         let on = |side: u8| item.beside & side != 0 && !item.single;
+        // 隣のまとまりの端
+        let head =
+            if on(beside::BEFORE) { end(item.clusters.from.checked_sub(2)).unwrap_or(0) } else { item.chars.from };
+        let tail = if on(beside::AFTER) { end(Some(item.clusters.to)).unwrap_or(item.chars.to) } else { item.chars.to };
+        if turned {
+            let letters = self.letters(input, item, TextRange { from: head, to: tail }, &mut plain)?;
+            return self.put_turned(item, letters, normalizer, out);
+        }
         if on(beside::BEFORE) {
-            let from = end(item.clusters.from.checked_sub(2)).unwrap_or(0);
-            let range = TextRange { from, to: item.chars.from };
+            let range = TextRange { from: head, to: item.chars.from };
             found.before = normalizer.put_neighbor(self.letters(input, item, range, &mut plain)?, out)?;
         }
         let (mut from, base) = (item.chars.from, out.len());
@@ -307,10 +314,62 @@ impl<'b> TextItems<'b> {
             normalizer.put_cluster(chars, cluster.missing(), before, out)?;
         }
         if on(beside::AFTER) {
-            let to = end(Some(item.clusters.to)).unwrap_or(item.chars.to);
-            let range = TextRange { from: item.chars.to, to };
+            let range = TextRange { from: item.chars.to, to: tail };
             found.after = normalizer.put_neighbor(self.letters(input, item, range, &mut plain)?, out)?;
         }
+        Ok(found)
+    }
+
+    /// 組む字 `letters`（隣のまとまりの字も）を、裏返した並びで足す（`hb-shape` 15.2.0 の実測。正規化より前に裏返すので、分けて書いたハングルは
+    /// 合わさらない）。
+    ///
+    /// 前の字から離さない字の続き（[`Followers`](super::script::Followers)）を単位に、後ろの単位から足す。単位の全部が、初めの字の番号の 1 つの
+    /// まとまりになる。裏返して隣に来た単位と合わさるのは、並びの頭の結合の記号（`U+0301 a` は、番号 0 の `á`）と、音節になるハングル（終声 ＋ 音節の
+    /// 字）と「ำ」だけで、一緒に足す（[`touches`]）。番号は、合わさった字のいちばん小さいもの。
+    fn put_turned(
+        &self,
+        item: &TextItem,
+        letters: &[CasedChar],
+        normalizer: &mut Normalizer<'_, 'b>,
+        out: &mut MVec<'_, NormChar>,
+    ) -> Result<Beside, Error> {
+        let budget = self.clusters.budget();
+        let mut heads: MVec<'_, u32> = MVec::new(budget);
+        turning_heads(budget, letters, |t| t.c, &mut heads)?;
+        let all = item.clusters.of(self.clusters.as_slice());
+        // 単位の頭の字のあるまとまり
+        let start = |at: usize| at.checked_sub(1).and_then(|k| all.get(k)).map_or(item.chars.from, |c| c.end);
+        let mut at = all.len().saturating_sub(1);
+        let mut found = Beside::default();
+        // まだ足していない単位と、その足りないもの
+        let mut held: (MVec<'_, CasedChar>, Missing) = (MVec::new(budget), Missing::Nothing);
+        let mut end = letters.len();
+        for &head in heads.as_slice().iter().rev() {
+            budget.spend(cost::OP_STEP)?;
+            let head = usize::try_from(head).unwrap_or(0);
+            let unit = letters.get(head..end).unwrap_or(&[]);
+            end = head;
+            let Some(first) = unit.first() else { continue };
+            let own = first.source >= item.chars.from && first.source < item.chars.to;
+            while at > 0 && start(at) > first.source {
+                budget.spend(cost::OP_STEP)?;
+                at = at.saturating_sub(1);
+            }
+            let missing = all.get(at).map_or(Missing::Nothing, TextCluster::missing);
+            let whole = own && (held.1, missing) == (Missing::Nothing, Missing::Nothing);
+            if !(whole && held.0.last().is_some_and(|before| touches(before.c, first.c))) {
+                put_held(normalizer, &mut held.0, held.1, out)?;
+            }
+            if own {
+                held.0.append_slice(unit)?;
+                held.1 = missing;
+                continue;
+            }
+            let count = normalizer.put_neighbor(unit, out)?;
+            let side = if first.source < item.chars.from { &mut found.after } else { &mut found.before };
+            *side = side.saturating_add(count);
+        }
+        put_held(normalizer, &mut held.0, held.1, out)?;
         Ok(found)
     }
 
@@ -332,6 +391,54 @@ impl<'b> TextItems<'b> {
         }
         Ok(plain.as_slice())
     }
+}
+
+/// 裏返して `before` の後ろに来た単位の頭の字 `c` が、前の単位と合わさりうるか：並びの頭だった結合の記号・音節の続きのハングル・輪が前の字に付く
+/// 「ำ」と U+0EB3。
+fn touches(before: char, c: char) -> bool {
+    if am_parts(c).is_some() {
+        return true;
+    }
+    let c = props(c);
+    let follows = match props(before).grapheme_break() {
+        Break::L => matches!(c.grapheme_break(), Break::V),
+        Break::V | Break::Lv => matches!(c.grapheme_break(), Break::T),
+        _ => false,
+    };
+    follows || c.category().is_mark()
+}
+
+/// 溜めた単位 `held` を `out` に足して、空にする。番号は、裏返した並びでは上がらないので、記号の並べ替えで上がった所を下げる。
+fn put_held(
+    normalizer: &mut Normalizer<'_, '_>,
+    held: &mut MVec<'_, CasedChar>,
+    missing: Missing,
+    out: &mut MVec<'_, NormChar>,
+) -> Result<(), Error> {
+    let budget = held.budget();
+    let base = out.len();
+    normalizer.put_cluster(held.as_slice(), missing, None, out)?;
+    let (mut least, mut whole) = (u32::MAX, true);
+    for n in out.as_mut_slice().get_mut(base..).unwrap_or(&mut []) {
+        budget.spend(1)?;
+        least = least.min(n.cluster);
+        n.cluster = least;
+        whole &= am_parts(n.c).is_none();
+    }
+    // 「ำ」を分けたら、前の字も同じまとまりになる
+    let mut parted = false;
+    for t in held.as_slice() {
+        budget.spend(1)?;
+        parted |= am_parts(t.c).is_some();
+    }
+    held.clear();
+    if parted && whole {
+        for n in out.as_mut_slice().get_mut(base..).unwrap_or(&mut []) {
+            budget.spend(1)?;
+            n.cluster = least;
+        }
+    }
+    Ok(())
 }
 
 /// 字 `c` の前で、書体を選ぶまとまりを切るか。U+200C は、前の字と別に書体を選ぶ（Chrome 159。後ろの記号は U+200C に付く）。

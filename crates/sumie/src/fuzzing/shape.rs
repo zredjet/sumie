@@ -14,7 +14,7 @@ use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
 use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange, TextStyle};
 use crate::text::item::WholeItem;
-use crate::text::script::rightward;
+use crate::text::script::{rightward, turns};
 use crate::text::shape::{Shaper, TextDocs};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::space::EM_PARTS;
@@ -296,7 +296,7 @@ pub struct JoinedText<'a> {
 /// 集まりの初めの書体で、文を 1 つの区切りとして、右から左か左から右に組んで、確かめる（対象 `shape_join`。M6 の単位 J）。決まりは
 /// [`shape_texts`] と同じで、右から左の区切りでは、字形は見える順（まとまりは大きい順）に並ぶ。ほかに：
 ///
-/// - 字の並びを裏返す区切りだけを断る
+/// - 向きが文字の種類の本来の向きと逆の区切りも、字の並びを裏返して組む（裏返すかの決めは、別の書き方と同じ）
 /// - 間に、向き・文字の種類・切れ目の違う区切りを組んでも、答えは同じ（覚えの鍵に、向きとつなぎの分がある）
 pub fn shape_joined(set: &crate::FontSet, text: &JoinedText<'_>) -> ShapeOutcome {
     shape_joined_with(set, text, &Never)
@@ -369,9 +369,9 @@ fn run_shape_joined<'b>(
         if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
             return Ok(Check::Violation(what));
         }
-        let later = shaped.runs.as_slice().iter().any(|r| r.marks & marks::LATER_BIDI != 0);
-        if later != naive_turns(whole, whole.chars.of(input.chars)) {
-            return Ok(Check::Violation("断った区切りが、裏返す区切りと違う"));
+        let own = whole.chars.of(input.chars);
+        if turns(budget, whole.script, whole.rtl, own, |c| c.c)? != naive_turns(whole, own) {
+            return Ok(Check::Violation("裏返す区切りの決めが、別の書き方と違う"));
         }
         // 逆の向き・ほかの文字の種類・後ろ半分と、言語だけ・feature だけの違う区切りを、間に組む。新しい組み手とも比べる
         let half = TextRange { from: from.midpoint(to), to };
@@ -409,7 +409,7 @@ fn run_shape_joined<'b>(
 /// 字の並びを裏返す区切りか（[`turns`](crate::text::script::turns) の別の書き方）：本来の向きと違う。どちらの向きでも組む種類と、右から左の種類を左から右に
 /// 組む、字のない数字か国旗の区切りは除く。
 fn naive_turns(whole: WholeItem, chars: &[TextChar]) -> bool {
-    if chars.is_empty() || matches!(&whole.script.tag(), b"Hung" | b"Ital" | b"Runr" | b"Tfng") {
+    if matches!(&whole.script.tag(), b"Hung" | b"Ital" | b"Runr" | b"Tfng") {
         return false;
     }
     let is = |f: &dyn Fn(char) -> bool| chars.iter().any(|c| f(c.c));

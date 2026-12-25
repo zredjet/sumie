@@ -63,14 +63,12 @@ static RIGHTWARD: [Script; 36] = Script::all_named(&[
 static EITHER_WAY: [Script; 4] = Script::all_named(&[*b"Hung", *b"Ital", *b"Runr", *b"Tfng"]);
 
 /// 文字の種類の本来の向きが、右から左か（どちらの向きでも組むものは偽）。
-#[allow(dead_code, reason = "向きの区切りをつなぐ単位 Y が呼ぶ。いまは試しの口だけ")]
 pub(crate) fn rightward(script: Script) -> bool {
     RIGHTWARD.contains(&script)
 }
 
 /// 向き `rtl`（右から左か）の区切り `chars` を、字の並びを裏返してから、文字の種類 `script` の本来の向きで組むか（`hb-shape` 15.2.0）。右から左の
 /// 種類を左から右に組む区切りに、十進の数字か国旗の字があって、字（L の分類）がなければ、裏返さずに左から右のまま組む（`א12` の `12`）。
-#[allow(dead_code, reason = "組む本体からは、向きの区切りをつなぐ単位 Y が呼ぶ。いまは試しの口だけ")]
 pub(crate) fn turns<T>(
     budget: &Budget<'_>,
     script: Script,
@@ -89,6 +87,51 @@ pub(crate) fn turns<T>(
         number |= p.category() == Category::Nd || p.grapheme_break() == Break::RegionalIndicator;
     }
     Ok(letter || !number)
+}
+
+/// 裏返すときに前の字から離さない字か（`hb-shape` 15.2.0 の実測）：結合の記号（種類 M）・ZWJ・ZWJ のすぐ後ろの絵文字・国旗の 2 つ目・肌の色・
+/// U+FF9E・FF9F・タグの字。UAX #29 のまとまりとは違う（ZWNJ・ハングルの字母・U+0E33・子音のつながり・前置きの字の後ろの字は離れる）。
+pub(crate) struct Followers {
+    /// 前の字が ZWJ
+    joiner: bool,
+    /// 国旗の組の 1 つ目を見た
+    flag: bool,
+}
+
+impl Followers {
+    pub(crate) const NEW: Followers = Followers { joiner: false, flag: false };
+
+    /// 次の字 `c` が、前の字に続くか（並びの頭の字は、続くと答えても離す）。
+    pub(crate) fn follows(&mut self, c: char) -> bool {
+        let p = props(c);
+        let regional = p.grapheme_break() == Break::RegionalIndicator;
+        let second = regional && self.flag;
+        self.flag = regional && !second;
+        let joined = core::mem::replace(&mut self.joiner, c == '\u{200d}') && p.pictographic();
+        let extends = matches!(
+            c,
+            '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}' | '\u{ff9e}' | '\u{ff9f}' | '\u{e0020}'..='\u{e007f}'
+        );
+        p.category().is_mark() || extends || joined || second
+    }
+}
+
+/// 裏返す単位（離さない字の続き。[`Followers`]）の、初めの字の番号を `heads` に入れる（空にしてから）。
+pub(crate) fn turning_heads<T>(
+    budget: &Budget<'_>,
+    chars: &[T],
+    letter: impl Fn(&T) -> char,
+    heads: &mut MVec<'_, u32>,
+) -> Result<(), Error> {
+    heads.clear();
+    let mut followers = Followers::NEW;
+    for (k, c) in (0u32..).zip(chars) {
+        budget.spend(cost::UNICODE_PROPS)?;
+        if !followers.follows(letter(c)) || k == 0 {
+            heads.push(k)?;
+        }
+    }
+    Ok(())
 }
 
 /// 開き括弧の積み上げの深さ（版に入る定数。Chrome 159 の実測。超えたら、いちばん外の括弧から忘れる）。これがないと、対を探す手間が

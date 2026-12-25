@@ -207,7 +207,7 @@ fn small_capitals() {
         let mut n = Normalizer::new(b, &set);
         let mut out = MVec::new(b);
         for i in items.items.as_slice() {
-            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
         }
         let got: Vec<_> = out.as_slice().iter().map(|c| (c.c, c.source, c.cluster)).collect();
         let want = [
@@ -547,7 +547,7 @@ fn joins_only_with_a_mark_in_the_run() {
             let mut n = Normalizer::new(b, &set);
             let mut one = |i: &TextItem| {
                 let mut out = MVec::new(b);
-                let found = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let found = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 let own = &out.as_slice()[found.before as usize..out.len() - found.after as usize];
                 let split = own.iter().any(|g| g.c == 'a');
                 assert!(!(split && i.joins), "{text:?}");
@@ -648,7 +648,7 @@ fn neighbors_in_the_earlier_font() {
             let mut n = Normalizer::new(b, &set);
             let mut one = |i: &TextItem| {
                 let mut out = MVec::new(b);
-                let found = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let found = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 let show =
                     |g: &[NormChar]| g.iter().map(|g| if g.glyph.0 == 0 { '?' } else { g.c }).collect::<String>();
                 let (before, rest) = out.as_slice().split_at(found.before as usize);
@@ -748,7 +748,7 @@ fn line_separators() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             let lines = out.as_slice().iter().filter(|g| g.c == '\u{2028}');
             lines.map(|g| if g.flags == 0 { '0' } else { '_' }).collect::<String>()
@@ -787,7 +787,7 @@ fn hangul_items() {
             for i in items.items.as_slice() {
                 // 隣のまとまりは足さない
                 let i = TextItem { beside: 0, ..*i };
-                let _ = items.normalize(&doc.input(), &i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), &i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 faces.resize(out.len(), i.face.0);
             }
             assert!(out.as_slice().iter().all(|g| g.flags == 0), "{text:?}");
@@ -819,7 +819,7 @@ fn composed_letters_keep_the_font() {
                 assert!(items.clusters.as_slice().iter().all(|c| c.missing() == Missing::Nothing), "{apart}");
                 let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
                 for i in items.items.as_slice() {
-                    let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                    let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 }
                 let got: String = out.as_slice().iter().map(|c| c.c).collect();
                 assert_eq!(got, format!("{around}{whole}{around}"));
@@ -842,7 +842,7 @@ fn numbers_start_in_each_item() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             assert_eq!(out.as_slice().iter().map(|c| c.cluster).collect::<Vec<_>>(), want, "{text:?}");
         });
@@ -1393,7 +1393,7 @@ fn gaps_between_checks() {
             let (mut normalizer, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
             for i in items.items.as_slice() {
                 let _ = items
-                    .normalize(&input, i, Ways { aat, thai: !aat, ..Ways::PLAIN }, &mut normalizer, &mut out)
+                    .normalize(&input, i, (Ways { aat, thai: !aat, ..Ways::PLAIN }, false), &mut normalizer, &mut out)
                     .unwrap();
             }
             trimmed(&b, &input, &mut book, |_| PunctShapes::new(|_| Ok(None))).unwrap();
@@ -1452,7 +1452,7 @@ fn work_of_small_items() {
         let split = b.work();
         let (mut n, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
         for i in items.items.as_slice() {
-            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
         }
         (split, b.work() - split)
     });
@@ -1485,8 +1485,9 @@ fn old_thai_shapes_only_in_thai_items() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ =
-                    items.normalize(&doc.input(), i, Ways { thai: false, ..Ways::PLAIN }, &mut n, &mut out).unwrap();
+                let _ = items
+                    .normalize(&doc.input(), i, (Ways { thai: false, ..Ways::PLAIN }, false), &mut n, &mut out)
+                    .unwrap();
             }
             out.as_slice().iter().map(|g| g.glyph.0).collect::<Vec<_>>()
         })
@@ -1509,7 +1510,7 @@ fn syllables_the_pick_accepts_are_drawn() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             assert_eq!(
                 out.as_slice().iter().map(|g| (g.glyph.0, g.flags)).collect::<Vec<_>>(),
