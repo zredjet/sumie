@@ -342,8 +342,15 @@ pub struct Chrome {
 /// 照合に使う Chrome for Testing の版。上げるときは、新しい版の絵と DOM の測りを今の版と照らしてから替える。
 pub const CHROME_VERSION: &str = "159.0.8154.113";
 
-/// 本体のリポジトリの `local/chrome/<版>/` からの道（macOS の arm64）。
+/// 検証用の Chrome のフォルダからの道（macOS の arm64）。
 const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
+
+/// `home`（本体のリポジトリの `local/chrome`）の中の、検証用の Chrome の実行ファイル。
+///
+/// フォルダを版だけの名前にはしない：歯止めのない前の道具と台本が `local/chrome/<版>/` を探すので、見つけさせない。
+fn chrome_in(home: &Path) -> PathBuf {
+    home.join(format!("guarded-{CHROME_VERSION}")).join(CHROME_IN_DIR)
+}
 
 /// 起こしてよいアプリの番号。ふだんの Chrome（`com.google.Chrome`）は起こさない。
 const CHROME_ID: &str = "com.google.chrome.for.testing";
@@ -358,7 +365,7 @@ impl Chrome {
     pub fn find() -> Result<Chrome, String> {
         let exe = match std::env::var_os("SUMIE_CHROME") {
             Some(p) => PathBuf::from(p),
-            None => chrome_home()?.join(CHROME_VERSION).join(CHROME_IN_DIR),
+            None => chrome_in(&chrome_home()?),
         };
         if !exe.exists() {
             return Err(format!("照合用の Chrome がない：{}（置き方は architecture.md §10）", exe.display()));
@@ -547,6 +554,14 @@ mod tests {
         std::fs::write(&exe, format!("#!/bin/sh\n: > '{}'\n", dir.join("started").display())).unwrap();
         std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         exe
+    }
+
+    #[test]
+    fn chrome_is_not_where_the_tools_without_the_guard_look() {
+        let home = Path::new("/home");
+        let exe = chrome_in(home);
+        assert!(exe.starts_with(home) && exe.ends_with(CHROME_IN_DIR));
+        assert_ne!(exe, home.join(CHROME_VERSION).join(CHROME_IN_DIR));
     }
 
     #[test]
