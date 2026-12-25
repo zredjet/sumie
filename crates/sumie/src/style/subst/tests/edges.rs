@@ -246,6 +246,20 @@ fn length_attributes_edges() {
     }
 }
 
+/// 大きさの決まらない文書では、`vw` に展開された値も、直に書いた `vw` と同じく次に弱い宣言へ落とす。
+#[test]
+fn viewport_units_without_a_size() {
+    let got = |size: &str, style: &str| {
+        let src = format!("<svg xmlns='http://www.w3.org/2000/svg' {size}><rect id='r' style='{style}'/></svg>");
+        let d = parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+        text(&d, d.styles.of(1), "stroke-width")
+    };
+    for v in ["5vw", "var(--w)", "var(--z,5vw)"] {
+        let style = format!("--w:5vw;stroke-width:3;stroke-width:{v}");
+        assert_eq!((got("", &style), got("width='9' height='9'", &style)), ("3".into(), "5vw".into()), "{v}");
+    }
+}
+
 /// 根の大きさに使えた値は、CSS の値としては壊れていても（単位のない数）警告しない。使えない値は警告する。
 #[test]
 fn root_sides_warn_only_when_unused() {

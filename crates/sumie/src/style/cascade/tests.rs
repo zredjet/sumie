@@ -508,3 +508,21 @@ fn unsure_logical_sizes_are_counted() {
     // 横書きの組で負けた物理の名前も、縦書きの組で勝つ
     assert!(with("width: 5px", "inline-size:3px") && !with("width: 5px", "inline-size:3px;width:3px;block-size:3px"));
 }
+
+/// 値の分からない条件の中の、`use`・`symbol`・入れ子の `svg` の大きさは、`inherit` で受ける要素があるときだけ分からない。
+#[test]
+fn unsure_nested_sizes_need_an_heir() {
+    let with = |name: &str, own: &str| {
+        let svg = format!(
+            "<svg {SVG} width=\"9\" height=\"9\"><style>@supports (width: calc(1px + 1%)) {{ .n {{ width: 5px }} }}\
+             </style><{name} class=\"n\"/><g class=\"n\"/><rect style=\"{own}\"/></svg>"
+        )
+        .replace("<g class=\"n\"/>", if name == "g" { "<g class=\"n\"/>" } else { "" });
+        let d = crate::doc::parse(svg.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
+        d.styles().unsure != NONE
+    };
+    for name in ["use", "symbol", "svg"] {
+        assert!(!with(name, "fill:red") && !with(name, "fill:inherit") && with(name, "width:inherit"), "{name}");
+    }
+    assert!(with("g", "fill:red"));
+}

@@ -313,6 +313,22 @@ fn estimates_follow_the_expanded_values() {
     let copied = est(&format!("{}{}", part("var(--c)"), uses(&|k| format!("--c:#0000{k:02}"))));
     let plain = est(&format!("{}{}", part("currentColor"), uses(&|k| format!("color:#0000{k:02}"))));
     assert!(copied < plain * 3 / 2, "{copied} と {plain}");
+    // `use` がなくても、多くの要素が受け継ぐ値は 1 度だけ数える
+    let d = format!("path(\"M0 0{}\")", "C1 2 3 4 5 6".repeat(500));
+    let many = |own: &str, css: &str| {
+        est(&format!("<style>path{{d:{css}}}</style><g style='--d:{own}'>{}</g>", "<path/>".repeat(200)))
+    };
+    let (var, plain) = (many(&d, "var(--d)"), many("0", &d));
+    assert!(var < plain * 3 / 2, "{var} と {plain}");
+    // `<style>` の中の破線と、展開した破線が、たまたま同じ範囲（20 バイト目から）でも、別々に数える
+    let dash = |gap: &str| {
+        let tail = " 5".repeat(500);
+        est(&format!(
+            "<style>#b{{{gap}stroke-dasharray:7{tail}}}</style><g style='--a:1'><path style='stroke-dasharray:var(--a) 2 3 4 \
+             5 6 7 8 9 11'/><path style='stroke-dasharray:var(--a){tail}'/><path id='b'/></g>"
+        ))
+    };
+    assert_eq!(dash(""), dash(" "));
 }
 
 /// 参照先の同じ clip-path・mask・filter と、参照先のない filter を `use` ごとに展開しても、見積もりは直に書いた形と同じくらい

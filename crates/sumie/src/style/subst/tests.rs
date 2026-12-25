@@ -1104,6 +1104,14 @@ fn warnings_only_where_content_is_drawn() {
         boxed(&format!("<defs>{rect} id=\"r\" style=\"outline:var(--o)\"/></defs>{uses}"))
     };
     assert!(used("1px solid red") > used("none"), "{} {}", used("1px solid red"), used("none"));
+    // 影の木の根が `use` から受け継ぐ枠は、`use` の枠が分からないので効くとみる（直に書いたのと同じ）
+    let heir = |v: &str, own: &str| {
+        let style = "<style>g #r{fill:red}</style>";
+        let def = format!("<defs>{rect} id=\"r\" style=\"outline:{v}\"/></defs>");
+        boxed(&format!("{style}{def}<use href=\"#r\" style=\"--q:{own}\"/>"))
+    };
+    assert_eq!((heir("inherit", "1"), heir("none", "1")), (1, 0));
+    assert_eq!((heir("var(--z,inherit)", "1"), heir("var(--z,none)", "1")), (1, 0));
     // 影の木の根の親は `use`（書いてある所の親ではない）
     let copied = |fill: &str| {
         boxed(&format!(
