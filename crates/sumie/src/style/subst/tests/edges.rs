@@ -67,8 +67,8 @@ fn marks_in_long_values() {
     }
     let after = After(AtomicU32::new(2));
     let b = crate::budget::Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &after);
-    assert_eq!(value_calls(&[b' '; 130_000], &b), Ok(0));
-    assert_eq!(value_calls(&[b' '; 1 << 18], &b), Err(crate::error::Error::Cancelled));
+    assert_eq!(value_calls(" ".repeat(130_000).as_bytes(), &b), Ok(0));
+    assert_eq!(value_calls(" ".repeat(1 << 18).as_bytes(), &b), Err(crate::error::Error::Cancelled));
     assert_eq!(of("<path id='a' fill='\\76&#13;&#10;ar(--n,lime)'/>", "a", "fill"), "lime");
 }
 
