@@ -70,6 +70,66 @@ fn generated_documents_and_fonts_are_drawn() {
     assert!(reached * 10 >= n * 5 && drew * 10 >= n * 4 && stroked * 10 >= n, "{reached} {drew} {stroked}");
 }
 
+/// 層（群の不透明度・切り抜き・マスク・filter・模様のタイル）の中の、離れて並ぶ字を、片側の色が透明な塗りと線で描いても、見積もりは計画と
+/// 描画の内に収まる：見積もりは透明な側も描くとみなすので、続きの分かれ方が計画と違う。
+#[test]
+fn layers_hold_letters_with_clear_paint() {
+    let mut rng = ChaCha::from_u64(0x5eed_9003);
+    let mut drew = 0;
+    let n = 1_500;
+    for k in 0..n {
+        let mut pick = |list: &[&str]| list[rng.below(list.len() as u64) as usize].to_owned();
+        let paint = ["transparent", "none", "red", "rgba(0,0,255,.5)", "url(#g)", "url(#q)"];
+        let (fill, stroke) = (pick(&paint), pick(&paint));
+        let opacity = pick(&["", "", "fill-opacity=\"0\"", "stroke-opacity=\"0\""]);
+        let (size, width) = (pick(&["9", "14", "40", "300"]), pick(&["0", ".4", "2", "9"]));
+        let place = |pick: &mut dyn FnMut(&[&str]) -> String| {
+            (0..3).map(|_| pick(&["-40", "2", "25", "60", "95", "130"])).collect::<Vec<_>>().join(" ")
+        };
+        let (x, y) = (place(&mut pick), place(&mut pick));
+        let order = pick(&["", "paint-order=\"stroke\""]);
+        let mut body = format!(
+            "<text x=\"{x}\" y=\"{y}\" font-family=\"Noto Sans\" font-size=\"{size}\" fill=\"{fill}\" stroke=\"{stroke}\" \
+             stroke-width=\"{width}\" {opacity} {order}>abI</text>"
+        );
+        for _ in 0..3 {
+            let turn = pick(&["", "", "transform=\"rotate(20 60 60)\"", "transform=\"scale(.7 1.2)\""]);
+            let hold = pick(&[
+                "opacity=\".5\"",
+                "opacity=\".5\"",
+                "clip-path=\"url(#c)\"",
+                "clip-path=\"url(#c)\"",
+                "clip-path=\"url(#t)\"",
+                "mask=\"url(#m)\"",
+                "filter=\"url(#f)\"",
+                "",
+            ]);
+            body = format!("<g {hold} {turn}>{body}</g>");
+        }
+        if pick(&["", "", "p"]) == "p" {
+            body = format!(
+                "<pattern id=\"p\" width=\"120\" height=\"120\" patternUnits=\"userSpaceOnUse\">{body}</pattern>\
+                 <rect width=\"120\" height=\"120\" fill=\"url(#p)\"/>"
+            );
+        }
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"120\"><defs><linearGradient id=\"g\"><stop \
+             stop-color=\"red\"/><stop offset=\"1\" stop-color=\"#00f\"/></linearGradient><pattern id=\"q\" width=\"9\" \
+             height=\"9\" patternUnits=\"userSpaceOnUse\"><rect width=\"5\" height=\"9\" fill=\"#0a0\"/></pattern><clipPath \
+             id=\"c\"><circle cx=\"60\" cy=\"60\" r=\"30\"/></clipPath><clipPath id=\"t\"><path d=\"M60 9L111 60 60 111 9 60z\"/>\
+             <circle cx=\"9\" cy=\"9\" r=\"9\"/></clipPath><mask id=\"m\"><circle cx=\"60\" cy=\"60\" r=\"40\" fill=\"#fff\"/>\
+             </mask><filter id=\"f\"><feGaussianBlur stdDeviation=\"1\"/></filter></defs>{body}</svg>"
+        );
+        // 頭の 4 バイトは倍率と範囲
+        let input: Vec<u8> = [0, 0, 0, 0].into_iter().chain(svg.bytes()).collect();
+        let out =
+            on_small_stack(move || text_render_ops(&input, &Resources::with_fonts(&noto()), &StyleDefaults::USVG));
+        assert_eq!(out.check, Check::Ok, "{k} 件目：{svg}");
+        drew += usize::from(out.drew);
+    }
+    assert!(drew * 3 >= n, "{drew}");
+}
+
 fn seeds_dir() -> String {
     format!("{}/../../fuzz/seeds/text_render", env!("CARGO_MANIFEST_DIR"))
 }

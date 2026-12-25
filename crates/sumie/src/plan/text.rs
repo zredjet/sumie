@@ -767,14 +767,19 @@ struct Batch {
     count: u32,
     max_edges: u32,
     bbox: PixelBox,
+    /// 描く先の層の窓（[`TextOut::window`]）で 1 字ずつ切った箱の和。層の矩形はこれだけ広がる：和を取ってから切ると、続きの分かれ方
+    /// （見積もりは、色が透明な側も描くとみなす）で変わり、窓の外の字どうしの間も入る
+    inside: PixelBox,
 }
 
 impl Batch {
-    const EMPTY: Batch = Batch { side: 0, count: 0, max_edges: 0, bbox: PixelBox::EMPTY };
+    const EMPTY: Batch = Batch { side: 0, count: 0, max_edges: 0, bbox: PixelBox::EMPTY, inside: PixelBox::EMPTY };
 }
 
 /// 歩き（[`walk_text`]）が作ったものを受け取る口（見積もりと計画）。
 trait TextOut {
+    /// 描く先の層の窓（層の限りと、据えた clip の交わり。箱を広げる層がなければ空）。節 1 つを歩く間は変わらない。
+    fn window(&self) -> PixelBox;
     /// 寄せた字を 1 つ、続きに足す。
     fn put_placed(&mut self, side: usize, g: PlanGlyph, s: &PlanShape, bbox: &PixelBox) -> Result<(), Error>;
     /// 寄せた字の続きを項目にする。
@@ -802,6 +807,7 @@ fn walk_text<'b>(
     let Some(run) = look.tree.glyph_run(look.n) else { return Ok(()) };
     let entered = bench.enter_look(look, b)?;
     let mut batch = Batch::EMPTY;
+    let window = out.window();
     for piece in run.pieces {
         b.spend(cost::OP_STEP)?;
         let mut first = (piece.glyphs[0] as usize).saturating_sub(look.n.verbs[0] as usize);
@@ -838,6 +844,7 @@ fn walk_text<'b>(
                             batch.count = batch.count.checked_add(1).ok_or_else(|| b.too_large())?;
                             batch.max_edges = batch.max_edges.max(s.edges[1]);
                             batch.bbox = batch.bbox.union(&bbox);
+                            batch.inside = batch.inside.union(&bbox.intersect(&window));
                         }
                         Made::Own(start, hair) => out.put_own(side, start, hair, cut.edges)?,
                     }
@@ -961,6 +968,8 @@ struct EstOut<'x, 'e> {
     tot: &'x mut Totals,
     tiles: super::EstPatterns<'x, 'e>,
     open: &'x mut [EstLayer],
+    /// 描く先の層の番号と窓（[`TextOut::window`]）
+    into: (Option<usize>, PixelBox),
     /// 塗りの節か（clip の被覆は塗りの色を使わない）と、据えた clip の下か
     paint: bool,
     under: bool,
@@ -983,14 +992,17 @@ impl EstOut<'_, '_> {
         super::paint_rec(self.look.tree, self.look.n, side, what).filter(|_| self.paint)
     }
 
-    /// 項目 1 つ（箱 `bbox`・辺の数の最大 `edges`・描く手間 `work`）。
-    fn text_item(&mut self, side: usize, alpha: f64, bbox: &PixelBox, edges: u64, work: u64) -> Result<(), Error> {
+    /// 項目 1 つ（箱 `bbox` と、窓で切った箱 `inside`・辺の数の最大 `edges`・描く手間 `work`）。
+    fn text_item(
+        &mut self,
+        (side, alpha): (usize, f64),
+        (bbox, inside): (&PixelBox, &PixelBox),
+        edges: u64,
+        work: u64,
+    ) -> Result<(), Error> {
         self.b.spend(cost::OP_STEP.saturating_mul(4))?;
-        let (t, clip) = est_target(self.open);
-        if let Some(l) = t.and_then(|i| self.open.get_mut(i))
-            && l.bpp == 0
-        {
-            l.union = l.union.union(&bbox.intersect(&l.limit).intersect(&clip));
+        if let Some(l) = self.into.0.and_then(|i| self.open.get_mut(i)) {
+            l.union = l.union.union(inside);
         }
         let tint = Tint { side, alpha: alpha.to_bits() };
         if let Some(rec) =
@@ -1017,6 +1029,10 @@ impl EstOut<'_, '_> {
 }
 
 impl TextOut for EstOut<'_, '_> {
+    fn window(&self) -> PixelBox {
+        self.into.1
+    }
+
     fn put_placed(&mut self, side: usize, _: PlanGlyph, s: &PlanShape, bbox: &PixelBox) -> Result<(), Error> {
         *self.glyphs = self.glyphs.saturating_add(1);
         let work = cost::GLYPH_DRAW
@@ -1030,7 +1046,7 @@ impl TextOut for EstOut<'_, '_> {
     }
 
     fn put_batch(&mut self, run: &Batch) -> Result<(), Error> {
-        self.text_item(run.side, 1.0, &run.bbox, u64::from(run.max_edges), 0)
+        self.text_item((run.side, 1.0), (&run.bbox, &run.inside), u64::from(run.max_edges), 0)
     }
 
     fn put_own(
@@ -1054,7 +1070,7 @@ impl TextOut for EstOut<'_, '_> {
             render_work(s.bbox.height(), s.bbox.width(), s.count, s.cells, s.rows, s.crossings)
                 .saturating_add(s.bbox.area().saturating_mul(per))
         };
-        self.text_item(side, hair.unwrap_or(1.0), &s.bbox, s.count, work)
+        self.text_item((side, hair.unwrap_or(1.0)), (&s.bbox, &s.bbox.intersect(&self.into.1)), s.count, work)
     }
 }
 
@@ -1064,6 +1080,8 @@ struct PlanOut<'x, 'b> {
     glyphs: &'x mut MVec<'b, PlanGlyph>,
     items: &'x mut MVec<'b, DrawItem>,
     layers: &'x mut [PlanLayer],
+    /// 描く先の層の番号と窓（[`TextOut::window`]）
+    into: (Option<usize>, PixelBox),
     shaders: &'x mut MVec<'b, crate::paint::grad::Shader>,
     tiles: &'x mut MVec<'b, super::tile::PlanTile>,
     keys: &'x mut crate::mem::SortedMap<'b, super::tile::TileKey, u32>,
@@ -1084,8 +1102,8 @@ struct PlanOut<'x, 'b> {
 }
 
 impl PlanOut<'_, '_> {
-    /// 項目 `it` に色と塗りを入れて積む。描けない塗りなら偽（積まない）。
-    fn text_item(&mut self, side: usize, hair: Option<f64>, it: DrawItem) -> Result<bool, Error> {
+    /// 項目 `it`（箱を窓で切ったものが `inside`）に色と塗りを入れて積む。描けない塗りなら偽（積まない）。
+    fn text_item(&mut self, side: usize, hair: Option<f64>, inside: &PixelBox, it: DrawItem) -> Result<bool, Error> {
         self.b.spend(cost::OP_STEP.saturating_mul(4))?;
         let b = self.b;
         let bbox = it.pixel_box();
@@ -1134,11 +1152,8 @@ impl PlanOut<'_, '_> {
             ..it
         })?;
         *self.max_item = (*self.max_item).max(u64::from(it.edge_count()));
-        let (t, clip) = plan_target(self.layers);
-        if let Some(l) = t.and_then(|i| self.layers.get_mut(i))
-            && l.effect == 0
-        {
-            l.union = l.union.union(&bbox.intersect(&l.limit).intersect(&clip));
+        if let Some(l) = self.into.0.and_then(|i| self.layers.get_mut(i)) {
+            l.union = l.union.union(inside);
         }
         Ok(true)
     }
@@ -1163,6 +1178,10 @@ fn blank(edges: [u32; 2], bbox: &PixelBox, rule: u8) -> DrawItem {
 }
 
 impl TextOut for PlanOut<'_, '_> {
+    fn window(&self) -> PixelBox {
+        self.into.1
+    }
+
     fn put_placed(&mut self, _: usize, g: PlanGlyph, _: &PlanShape, _: &PixelBox) -> Result<(), Error> {
         self.glyphs.push(g)
     }
@@ -1170,7 +1189,8 @@ impl TextOut for PlanOut<'_, '_> {
     fn put_batch(&mut self, run: &Batch) -> Result<(), Error> {
         let start = u32::try_from(self.first).map_err(|_| self.b.too_large())?;
         let it = blank([start, run.count], &run.bbox, RULE_GLYPHS);
-        if !self.text_item(run.side, None, DrawItem { edge_rows: u64::from(run.max_edges), ..it })? {
+        let it = DrawItem { edge_rows: u64::from(run.max_edges), ..it };
+        if !self.text_item(run.side, None, &run.inside, it)? {
             self.glyphs.truncate(self.first);
         }
         self.first = self.glyphs.len();
@@ -1189,7 +1209,7 @@ impl TextOut for PlanOut<'_, '_> {
         let it = blank([number(start as u64)?, number(s.count)?], &s.bbox, if hair.is_some() { RULE_HAIR } else { 0 });
         let Settled { cells, rows, crossings, max_dy, .. } = s;
         let it = DrawItem { cells, edge_rows: rows, crossings, max_dy, ..it };
-        if !self.text_item(side, hair, it)? {
+        if !self.text_item(side, hair, &s.bbox.intersect(&self.into.1), it)? {
             edges.truncate(start);
         }
         Ok(())
@@ -1226,6 +1246,11 @@ impl Tree {
             tot: &mut *tot,
             tiles,
             under: op.kind == OP_PAINT && open.last().is_some_and(|l| l.active != 0),
+            into: {
+                let (at, clip) = est_target(open.as_slice());
+                let l = at.and_then(|i| open.as_slice().get(i)).filter(|l| l.bpp == 0);
+                (at.filter(|_| l.is_some()), l.map_or(PixelBox::EMPTY, |l| l.limit.intersect(&clip)))
+            },
             open: open.as_mut_slice(),
             paint: op.kind == OP_PAINT,
             outer: st.outer,
@@ -1273,6 +1298,11 @@ impl Tree {
             glyphs: &mut *cx.glyphs,
             items: &mut *cx.items,
             under: op.kind == OP_PAINT && cx.layers.last().is_some_and(|l| l.effect == 2),
+            into: {
+                let (at, clip) = plan_target(cx.layers.as_slice());
+                let l = at.and_then(|i| cx.layers.as_slice().get(i)).filter(|l| l.effect == 0);
+                (at.filter(|_| l.is_some()), l.map_or(PixelBox::EMPTY, |l| l.limit.intersect(&clip)))
+            },
             layers: cx.layers.as_mut_slice(),
             shaders: &mut *cx.shaders,
             tiles: &mut *cx.tiles,
