@@ -317,6 +317,15 @@ fn image_geometry_follows_chrome() {
             assert_eq!(shapes, [0, 0, 1, 1], "{attr} {bad}");
         }
     }
+    // `use` の中では、書いてある場所でなく、描く場所の宣言で決める
+    let used = |head: &str, width: &str, own: &str| {
+        let image = format!("<image id=\"i\" href=\"{u}\" width=\"{width}\"/>");
+        bounds(&format!("{head}<g style=\"--q:10dvw\"><defs>{image}</defs></g><use href=\"#i\" style=\"{own}\"/>"))
+    };
+    assert_eq!(used("", "var(--q)", "--q:16px"), vec![[0.0, 0.0, 16.0, 8.0]]);
+    assert_eq!(used("", "var(--q)", "--p:16px"), vec![[0.0, 0.0, 8.0, 4.0]]);
+    assert!(used("<style>defs>image{width:5px}</style>", "foo", "").is_empty());
+    assert_eq!(used("<style>image{width:16px}defs>g{fill:red}</style>", "foo", "").len(), 1);
     // slice の写す部分は見える部分を外へ丸めた整数の矩形
     let t = build_with(
         &svg(&format!(

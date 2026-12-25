@@ -3277,7 +3277,7 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
     let g = &c.geo;
     // 属性の width・height が長さとして読めない（`auto`・壊れた値）なら描かない（Chrome と同じ。CSS の auto は画像の大きさ）。
     // 壊れた属性はカスケードの前に捨てたので、CSS の宣言がなければ属性の生の値を見る
-    if g.bad_attr != 0 || bad_size_attr(d, item.node, budget)? {
+    if g.bad_attr != 0 || bad_size_attr(d, item.shadow, item.node, budget)? {
         return Ok(());
     }
     let x = g.used(G_X, basis(Axis::X)).unwrap_or(0.0);
@@ -3432,9 +3432,9 @@ fn visit_image(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bu
 }
 
 /// 画像の width・height の属性が長さとして読めず、要素にその CSS の宣言がない（属性の値は捨てられて初期の値の auto になった：
-/// Chrome は描かない。C7 の 1 回目のレビュー）。
+/// Chrome は描かない。C7 の 1 回目のレビュー）。宣言は、描く場所の表（影の根 `shadow`）で見る。
 #[inline(never)]
-fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<bool, Error> {
+fn bad_size_attr(d: &Document<'_>, shadow: u32, node: u32, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
     let Some(n) = d.xml.node(node) else { return Ok(false) };
     for name in [b"width".as_slice(), b"height"] {
@@ -3445,7 +3445,7 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
             continue;
         }
         let id = lookup(name, false);
-        if spec_of(d.styles.of(node), id).is_none() {
+        if spec_of(d.styles.of_in(shadow, node), id).is_none() {
             return Ok(true);
         }
     }
