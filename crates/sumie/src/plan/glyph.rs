@@ -154,9 +154,10 @@ struct Halves {
     depth: u32,
 }
 
-/// 1/4 画素に四捨五入する（ちょうど半分は大きい側）。
+/// 1/4 画素に四捨五入する（ちょうど半分は大きい側）。f32 に丸めてから見る（Chrome の座標の精度。f64 の計算の残りで、ちょうど半分の点が
+/// 逆の側へ寄らないように）。
 pub(crate) fn quarter(v: f64) -> f64 {
-    (v * 4.0 + 0.5).floor() / 4.0
+    (f64::from(v as f32) * 4.0 + 0.5).floor() / 4.0
 }
 
 /// 縦横の大きい方。
@@ -291,7 +292,7 @@ impl<'a> GlyphShape<'a> {
     ) -> Result<(), Error> {
         let s = GlyphShape { rings: [1, 1], free: true, ..GlyphShape::new(budget, path, synth, l)? };
         let l = Transform { a: scale, d: scale, ..Transform::IDENTITY };
-        let mut to = Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget, to: To::Path(out) };
+        let mut to = Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget, to: To::Path(out), held: None };
         match s.convex_box(budget)? {
             Some(Some(b)) => s.draw_box(&b, &mut to)?,
             Some(None) => s.ring(budget, (s.slanted(path.segments()), false), None, &mut to)?,
@@ -474,7 +475,7 @@ impl<'a> GlyphShape<'a> {
     pub(crate) fn draw(&self, budget: &Budget<'_>, at: Option<Point>, sink: &mut dyn LoopSink) -> Result<(), Error> {
         let quarter = at.is_none() && self.half > 0.0;
         let at = at.unwrap_or(Point::new(0.0, 0.0));
-        let mut out = Placed { l: self.l, at, quarter, budget, to: To::Loops(sink) };
+        let mut out = Placed { l: self.l, at, quarter, budget, to: To::Loops(sink), held: None };
         if self.half > 0.0 { self.draw_wide(budget, &mut out) } else { self.draw_plain(budget, &mut out) }
     }
 
@@ -511,8 +512,10 @@ impl<'a> GlyphShape<'a> {
             for _ in 0..outer {
                 self.ring(budget, (self.slanted(one.segments()), false), None, out)?;
             }
+            // 逆向きの輪は、始点の角も初めに通る（とがる角の先から始まる。[`Side::enter`]）
+            let entry = self.entry(budget, one)?;
             for _ in 0..inner {
-                self.ring(budget, (self.slanted(Backwards::of(one)), true), None, out)?;
+                self.ring(budget, (self.slanted(Backwards::of(one)), true), entry, out)?;
             }
         }
         Ok(())
@@ -520,6 +523,9 @@ impl<'a> GlyphShape<'a> {
 
     /// 輪郭 1 つ（閉じている）を、字形全体の向きで外になる側へ広げた輪を渡す。始点の角は終わりに通る（`entry` があれば初めに）。
     /// `segs` は区間の並びと、それが輪郭を逆向きにたどるものか。
+    ///
+    /// 寄せる字では、とがる角の前後の線は、広げた端の点を置かずに尖りの先へ直に続ける（Chrome と同じ）。端の点は線の途中にあり、1 点ずつ
+    /// 縦を 1/4 画素に寄せると、斜めの線が折れる。輪の始まりの点だけは、角がとがっても置く。
     fn ring<I: Iterator<Item = PathSeg>>(
         &self,
         budget: &Budget<'_>,
@@ -529,12 +535,13 @@ impl<'a> GlyphShape<'a> {
     ) -> Result<(), Error> {
         let h = if self.left { -self.half } else { self.half };
         let cover = self.rings != [1, 1];
-        let mut pen = Side { h, join: self.join, limit: self.limit, back, cover, first: None, last: None };
+        let mut pen = Side { h, join: self.join, limit: self.limit, back, cover, first: None, last: None, trim: false };
         for seg in segs {
             budget.spend(cost::OP_STEP)?;
             let Some((u, v)) = seg_tangents(&seg) else { continue };
             budget.spend(cost::JOIN_TANGENT)?;
             let (a, u, v) = (start_point(&seg), unit(u), unit(v));
+            pen.trim = !self.free && matches!(seg, PathSeg::Line(..) | PathSeg::Close(..));
             match pen.last {
                 Some(last) => pen.turn(a, last, u, true, out)?,
                 None => {
@@ -549,6 +556,8 @@ impl<'a> GlyphShape<'a> {
                 }
             }
             pen.last = Some(v);
+            let line = pen.trim;
+            pen.trim = false;
             match seg {
                 PathSeg::Quad(..) | PathSeg::Cubic(..) if self.free => {
                     pen.last = Some(self.halved(budget, &pen, &seg, u, out)?);
@@ -571,13 +580,14 @@ impl<'a> GlyphShape<'a> {
                     }
                     pen.last = Some(last);
                 }
+                _ if line => out.hold(pen.off(end_point(&seg), v))?,
                 _ => out.point(pen.off(end_point(&seg), v))?,
             }
         }
         if let (Some((a, u)), Some(last)) = (pen.first, pen.last) {
             pen.turn(a, last, u, true, out)?;
         }
-        Ok(())
+        out.let_go()
     }
 
     /// 寄せない字の曲線 `seg`（始めの向き `u`）を広げた、始めの点を除く点を渡し、終わりの向きを返す。Chrome で測った割り方：全体を
@@ -837,6 +847,8 @@ struct Placed<'s, 'b> {
     quarter: bool,
     budget: &'s Budget<'b>,
     to: To<'s>,
+    /// 置くのを待っている、広げた線の終わりの点（em の座標）。次の継ぎ目がとがるなら置かない（[`GlyphShape::ring`]）
+    held: Option<Point>,
 }
 
 /// 輪の渡し先：割った点の並びか、曲線のままの道。
@@ -917,6 +929,23 @@ impl Placed<'_, '_> {
     }
 
     fn point(&mut self, p: Point) -> Result<(), Error> {
+        self.let_go()?;
+        self.put_rounded(p)
+    }
+
+    /// 広げた線の終わりの点 `p` を、次の継ぎ目を見るまで待つ。
+    fn hold(&mut self, p: Point) -> Result<(), Error> {
+        self.let_go()?;
+        self.held = Some(p);
+        Ok(())
+    }
+
+    /// 待っている点があれば置く。
+    fn let_go(&mut self) -> Result<(), Error> {
+        self.held.take().map_or(Ok(()), |p| self.put_rounded(p))
+    }
+
+    fn put_rounded(&mut self, p: Point) -> Result<(), Error> {
         self.budget.spend(cost::FLATTEN_POINT)?;
         let mut d = self.l.apply_vec(p);
         if self.quarter {
@@ -936,6 +965,7 @@ impl Placed<'_, '_> {
 
     /// 線か曲線の、始めの点を除く点を渡す。
     fn bend(&mut self, seg: &PathSeg) -> Result<(), Error> {
+        self.let_go()?;
         if let To::Path(rings) = &mut self.to {
             self.budget.spend(cost::FLATTEN_CURVE)?;
             let l = &self.l;
@@ -1068,6 +1098,8 @@ struct Side {
     first: Option<(Point, Point)>,
     /// 前の区間の終わりの向き
     last: Option<Point>,
+    /// 次の区間が、とがる角のあとに始めの点を置かない線か（[`GlyphShape::ring`]）
+    trim: bool,
 }
 
 impl Side {
@@ -1102,7 +1134,12 @@ impl Side {
         } else if sharp && self.join == Join::Round {
             return self.round_corner(p, u, v, out);
         } else if let (true, Some(tip)) = (sharp, self.tip_of(p, u, v)) {
+            // 前が線なら、待っている終わりの点は置かない
+            out.held = None;
             out.point(tip)?;
+            if self.trim {
+                return Ok(());
+            }
         } else if !sharp && along < ROUND {
             // きつく折り返す所：向きを 4 つに割った間の点を通す
             let mid = self.halfway(u, v);

@@ -512,7 +512,8 @@ fn widened_curves_land_on_the_measured_rows() {
         for (from, to, want) in [(a, b, want.to_vec()), (b, a, want.iter().rev().copied().collect())] {
             let (b, mut out) = (budget(), Rings::default());
             let at = Point::new(0.0, 0.0);
-            let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out) };
+            let mut placed =
+                Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out), held: None };
             placed.begin_ring().unwrap();
             placed.bend(&PathSeg::Quad(from, k, to)).unwrap();
             let got = &out.0[0];
@@ -530,7 +531,8 @@ fn widened_curves_land_on_the_measured_rows() {
 fn widened_curves_are_cut_where_they_turn() {
     let (b, mut out) = (budget(), Rings::default());
     let at = Point::new(0.0, 0.0);
-    let mut placed = Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out) };
+    let mut placed =
+        Placed { l: Transform::IDENTITY, at, quarter: true, budget: &b, to: To::Loops(&mut out), held: None };
     placed.begin_ring().unwrap();
     // 先は (8, 6)
     placed.bend(&PathSeg::Quad(Point::new(0.0, 0.0), Point::new(8.0, 12.0), Point::new(16.0, 0.0))).unwrap();
@@ -625,11 +627,67 @@ fn curves_widen_whole_when_one_quad_is_enough() {
         let shape = GlyphShape::stroke(&b, path, PLAIN, &l, (0.02, Join::Miter, 4.0)).unwrap();
         let seg = path.segments().nth(1).unwrap();
         let (u, v) = seg_tangents(&seg).unwrap();
-        let pen = Side { h: 0.02, join: Join::Miter, limit: 4.0, back: false, cover: true, first: None, last: None };
+        let pen = Side {
+            h: 0.02,
+            join: Join::Miter,
+            limit: 4.0,
+            back: false,
+            cover: true,
+            first: None,
+            last: None,
+            trim: false,
+        };
         shape.widened(&pen, &seg, (unit(u), unit(v))).is_some()
     };
     assert!(turn(30.0, 60.0) && turn(80.0, 60.0));
     assert!(!turn(90.0, 60.0) && !turn(120.0, 60.0));
+}
+
+/// 寄せる字のとがる角は、前後の線の端を置かずに尖りの先だけを通る：端は線の途中にあり、1 点ずつ縦を寄せると斜めの線が折れる。輪の始まり
+/// （順にたどる輪だけ）と、曲線の側・とがらない角の端は置く。
+#[test]
+fn snapped_miters_keep_straight_lines_straight() {
+    let corners: [(f64, f64); 3] = [(0.1, 0.1), (0.83, 0.27), (0.31, 0.9)];
+    let l = upright(53.0);
+    let near = |ring: &[Point], x: f64, y: f64| {
+        ring.iter().filter(|p| (p.x - x * 53.0).abs() < 1e-6 && (p.y + y * 53.0).abs() <= 0.1251).count()
+    };
+    // 辺 `i` を右へ 0.03 em 広げた端（始めと終わり）
+    let ends = |i: usize| {
+        let ((x0, y0), (x1, y1)) = (corners[i], corners[(i + 1) % 3]);
+        let n = 0.03 / (x1 - x0).hypot(y1 - y0);
+        let (dx, dy) = ((y1 - y0) * n, (x0 - x1) * n);
+        [(x0 + dx, y0 + dy), (x1 + dx, y1 + dy)]
+    };
+    let build = |w: &mut PathWriter<'_, '_>| polygon(w, &corners);
+    for (join, kept) in [(Join::Miter, 1), (Join::Bevel, 6), (Join::Round, 6)] {
+        let r = stroke_rings(&build, PLAIN, &l, (0.03, join, 9.0));
+        assert_eq!(r.0.len(), 2);
+        let outer = &r.0[0];
+        let found = (0..3).flat_map(ends).filter(|&(x, y)| near(outer, x, y) > 0).count();
+        assert_eq!(found, kept, "{join:?}：{outer:?}");
+        // 尖りの先は、どれも通る
+        if join == Join::Miter {
+            let far = |&(x, y): &(f64, f64)| {
+                outer.iter().any(|p| {
+                    let d = (p.x / 53.0 - x).hypot(-p.y / 53.0 - y);
+                    d > 0.032 && d < 0.09
+                })
+            };
+            assert!(corners.iter().all(far), "{outer:?}");
+        }
+    }
+}
+
+/// 縦の四捨五入は f32 に丸めてから見る：計算の残りで、ちょうど半分の点が逆の側へ寄らない。
+#[test]
+fn halves_survive_the_noise_of_the_arithmetic() {
+    for half in [0.125, 7.375, 61.625, 200.875, -0.125, -33.375] {
+        for noise in [-1e-9, 0.0, 1e-9] {
+            assert_eq!(quarter(half + noise), half + 0.125);
+        }
+        assert_eq!(quarter(half - 1e-3), half - 0.125);
+    }
 }
 
 #[test]
@@ -1545,7 +1603,7 @@ fn widened_cubics_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!(format!("{h:016x}"), "979b9fbaa821c166");
+    assert_eq!(format!("{h:016x}"), "bcc737fdf9202de3");
 }
 
 /// 手間の内訳：区間・曲線・点ごとに払う（式は `cost`）。
@@ -1573,7 +1631,9 @@ fn shapes_pay_for_every_step() {
             // 命令 4 つを数え、輪ごとに、区間（移動を除く）3 つの向きと、2 次の全体の試しと、2 つの部分
             let ring = 3 * cost::JOIN_TANGENT + 3 * cost::GLYPH_WIDEN + 2 * cost::FLATTEN_CURVE;
             let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
-            4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring)
+            // 逆向きの輪の、始点に入る向き（移動と、初めの区間を見る）
+            let entry = 2 * cost::OP_STEP;
+            4 * cost::OP_STEP + forward + entry + u64::from(INNER) * (3 * cost::OP_STEP + ring)
         };
         assert_eq!(b.work() - start, want + points, "{bold}");
     }
@@ -1592,7 +1652,7 @@ fn skipped_chords_pay_too() {
     let points = (out.count() + out.0.len() as u64) * cost::FLATTEN_POINT;
     let ring = 3 * cost::JOIN_TANGENT + 3 * cost::GLYPH_WIDEN;
     let forward = u64::from(OUTER) * (4 * cost::OP_STEP + ring);
-    let paid = 4 * cost::OP_STEP + forward + u64::from(INNER) * (3 * cost::OP_STEP + ring);
+    let paid = 4 * cost::OP_STEP + forward + 2 * cost::OP_STEP + u64::from(INNER) * (3 * cost::OP_STEP + ring);
     assert_eq!(b.work() - start - points - paid, u64::from(OUTER + INNER) * cost::FLATTEN_POINT);
 }
 
@@ -1781,7 +1841,16 @@ fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64, back: bool) -> String {
     let empty = PathRef { verbs: &[], coords: &[] };
     let shape =
         GlyphShape { free: true, ..GlyphShape::new(&b, empty, synth(0.0, 1.0 / 32.0), &Transform::IDENTITY).unwrap() };
-    let pen = Side { h: shape.half * side, join: Join::Miter, limit: 4.0, back, cover: false, first: None, last: None };
+    let pen = Side {
+        h: shape.half * side,
+        join: Join::Miter,
+        limit: 4.0,
+        back,
+        cover: false,
+        first: None,
+        last: None,
+        trim: false,
+    };
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     let mut path = RingPath::new(&mut verbs, &mut coords);
     let mut out = Placed {
@@ -1790,6 +1859,7 @@ fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64, back: bool) -> String {
         quarter: false,
         budget: &b,
         to: To::Path(&mut path),
+        held: None,
     };
     out.begin_ring().unwrap();
     out.point(pen.off(start_point(&seg), u)).unwrap();
@@ -1810,7 +1880,7 @@ fn round_corners_split_where_chrome_does() {
     let ends = |deg: f64, width: f64, side: f64, back: bool| {
         let b = budget();
         let h = width / 200.0 * side;
-        let pen = Side { h, join: Join::Round, limit: 4.0, back, cover: false, first: None, last: None };
+        let pen = Side { h, join: Join::Round, limit: 4.0, back, cover: false, first: None, last: None, trim: false };
         let to = |turn: f64| {
             let turn = (-turn * side).to_radians();
             Point::new(math::cos(turn), math::sin(turn))
@@ -1818,7 +1888,8 @@ fn round_corners_split_where_chrome_does() {
         let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
         let mut path = RingPath::new(&mut verbs, &mut coords);
         let l = Transform { a: 100.0, d: -100.0, ..Transform::IDENTITY };
-        let mut out = Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget: &b, to: To::Path(&mut path) };
+        let mut out =
+            Placed { l, at: Point::new(0.0, 0.0), quarter: false, budget: &b, to: To::Path(&mut path), held: None };
         let p = Point::new(0.0, 0.0);
         out.begin_ring().unwrap();
         out.point(pen.off(p, to(0.0))).unwrap();
