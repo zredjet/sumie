@@ -713,6 +713,8 @@ pub(crate) const BIDI_RUN: u64 = 8;
 pub(crate) const BIDI_GATHER: u64 = 8;
 pub(crate) const BIDI_STEP: u64 = 4;
 pub(crate) const BIDI_ORDER: u64 = 8;
+/// 段を決める並びに字か制御の字を 1 つ足す・要素 1 つを開け閉めする・段を 1 つ戻す手間（`text::bidi`。仮。R で校正する）。
+pub(crate) const BIDI_WEAVE: u64 = 8;
 /// 囲みでつながった次の区切りへ飛ぶ手間（字・種類・段・区切りの、離れた所を読む）。
 pub(crate) const BIDI_JUMP: u64 = 64;
 

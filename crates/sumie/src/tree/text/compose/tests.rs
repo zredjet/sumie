@@ -14,6 +14,7 @@ use crate::doc::walk::walk_build;
 use crate::error::Stage;
 use crate::limits::FontLimits;
 use crate::style::ParseOptions;
+use crate::text::bidi::NO_PARENT;
 use crate::text::input::{Seam, Stance, TextRange, TextStyle};
 use crate::text::layout::{ChunkAnchor, KeptSpaces, LengthFit};
 
@@ -25,29 +26,46 @@ struct Keys {
     shape: Vec<u32>,
 }
 
-/// `body` の `text` ごとの鍵（組版の入力を `set` で変えたあと）。
-fn keys(body: &str, set: &dyn Fn(&mut TextRows<'_>)) -> Vec<Keys> {
+/// `body` の `text` ごとに、組版の入力を `each` に渡す。
+fn with_rows(
+    body: &str,
+    each: &mut dyn for<'b> FnMut(&'b Budget<'b>, &TextFlow<'b>, &mut TextRows<'b>) -> Result<(), Error>,
+) {
+    each_text(body, &mut |b, flow, rows, _| each(b, flow, rows));
+}
+
+type Each<'e> = dyn for<'b> FnMut(&'b Budget<'b>, &TextFlow<'b>, &mut TextRows<'b>, &mut TextMaker<'_, '_, 'b>) -> Result<(), Error>
+    + 'e;
+
+fn each_text(body: &str, each: &mut Each<'_>) {
     let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>{body}</svg>");
     let d = crate::doc::parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
     let fonts = FontSet::new(&[], &FontLimits::DEFAULT, &Never).unwrap();
     let start = core::cell::Cell::new(None);
-    let mut out = Vec::new();
     with_maker(&d, &fonts, &b, &mut |m| {
         walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
             let Some(s) = start.take() else { return Ok(()) };
             let flow = text_flow(&d, item, &s, m.ids(), &b)?;
             let mut rows = m.values.copy_text(&d, &flow, 1.0)?;
-            set(&mut rows);
-            m.write_key(&flow, &rows, 1.0)?;
-            let block = m.key.as_slice().to_vec();
-            m.write_shape_key(&rows)?;
-            let later = later::of_flow(&flow, &b)?.map(|(l, _)| l);
-            out.push(Keys { later, block, shape: m.key.as_slice().to_vec() });
-            Ok(())
+            each(&b, &flow, &mut rows, m)
         })
     })
     .unwrap();
+}
+
+/// `body` の `text` ごとの鍵（組版の入力を `set` で変えたあと）。
+fn keys(body: &str, set: &dyn Fn(&mut TextRows<'_>)) -> Vec<Keys> {
+    let mut out = Vec::new();
+    each_text(body, &mut |b, flow, rows, m| {
+        set(rows);
+        m.write_key(flow, rows, 1.0)?;
+        let block = m.key.as_slice().to_vec();
+        m.write_shape_key(rows)?;
+        let later = later::of_flow(flow, b)?.map(|(l, _)| l);
+        out.push(Keys { later, block, shape: m.key.as_slice().to_vec() });
+        Ok(())
+    });
     out
 }
 
@@ -74,6 +92,96 @@ fn directions_have_their_own_blocks() {
             assert_eq!(a.shape, b.shape);
         }
     }
+}
+
+/// `direction`・`unicode-bidi`・要素の親子だけが違う、同じ字の `text` は、どれも別の組んだ形になる。
+#[test]
+fn bidi_values_have_their_own_blocks() {
+    let ways = ["normal", "embed", "isolate", "bidi-override", "isolate-override", "plaintext"];
+    let mut rows = Vec::new();
+    for d in ["ltr", "rtl"] {
+        for w in ways {
+            rows.push(format!("<text direction='{d}' unicode-bidi='{w}'>12<tspan direction='ltr'>3</tspan></text>"));
+            rows.push(format!("<text>12<tspan direction='{d}' unicode-bidi='{w}'>3</tspan></text>"));
+        }
+    }
+    let (empty, close) = ("<tspan unicode-bidi='isolate'", "</tspan>");
+    rows.push(format!("<text>123{empty}/>{empty}/></text>"));
+    rows.push(format!("<text>123{empty}>{empty}/>{close}</text>"));
+    rows.push(format!("<text>12{empty}>3{close}{empty}/></text>"));
+    rows.push(format!("<text>12{empty}>3{empty}/>{close}</text>"));
+    let all = keys(&rows.concat(), &|_| ());
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate().skip(i + 1) {
+            // 初めの 2 つは、どちらも `ltr` と `normal`（書いていないのと同じ）
+            assert_eq!(a.block == b.block, (i, j) == (0, 1), "{}\n{}", rows[i], rows[j]);
+        }
+    }
+}
+
+/// 段の計算に渡す要素：`unicode-bidi` の付いた、箱のある要素だけ。親は、渡す中でいちばん近い祖先。
+#[test]
+fn bidi_spans_skip_the_boxless_and_the_plain() {
+    let body = "<text>a<tspan unicode-bidi='embed' direction='rtl'>b<tspan>c<a unicode-bidi='isolate'/>\
+                <tspan style='display:contents;unicode-bidi:bidi-override'>d<tspan unicode-bidi='plaintext'>e</tspan></tspan>\
+                </tspan></tspan><tspan unicode-bidi='isolate'>f</tspan></text>";
+    let mut seen = Vec::new();
+    with_rows(body, &mut |_, _, rows| {
+        seen.extend(rows.bidi.as_slice().iter().map(|s| (s.from, s.to, s.parent, s.way, s.rtl)));
+        Ok(())
+    });
+    assert_eq!(
+        seen,
+        [
+            (1, 5, NO_PARENT, BidiWay::Embed, true),
+            (3, 3, 0, BidiWay::Isolate, true),
+            (4, 5, 0, BidiWay::Plaintext, true),
+            (5, 6, NO_PARENT, BidiWay::Isolate, false),
+        ]
+    );
+}
+
+/// 段・差し込んだ囲みの字・見た目の順（囲みの字は、順ができてから落とす）が、Chrome の字の並びと合う。
+#[test]
+fn visual_order_is_that_of_chrome() {
+    let mut n = 0;
+    for line in include_str!("testdata/bidi.txt").lines().filter(|l| !l.starts_with('#')) {
+        let (body, want) = line.split_once('\t').unwrap();
+        let chunks: Vec<Vec<u32>> =
+            want.split('|').map(|c| c.split_ascii_whitespace().map(|i| i.parse().unwrap()).collect()).collect();
+        let (order, cuts) = visual(body);
+        assert_eq!(cuts.len() + 1, chunks.len(), "{body}");
+        for (k, want) in chunks.iter().enumerate() {
+            let from = k.checked_sub(1).map_or(0, |k| cuts[k]);
+            let to = cuts.get(k).copied().unwrap_or(u32::MAX);
+            // 幅のない字（制御の字など）は、Chrome の答えに載せていない
+            let got: Vec<u32> = order.iter().copied().filter(|&i| from <= i && i < to && want.contains(&i)).collect();
+            assert_eq!(&got, want, "{body}");
+        }
+        n += 1;
+    }
+    assert_eq!(n, 90);
+}
+
+/// 文書 1 つ（`text` 1 つ）の、左からの字の番号と、塊の切れ目。
+fn visual(body: &str) -> (Vec<u32>, Vec<u32>) {
+    let mut out = (Vec::new(), Vec::new());
+    with_rows(body, &mut |b, flow, rows| {
+        settle_places(b, flow, rows, 1.0)?;
+        let marks = settle_bidi(b, flow, rows)?;
+        let (chars, marks) = (rows.chars.as_slice(), marks.as_slice());
+        let mut row: Vec<(u32, u8, Option<u32>)> = marks.iter().map(|m| (m.at, m.level, None)).collect();
+        row.extend((0..).zip(chars).map(|(i, c)| (i, c.level, Some(i))));
+        // 囲みの字は、その番号の字の前
+        row.sort_by_key(|&(at, _, c)| (at, c.is_some()));
+        let levels: Vec<u8> = row.iter().map(|r| r.1).collect();
+        let mut order = MVec::new(b);
+        crate::unicode::bidi::visual_order(b, &levels, &mut order)?;
+        out.0 = order.as_slice().iter().filter_map(|&i| row[i as usize].2).collect();
+        out.1 = (1..).zip(&chars[1..]).filter(|(_, c)| c.placed).map(|(i, _)| i).collect();
+        Ok(())
+    });
+    out
 }
 
 /// まだ描かない機能だけが違う 2 つの `text` は、断るか、鍵が違う。断りの行を消したのに、値を鍵に入れ忘れると、隣の `text` の形を使い回す。
@@ -135,7 +243,16 @@ const MODES: [WritingMode; 5] = [
     WritingMode::SidewaysLr,
 ];
 
-/// 要素の語は、欄の値の組ごとに違い、`unicode-bidi` のために空けたビット（終わりのバイトの 1〜3）には何も書かない。
+const WAYS: [BidiWay; 6] = [
+    BidiWay::Normal,
+    BidiWay::Embed,
+    BidiWay::Isolate,
+    BidiWay::Override,
+    BidiWay::IsolateOverride,
+    BidiWay::Plaintext,
+];
+
+/// 要素の語は、欄の値の組ごとに違う。
 #[test]
 fn span_words_keep_every_field() {
     let none = TextRange { from: 0, to: 0 };
@@ -143,7 +260,8 @@ fn span_words_keep_every_field() {
     for fit in [LengthFit::Spacing, LengthFit::SpacingAndGlyphs] {
         for anchor in [ChunkAnchor::Start, ChunkAnchor::Middle, ChunkAnchor::End] {
             for keeps in [KeptSpaces::None, KeptSpaces::Pre, KeptSpaces::Wrap] {
-                for (rtl, mode) in [false, true].into_iter().flat_map(|r| MODES.map(|m| (r, m))) {
+                let ways = [false, true].into_iter().flat_map(|r| WAYS.map(|w| (r, w)));
+                for ((rtl, way), mode) in ways.flat_map(|w| MODES.map(|m| (w, m))) {
                     let s = PlaceSpan {
                         chars: none,
                         x: none,
@@ -158,9 +276,7 @@ fn span_words_keep_every_field() {
                         rtl,
                         pad: [0; 4],
                     };
-                    let word = span_word(&s, mode);
-                    assert_eq!(word >> 24 & 0b1110, 0);
-                    seen.insert(word);
+                    seen.insert(span_word(&s, way, mode));
                     n += 1;
                 }
             }

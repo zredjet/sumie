@@ -73,7 +73,6 @@ impl TextChar {
 /// 約物の詰めが切れ、まとまりも切れる。[`TextChar::apart`] の境では、詰めは続く。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code, reason = "M6 の Y（右から左の並べ）が使う")]
 pub(crate) enum Seam {
     None = 0,
     /// `embed`・`bidi-override`：アラビア文字のつながりの形は、OpenType の書体なら境をまたぐ

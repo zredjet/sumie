@@ -382,6 +382,12 @@ fn spans_and_nodes_follow_the_elements() {
     assert_eq!(r.nodes, [0, 2, 5, 6]);
     assert_eq!(r.chars.iter().map(|c| c.c).collect::<String>(), "ab c de");
     assert_eq!((r.of(0), r.of(5)), (r.of(1), r.of(1)), "同じ要素の字は同じ値の組");
+    // `direction` は要素の計算した値。`unicode-bidi` にも、箱があるかにも依らない
+    let r = rows(
+        "<text>a<tspan direction='rtl'>b<tspan>c</tspan><tspan direction='ltr' unicode-bidi='embed'>d</tspan></tspan>\
+         <tspan direction='rtl' unicode-bidi='isolate'>e</tspan><tspan style='display:contents;direction:rtl'>f</tspan></text>",
+    );
+    assert_eq!(r[0].spans.iter().map(|s| s.rtl).collect::<Vec<_>>(), [false, true, true, false, true, true]);
 }
 
 /// 代わりの書体の並び。

@@ -8,6 +8,7 @@
 //!   `font-family` を書いていない字は、書体の既定の名前
 
 use crate::budget::Budget;
+use crate::cost;
 use crate::doc::Document;
 use crate::doc::fonts::{FontDefaults, FontList};
 use crate::doc::textflow::{FlowElem, NumRange, TextFlow};
@@ -22,6 +23,7 @@ use crate::style::text::{self, FamilyPart, VariantSet, WS_PRESERVE, WS_WRAP};
 use crate::style::text_values::{
     ANCHOR_END, ANCHOR_MIDDLE, KERN_NONE, KERN_NORMAL, SLANT_ITALIC, SLANT_OBLIQUE, TextDecl, TextValues,
 };
+use crate::text::bidi::{BidiInput, BidiSpan, BidiWay, NO_PARENT};
 use crate::text::input::{
     AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
     TextRendering, TextStyle, WritingMode, variants,
@@ -77,6 +79,8 @@ pub(super) struct TextRows<'b> {
     borrowed: MVec<'b, Borrowed>,
     /// 行の向き（`text` のもの）
     pub(super) mode: WritingMode,
+    /// `unicode-bidi` の付いた要素
+    pub(super) bidi: MVec<'b, BidiSpan>,
 }
 
 /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
@@ -292,7 +296,8 @@ impl<'b> ValueStore<'b> {
         for e in elems {
             spans.push(place_span(e, flow.values.get(e.values as usize)))?;
         }
-        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode: WritingMode::Horizontal })
+        let bidi = bidi_spans(budget, flow)?;
+        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode: WritingMode::Horizontal, bidi })
     }
 
     /// 組版の入力。
@@ -487,6 +492,16 @@ impl TextRows<'_> {
         PlaceInput { spans, numbers: flow.nums.as_slice(), nodes, scale, mode: self.mode }
     }
 
+    /// 双方向の値。
+    pub(super) fn bidi_input<'i>(&'i self, flow: &TextFlow<'_>) -> BidiInput<'i> {
+        let rtl = self.spans.get(0).is_some_and(|s| s.rtl);
+        BidiInput {
+            spans: self.bidi.as_slice(),
+            rtl,
+            way: flow.elems.get(0).map_or(BidiWay::Normal, |e| bidi_way(flow, e)),
+        }
+    }
+
     pub(super) fn styles(&self) -> &[TextStyle] {
         self.styles.as_slice()
     }
@@ -502,6 +517,40 @@ impl TextRows<'_> {
             (s.adjust, s.adjust_from_font) = (value, false);
         }
     }
+}
+
+/// 要素の `unicode-bidi`（箱のない要素では効かない）。
+pub(super) fn bidi_way(flow: &TextFlow<'_>, e: &FlowElem) -> BidiWay {
+    if e.boxless != 0 {
+        BidiWay::Normal
+    } else {
+        flow.values.get(e.values as usize).map_or(BidiWay::Normal, |v| BidiWay::of(v.bidi))
+    }
+}
+
+/// `unicode-bidi` の付いた、`text` の中の要素（行きがけの順）。
+fn bidi_spans<'b>(budget: &'b Budget<'b>, flow: &TextFlow<'_>) -> Result<MVec<'b, BidiSpan>, Error> {
+    let elems = flow.elems.as_slice();
+    let mut out = MVec::new(budget);
+    // 要素ごとの、自分か、それを含むいちばん近い [`BidiSpan`]。初めの 1 つが出るまでは作らない
+    let mut near: MVec<'_, u32> = MVec::new(budget);
+    for (i, e) in elems.iter().enumerate().skip(1) {
+        budget.spend(cost::OP_STEP)?;
+        let way = bidi_way(flow, e);
+        if way == BidiWay::Normal && out.is_empty() {
+            continue;
+        }
+        near.resize_to(i, NO_PARENT)?;
+        let parent = near.get(e.parent as usize).copied().unwrap_or(NO_PARENT);
+        if way == BidiWay::Normal {
+            near.push(parent)?;
+            continue;
+        }
+        near.push(index_of(budget, out.len())?)?;
+        let rtl = flow.values.get(e.values as usize).is_some_and(|v| v.rtl != 0);
+        out.push(BidiSpan { from: e.from, to: e.to, parent, way, rtl, pad: [0; 2] })?;
+    }
+    Ok(out)
 }
 
 /// 要素 1 つの位置の指定。
@@ -526,7 +575,7 @@ fn place_span(e: &FlowElem, v: Option<&TextValues>) -> PlaceSpan {
             Some(v) if v.space == WS_PRESERVE => KeptSpaces::Pre,
             _ => KeptSpaces::None,
         },
-        rtl: false,
+        rtl: v.is_some_and(|v| v.rtl != 0),
         pad: [0; 4],
     }
 }

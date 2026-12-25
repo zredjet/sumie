@@ -119,7 +119,7 @@ pub(crate) struct PlaceSpan {
     pub(crate) anchor: ChunkAnchor,
     /// 残す要素に直に入る字では、U+200C の前などで切れる（[`assign_places`]）
     pub(crate) keeps: KeptSpaces,
-    /// `direction: rtl` か（要素の計算した値。M6 の Y が本当の値を入れるまでは、いつも偽）
+    /// `direction: rtl` か（要素の計算した値。箱のない要素でも）
     pub(crate) rtl: bool,
     pub(crate) pad: [u8; 4],
 }

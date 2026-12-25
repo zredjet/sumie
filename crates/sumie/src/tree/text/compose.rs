@@ -8,7 +8,7 @@
 //! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・双方向の段と要素の境・立て方・値の組。組版は位置の数と倍率に依らない
 //!   ので、倍率だけ違う `use` や、場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
-use super::values::{TextRows, ValueStore, fallbacks, number_words};
+use super::values::{TextRows, ValueStore, bidi_way, fallbacks, number_words};
 use super::{GlyphPiece, LinearRec, TextParts, later, outlines::OutlineTable};
 use crate::budget::Budget;
 use crate::cost;
@@ -26,6 +26,7 @@ use crate::geom::{Point, Rect, Transform};
 use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
+use crate::text::bidi::{BidiMark, BidiWay, settle_levels};
 use crate::text::book::StyleBook;
 use crate::text::input::{TextChar, WritingMode};
 use crate::text::layout::{
@@ -445,7 +446,11 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 key.append_slice(&[r.from, r.to])?;
             }
             key.append_slice(&number_words(s.length))?;
-            key.append_slice(&[span_word(s, rows.mode), e.values])?;
+            key.append_slice(&[span_word(s, bidi_way(flow, e), rows.mode), e.values])?;
+        }
+        // 数は、上の語の `unicode-bidi` でわかる
+        for s in rows.bidi.as_slice() {
+            key.push(s.parent)?;
         }
         for &x in flow.nums.as_slice() {
             key.append_slice(&number_words(x))?;
@@ -532,6 +537,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let budget = self.budget;
         self.settle_adjust(rows)?;
         let places = settle_places(budget, flow, rows, scale)?;
+        settle_bidi(budget, flow, rows)?;
         let shaped = self.shape_once(rows)?;
         self.join_block(flow, rows, &shaped, places.as_slice(), scale)
     }
@@ -788,6 +794,19 @@ fn settle_places<'b>(
     places
 }
 
+/// 双方向の段と、`unicode-bidi` の境（位置の割り当てのあと。塊の切れ目が要る）。
+#[inline(never)]
+fn settle_bidi<'b>(
+    budget: &'b Budget<'b>,
+    flow: &TextFlow<'_>,
+    rows: &mut TextRows<'b>,
+) -> Result<MVec<'b, BidiMark>, Error> {
+    let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
+    let marks = settle_levels(budget, &rows.bidi_input(flow), chars.as_mut_slice());
+    rows.chars = chars;
+    marks
+}
+
 /// 使った長さに詰めて写し、元を捨てる（木が持ち続ける量を、実際の量にする）。
 fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
     let empty = MVec::new(from.budget());
@@ -797,13 +816,14 @@ fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
     Ok(out.freeze())
 }
 
-/// 要素 1 つの、組んだ形の鍵の語：`textLength` の配り方・`text-anchor`・空白の残し方と、印の 1 バイト（`direction` 0 ビット・行の向き 5〜7。1〜3 は
-/// `unicode-bidi` のために空けてある）。組んだ形を変える値は、渡す値そのものを鍵に入れる：値の組の番号（[`FlowElem::values`]）は `text` ごとに
-/// 0 から振るので、`direction` などが違っても同じになる。
+/// 要素 1 つの、組んだ形の鍵の語：`textLength` の配り方・`text-anchor`・空白の残し方と、印の 1 バイト（`direction` 0 ビット・`unicode-bidi`
+/// 1〜3・行の向き 5〜7）。組んだ形を変える値は、渡す値そのものを鍵に入れる：値の組の番号（[`FlowElem::values`]）は `text` ごとに 0 から振るので、
+/// `direction` などが違っても同じになる。
 ///
 /// [`FlowElem::values`]: crate::doc::textflow::FlowElem::values
-fn span_word(s: &PlaceSpan, mode: WritingMode) -> u32 {
-    packed([s.fit as u8, s.anchor as u8, s.keeps as u8, u8::from(s.rtl) | (mode as u8) << 5])
+fn span_word(s: &PlaceSpan, way: BidiWay, mode: WritingMode) -> u32 {
+    let lines = u8::from(s.rtl) | (way as u8) << 1 | (mode as u8) << 5;
+    packed([s.fit as u8, s.anchor as u8, s.keeps as u8, lines])
 }
 
 /// 字 1 つの、組版の結果の鍵の語：字 0〜20 ビット・段 21〜27・要素の境 28〜29・[`TextChar::apart`] 30・[`TextChar::placed`] 31。

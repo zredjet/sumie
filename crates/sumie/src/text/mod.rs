@@ -10,6 +10,7 @@
 
 pub(crate) mod aat;
 pub(crate) mod arabic;
+pub(crate) mod bidi;
 pub(crate) mod book;
 pub(crate) mod buffer;
 pub(crate) mod caps;
