@@ -22,7 +22,7 @@ use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
 use crate::font::sfnt::Tag;
 use crate::font::spec::{AxisValue, CjkLang, Slope};
-use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, TextRendering};
+use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, Stance, TextRendering};
 use crate::text::tests::{Doc, budget, digest, every_char, font_set, plain_style};
 use crate::text::trim::{PunctShapes, trimmed};
 
@@ -145,11 +145,11 @@ fn boundaries_between_styles() {
         ("synth-weight", |s| s.synth_weight = false),
         ("synth-style", |s| s.synth_style = false),
         ("synth-caps", |s| s.synth_caps = false),
+        ("stance", |s| s.stance = Stance::Upright),
         ("nothing", |_| {}),
         ("nothing", |s| s.size = 16.0),
         ("nothing", |s| s.weight = 400.0),
         ("nothing", |s| s.angle = 0.0),
-        ("nothing", |s| s.pad = 0),
     ];
     let alone = font_set(&[char_font("Main", "Regular", 400, "a\u{301}")]);
     for (name, set) in changes {

@@ -35,7 +35,7 @@ use super::ot::gpos::{self, MarkWidths, Order};
 use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side, VALUE_BITS};
 use super::ot::{Layout, gsub};
 use super::script::{ScriptTags, font_scripts};
-use super::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
+use super::shaped::{RunGlyph, RunStance, ShapedRun, ShapedText, glyph_flags, marks};
 use super::space::{self, EM_PARTS, StandIn, stand_in};
 use super::steps::{Steps, glyph_limit};
 use super::trim::{Ink, PunctShapes, locl_script, trimmed};
@@ -693,7 +693,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
             style: first.map_or(item.style, |c| c.style),
             marks: found,
             em: u32::from(upem).saturating_mul(way.fine.unsigned_abs()),
-            pad: 0,
+            stance: RunStance::Flat,
+            pad: [0; 3],
             scale,
             track: track * f64::from(way.fine),
         })

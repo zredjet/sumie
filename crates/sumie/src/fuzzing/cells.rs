@@ -13,7 +13,7 @@ use crate::font::var::Variations;
 use crate::mem::MVec;
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
-use crate::text::input::{TextChar, TextInput, TextRange, TextStyle};
+use crate::text::input::{TextChar, TextInput, TextRange, TextStyle, WritingMode};
 use crate::text::layout::{
     ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, TextLayout, arrange_bound, arrange_text, assign_places,
     places_bound, text_scale,
@@ -238,16 +238,18 @@ fn with_layout(
                 1 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            pad: [0; 5],
+            rtl: false,
+            pad: [0; 4],
         })?;
         styles.push(TextStyle { size: e.size, letter_spacing: e.letter, word_spacing: e.word, ..*look })?;
     }
     let mut chars = MVec::new(budget);
     for (&c, &style) in case.chars.iter().zip(case.owners) {
-        chars.push(TextChar { c, style, placed: false, apart: false, pad: [0; 2] })?;
+        chars.push(TextChar::new(c, style))?;
     }
     let scale = text_scale(case.linear);
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
+    let (nodes, mode) = (case.nodes, WritingMode::Horizontal);
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes, scale, mode };
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
     let variations = &mut Variations::new(budget);
@@ -498,10 +500,12 @@ fn run_lay_texts<'b>(
                 2 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            pad: [0; 5],
+            rtl: false,
+            pad: [0; 4],
         })?;
     }
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let (starts, mode) = (nodes.as_slice(), WritingMode::Horizontal);
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: starts, scale, mode };
     let before = Before::of(budget);
     let places = assign_places(budget, &place, text.input().styles, chars.as_mut_slice())?;
     let listed = spans.as_slice().iter().flat_map(|s| [s.x, s.y, s.dx, s.dy]);

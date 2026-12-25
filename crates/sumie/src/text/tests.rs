@@ -6,7 +6,7 @@ use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 
 use super::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
     TextRendering, TextStyle,
 };
 use crate::budget::Budget;
@@ -65,7 +65,7 @@ pub(crate) fn plain_style() -> TextStyle {
         synth_weight: true,
         synth_style: true,
         synth_caps: true,
-        pad: 0,
+        stance: Stance::Flat,
     }
 }
 
@@ -110,7 +110,7 @@ impl Doc {
                 (placed, apart) = (placed || c == '|', apart || c == '¦');
                 continue;
             }
-            self.chars.push(TextChar { c, style, placed, apart, pad: [0; 2] });
+            self.chars.push(TextChar { placed, apart, ..TextChar::new(c, style) });
             (placed, apart) = (false, false);
         }
     }

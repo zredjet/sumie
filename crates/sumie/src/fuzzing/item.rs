@@ -17,7 +17,7 @@ use crate::mem::{MVec, Plain, stable_sort};
 use crate::text::book::StyleBook;
 use crate::text::caps::{CapsWay, CasedText};
 use crate::text::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
     TextRendering, TextStyle, single, variants,
 };
 use crate::text::item::{Beside, COMPLEX, CURSIVE, CapsQuery, TextItem, TextItems, WholeItem, in_color};
@@ -269,11 +269,11 @@ impl<'b> Text<'b> {
                 synth_weight,
                 synth_style,
                 synth_caps,
-                pad: 0,
+                stance: Stance::Flat,
             })?;
             let from = t.chars.len();
             for &c in s.font.text {
-                t.chars.push(TextChar { c, style: no, placed: false, apart: false, pad: [0; 2] })?;
+                t.chars.push(TextChar::new(c, no))?;
             }
             let mut mark = |at: &[u32], set: fn(&mut TextChar)| {
                 for k in at.iter().filter_map(|&k| from.checked_add(usize::try_from(k).ok()?)) {
@@ -395,7 +395,7 @@ pub(super) fn shape_auto(
     for (k, (part, end)) in [ask.before, ask.text, ask.after].into_iter().zip(&mut ends).enumerate() {
         for c in part.chars() {
             budget.spend(cost::UNICODE_PROPS)?;
-            chars.push(TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] })?;
+            chars.push(TextChar::new(c, 0))?;
             if k == 1 && [Script::COMMON, Script::INHERITED, Script::UNKNOWN].contains(&script) {
                 script = props(c).script();
             }
@@ -532,7 +532,7 @@ pub(super) fn plain_style() -> TextStyle {
         synth_weight: false,
         synth_style: false,
         synth_caps: false,
-        pad: 0,
+        stance: Stance::Flat,
     }
 }
 

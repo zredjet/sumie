@@ -324,7 +324,7 @@ fn run_shape_joined<'b>(
     for (part, end) in text.parts.into_iter().zip(&mut ends) {
         for &c in part {
             budget.spend(1)?;
-            chars.push(TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] })?;
+            chars.push(TextChar::new(c, 0))?;
         }
         *end = u32::try_from(chars.len()).map_err(|_| budget.too_large())?;
     }

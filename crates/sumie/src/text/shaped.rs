@@ -60,7 +60,9 @@ pub(crate) struct ShapedRun {
     pub(crate) marks: u32,
     /// 字形の送りとずれの単位で測った 1 em。ふつうは書体の upem で、割り切れない幅の空白が入る区切りだけ、その決まった倍
     pub(crate) em: u32,
-    pub(crate) pad: u32,
+    /// 立て方
+    pub(crate) stance: RunStance,
+    pub(crate) pad: [u8; 3],
     /// 文字の大きさに掛ける倍率。縮めた大文字（[`marks::SMALL`]）の区切りでは 0.7 だけ、ほかの区切りでは `font-size-adjust` の倍率（合成の縮めた
     /// 大文字は `font-size-adjust` を見ない。Chrome 159 の実測）。丸めずに渡す（L が、大きさを 0.01 px に切り捨てる前に掛ける）
     pub(crate) scale: f64,
@@ -69,6 +71,21 @@ pub(crate) struct ShapedRun {
 }
 
 impl Plain for ShapedRun {}
+
+/// 組んだ区切りの立て方（[`Stance::Mixed`](super::input::Stance::Mixed) は、ここではどちらかに決まっている）。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "M6 の V1（縦書きの組版）が使う")]
+pub(crate) enum RunStance {
+    /// 横書き
+    Flat = 0,
+    /// 縦書きの中で立てた字
+    Upright = 1,
+    /// 縦書きの中で寝かせた字（横書きのまま組んで、並べるときに回す）
+    Rotated = 2,
+}
+
+impl Plain for RunStance {}
 
 /// 字形 1 つ。
 #[repr(C)]

@@ -13,7 +13,10 @@ use crate::cancel::Never;
 use crate::error::Stage;
 use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::text::buffer::GlyphPos;
-use crate::text::input::{AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextStyle};
+use crate::text::input::{
+    AdjustMetric, CapsVariant, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextStyle,
+};
+use crate::text::shaped::RunStance;
 
 const NONE: TextRange = TextRange { from: 0, to: 0 };
 
@@ -43,7 +46,7 @@ const PLAIN: TextStyle = TextStyle {
     synth_weight: true,
     synth_style: true,
     synth_caps: true,
-    pad: 0,
+    stance: Stance::Flat,
 };
 
 /// 要素に書いたもの（`x`・`y`・`dx`・`dy`・`rotate` の順）。
@@ -198,14 +201,15 @@ fn lay(c: &Case) -> Laid {
                 fit: s.fit,
                 anchor: s.anchor,
                 keeps: s.keeps,
-                pad: [0; 5],
+                rtl: false,
+                pad: [0; 4],
             }
         })
         .collect();
-    let mut chars: Vec<TextChar> =
-        c.text.chars().map(|c| TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] }).collect();
+    let mut chars: Vec<TextChar> = c.text.chars().map(|c| TextChar::new(c, 0)).collect();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    let place = PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale };
+    let place =
+        PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale, mode: WritingMode::Horizontal };
     let places = assign_places(&budget, &place, &c.styles, &mut chars).unwrap();
     let est = places_bound(chars.len() as u64, spans.len() as u64, numbers.len() as u64, c.nodes.len() as u64);
     assert!(budget.work() <= est.0 && budget.peak() <= est.1, "{} {est:?}", budget.work());
@@ -232,7 +236,8 @@ fn lay(c: &Case) -> Laid {
                 style,
                 marks: run_marks,
                 em: 1000,
-                pad: 0,
+                stance: RunStance::Flat,
+                pad: [0; 3],
                 scale: if run_marks & marks::SMALL == 0 { c.adjust } else { 0.7 },
                 track: c.track,
             })

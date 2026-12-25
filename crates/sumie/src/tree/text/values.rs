@@ -23,8 +23,8 @@ use crate::style::text_values::{
     ANCHOR_END, ANCHOR_MIDDLE, KERN_NONE, KERN_NORMAL, SLANT_ITALIC, SLANT_OBLIQUE, TextDecl, TextValues,
 };
 use crate::text::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
-    TextRendering, TextStyle, variants,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
+    TextRendering, TextStyle, WritingMode, variants,
 };
 use crate::text::layout::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, usable_scale};
 
@@ -75,6 +75,8 @@ pub(super) struct TextRows<'b> {
     pub(super) style_nos: MVec<'b, u32>,
     /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組
     borrowed: MVec<'b, Borrowed>,
+    /// 行の向き（`text` のもの）
+    pub(super) mode: WritingMode,
 }
 
 /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
@@ -208,7 +210,7 @@ fn style_words(s: &TextStyle, key: &mut MVec<'_, u32>) -> Result<(), Error> {
     }
     let kinds = [s.posture as u8, s.kerning as u8, s.caps as u8, s.rendering as u8];
     let more = [s.trim as u8, s.adjust_metric as u8, u8::from(s.adjust_from_font), u8::from(s.optical)];
-    let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), 0];
+    let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), s.stance as u8];
     key.append_slice(&[s.variants, u32::from_le_bytes(kinds), u32::from_le_bytes(more), u32::from_le_bytes(synth)])
 }
 
@@ -284,13 +286,13 @@ impl<'b> ValueStore<'b> {
             if c.first != 0 {
                 nodes.push(i)?;
             }
-            chars.push(TextChar { c: c.c, style, placed: false, apart: false, pad: [0; 2] })?;
+            chars.push(TextChar::new(c.c, style))?;
         }
         let mut spans = MVec::with_capacity(budget, elems.len())?;
         for e in elems {
             spans.push(place_span(e, flow.values.get(e.values as usize)))?;
         }
-        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed })
+        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode: WritingMode::Horizontal })
     }
 
     /// 組版の入力。
@@ -373,7 +375,7 @@ impl<'b> ValueStore<'b> {
             synth_weight,
             synth_style,
             synth_caps,
-            pad: 0,
+            stance: Stance::Flat,
         })
     }
 
@@ -481,7 +483,8 @@ impl<'b> ValueStore<'b> {
 impl TextRows<'_> {
     /// 位置の指定（`scale` は画面への倍率）。
     pub(super) fn place<'i>(&'i self, flow: &'i TextFlow<'_>, scale: f64) -> PlaceInput<'i> {
-        PlaceInput { spans: self.spans.as_slice(), numbers: flow.nums.as_slice(), nodes: self.nodes.as_slice(), scale }
+        let (spans, nodes) = (self.spans.as_slice(), self.nodes.as_slice());
+        PlaceInput { spans, numbers: flow.nums.as_slice(), nodes, scale, mode: self.mode }
     }
 
     pub(super) fn styles(&self) -> &[TextStyle] {
@@ -523,7 +526,8 @@ fn place_span(e: &FlowElem, v: Option<&TextValues>) -> PlaceSpan {
             Some(v) if v.space == WS_PRESERVE => KeptSpaces::Pre,
             _ => KeptSpaces::None,
         },
-        pad: [0; 5],
+        rtl: false,
+        pad: [0; 4],
     }
 }
 

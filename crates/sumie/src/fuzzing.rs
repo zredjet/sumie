@@ -7030,7 +7030,7 @@ const PLACE_STYLE: crate::text::input::TextStyle = {
         synth_weight: true,
         synth_style: true,
         synth_caps: true,
-        pad: 0,
+        stance: t::Stance::Flat,
     }
 };
 
@@ -7044,11 +7044,11 @@ fn run_text_layout<'b>(
 ) -> Result<Check, Error> {
     use crate::font::{CoordsNo, FaceNo, GlyphId};
     use crate::text::buffer::GlyphPos;
-    use crate::text::input::{TextChar, TextInput, TextRange, TextRendering};
+    use crate::text::input::{TextChar, TextInput, TextRange, TextRendering, WritingMode};
     use crate::text::layout::{
         LengthFit, PlaceInput, PlaceSpan, arrange_bound, arrange_text, assign_places, places_bound,
     };
-    use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
+    use crate::text::shaped::{RunGlyph, RunStance, ShapedRun, ShapedText, glyph_flags, marks};
     let no = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let broken = place_broken(flags);
     let wild = broken || flags & PLACE_WILD != 0;
@@ -7125,7 +7125,8 @@ fn run_text_layout<'b>(
                 4 => KeptSpaces::Pre,
                 _ => KeptSpaces::Wrap,
             },
-            pad: [0; 5],
+            rtl: false,
+            pad: [0; 4],
         })?;
         open.push(to)?;
         nodes.push(at)?;
@@ -7141,7 +7142,7 @@ fn run_text_layout<'b>(
         let c = PLACE_CHARS.get(usize::from(k & 0xf)).copied().unwrap_or('a');
         let c = if i < usize::from(indent & 3) { ' ' } else { c };
         style = if i == 0 || k >> 4 == 15 { u32::from(k & 3) } else { style };
-        chars.push(TextChar { c, style, placed: false, apart: false, pad: [0; 2] })?;
+        chars.push(TextChar::new(c, style))?;
     }
     if indent & 3 != 0 {
         for s in spans.as_mut_slice().iter_mut().filter(|s| s.chars.from <= u32::from(indent & 3)) {
@@ -7158,7 +7159,8 @@ fn run_text_layout<'b>(
         }
     }
 
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let (starts, mode) = (nodes.as_slice(), WritingMode::Horizontal);
+    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: starts, scale, mode };
     let before = Before::of(budget);
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     // 破った範囲は、並びの外も、ほかと重なる所も指せる
@@ -7192,7 +7194,8 @@ fn run_text_layout<'b>(
                     _ => marks::CURSIVE,
                 },
                 em: if wild && k & 3 == 3 { 0 } else { 1000 },
-                pad: 0,
+                stance: RunStance::Flat,
+                pad: [0; 3],
                 // 縮めた大文字か、書体の大きさの調整
                 scale: match k & 0x3c {
                     0x8 | 0x18 | 0x28 | 0x38 => 0.7,

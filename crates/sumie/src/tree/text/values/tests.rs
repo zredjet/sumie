@@ -292,6 +292,77 @@ fn variants_have_their_own_bits() {
     assert_eq!(s.variants, v::OLDSTYLE_NUMS | v::TABULAR_NUMS | v::NO_CONTEXTUAL | v::RUBY);
 }
 
+/// 値の組の鍵は、欄を 1 つ替えるたびに違うものになる（替えた欄が鍵にないと、番号も組んだ形も、ほかの値のものを使う）。
+#[test]
+fn every_style_field_is_in_the_key() {
+    let range = TextRange { from: 3, to: 5 };
+    let sets: [fn(&mut TextStyle, TextRange); 26] = [
+        |_, _| (),
+        |s, r| s.names = r,
+        |s, r| s.name_ends = r,
+        |s, r| s.lang = r,
+        |s, r| s.axes = r,
+        |s, r| s.features = r,
+        |s, _| s.weight = 9.0,
+        |s, _| s.stretch = 9.0,
+        |s, _| s.angle = 9.0,
+        |s, _| s.size = 9.0,
+        |s, _| s.letter_spacing = 9.0,
+        |s, _| s.word_spacing = 9.0,
+        |s, _| s.adjust = 9.0,
+        |s, _| s.variants = 1,
+        |s, _| s.posture = Posture::Italic,
+        |s, _| s.kerning = Kerning::None,
+        |s, _| s.caps = CapsVariant::SmallCaps,
+        |s, _| s.rendering = TextRendering::OptimizeSpeed,
+        |s, _| s.trim = SpacingTrim::SpaceAll,
+        |s, _| s.adjust_metric = AdjustMetric::CapHeight,
+        |s, _| s.adjust_from_font = true,
+        |s, _| s.optical = false,
+        |s, _| s.synth_weight = false,
+        |s, _| s.synth_style = false,
+        |s, _| s.synth_caps = false,
+        |s, _| s.stance = Stance::Sideways,
+    ];
+    let b = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
+    let plain = rows("<text>a</text>")[0].styles[0];
+    // 欄を足すと、ここが組み立たない：下の並びにも足す
+    let TextStyle {
+        names: _,
+        name_ends: _,
+        lang: _,
+        axes: _,
+        features: _,
+        weight: _,
+        stretch: _,
+        angle: _,
+        size: _,
+        letter_spacing: _,
+        word_spacing: _,
+        adjust: _,
+        variants: _,
+        posture: _,
+        kerning: _,
+        caps: _,
+        rendering: _,
+        trim: _,
+        adjust_metric: _,
+        adjust_from_font: _,
+        optical: _,
+        synth_weight: _,
+        synth_style: _,
+        synth_caps: _,
+        stance: _,
+    } = plain;
+    let mut seen = std::collections::BTreeSet::new();
+    for (i, set) in sets.iter().enumerate() {
+        let (mut style, mut key) = (plain, MVec::new(&b));
+        set(&mut style, range);
+        style_words(&style, &mut key).unwrap();
+        assert!(seen.insert(key.as_slice().to_vec()), "{i}");
+    }
+}
+
 /// 要素ごとの位置の指定と、文字の節の頭。
 #[test]
 fn spans_and_nodes_follow_the_elements() {

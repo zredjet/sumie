@@ -18,7 +18,7 @@ mod length;
 
 pub(crate) use assign::{CharPlace, assign_places, place_bits};
 
-use super::input::{TextInput, TextRange, TextRendering, TextStyle};
+use super::input::{TextInput, TextRange, TextRendering, TextStyle, WritingMode};
 use super::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use super::synth::synth_amount;
 use crate::budget::{Budget, chunk_len};
@@ -119,7 +119,9 @@ pub(crate) struct PlaceSpan {
     pub(crate) anchor: ChunkAnchor,
     /// 残す要素に直に入る字では、U+200C の前などで切れる（[`assign_places`]）
     pub(crate) keeps: KeptSpaces,
-    pub(crate) pad: [u8; 5],
+    /// `direction: rtl` か（要素の計算した値。M6 の Y が本当の値を入れるまでは、いつも偽）
+    pub(crate) rtl: bool,
+    pub(crate) pad: [u8; 4],
 }
 
 impl Plain for PlaceSpan {}
@@ -137,6 +139,8 @@ pub(crate) struct PlaceInput<'a> {
     pub(crate) nodes: &'a [u32],
     /// 画面への倍率（[`text_scale`]）。書き出しの倍率は含めない
     pub(crate) scale: f64,
+    /// 行の向き
+    pub(crate) mode: WritingMode,
 }
 
 /// 区切り（`ShapedRun`）1 つの、描く大きさと合成の量。

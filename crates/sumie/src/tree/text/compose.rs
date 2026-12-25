@@ -27,8 +27,10 @@ use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
 use crate::text::book::StyleBook;
+use crate::text::input::{TextChar, WritingMode};
 use crate::text::layout::{
-    CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
+    CharPlace, PlaceSpan, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of,
+    usable_scale,
 };
 use crate::text::shape::{MainFont, Shaper, TextDocs};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
@@ -443,7 +445,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 key.append_slice(&[r.from, r.to])?;
             }
             key.append_slice(&number_words(s.length))?;
-            key.append_slice(&[packed([s.fit as u8, s.anchor as u8, s.keeps as u8, 0]), e.values])?;
+            key.append_slice(&[span_word(s, rows.mode), e.values])?;
         }
         for &x in flow.nums.as_slice() {
             key.append_slice(&number_words(x))?;
@@ -466,8 +468,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 same = 0;
             }
             (style, same) = (c.style, same.saturating_add(1));
-            let marks = if c.placed { TOP_BIT } else { 0 } | if c.apart { TOP_BIT >> 1 } else { 0 };
-            key.push(u32::from(c.c) | marks)?;
+            key.push(char_word(c))?;
         }
         key.append_slice(&[style, same])
     }
@@ -796,6 +797,21 @@ fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
     Ok(out.freeze())
 }
 
+/// 要素 1 つの、組んだ形の鍵の語：`textLength` の配り方・`text-anchor`・空白の残し方と、印の 1 バイト（`direction` 0 ビット・行の向き 5〜7。1〜3 は
+/// `unicode-bidi` のために空けてある）。組んだ形を変える値は、渡す値そのものを鍵に入れる：値の組の番号（[`FlowElem::values`]）は `text` ごとに
+/// 0 から振るので、`direction` などが違っても同じになる。
+///
+/// [`FlowElem::values`]: crate::doc::textflow::FlowElem::values
+fn span_word(s: &PlaceSpan, mode: WritingMode) -> u32 {
+    packed([s.fit as u8, s.anchor as u8, s.keeps as u8, u8::from(s.rtl) | (mode as u8) << 5])
+}
+
+/// 字 1 つの、組版の結果の鍵の語：字 0〜20 ビット・段 21〜27・要素の境 28〜29・[`TextChar::apart`] 30・[`TextChar::placed`] 31。
+fn char_word(c: &TextChar) -> u32 {
+    let marks = if c.placed { TOP_BIT } else { 0 } | if c.apart { TOP_BIT >> 1 } else { 0 };
+    u32::from(c.c) | u32::from(c.level) << 21 | (c.seam as u32) << 28 | marks
+}
+
 fn packed(b: [u8; 4]) -> u32 {
     u32::from_le_bytes(b)
 }
@@ -866,3 +882,6 @@ fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), b: &Rect) {
         out.add(Point { x, y });
     }
 }
+
+#[cfg(test)]
+mod tests;
