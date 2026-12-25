@@ -11,9 +11,9 @@ use crate::mem::{MVec, Plain};
 use crate::pixmap::PixmapMut;
 use crate::plan::{
     FB_WORK, FE_WORK, IMAGE_KEEP_WORK, ITEM_CLIP_BEGIN, ITEM_CLIP_CHILD_BEGIN, ITEM_CLIP_CHILD_END, ITEM_CLIP_END,
-    ITEM_CLIP_PAINT, ITEM_CLIP_POP, ITEM_CLIP_SET, ITEM_FILTER_BEGIN, ITEM_FILTER_END, ITEM_IMAGE_BEGIN,
-    ITEM_IMAGE_END, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask, RenderOptions, effect_layer,
-    filter_frame, pay_layout,
+    ITEM_CLIP_PAINT, ITEM_CLIP_POP, ITEM_CLIP_SET, ITEM_CLIP_TEXT, ITEM_FILTER_BEGIN, ITEM_FILTER_END,
+    ITEM_IMAGE_BEGIN, ITEM_IMAGE_END, ITEM_MASK_BEGIN, ITEM_MASK_END, ITEM_POP, ITEM_PUSH, Plan, PlanMask,
+    RenderOptions, effect_layer, filter_frame, pay_layout,
     text::{PlanGlyph, PlanShape, TextTables, glyph_frame},
 };
 use crate::raster::{Edge, PixelBox, Scan, coverage_alpha, fill_region};
@@ -1002,7 +1002,8 @@ impl View<'_> {
             if b.is_empty() {
                 continue;
             }
-            let clip_paint = it.kind == ITEM_CLIP_PAINT;
+            let clip_text = it.kind == ITEM_CLIP_TEXT;
+            let clip_paint = clip_text || it.kind == ITEM_CLIP_PAINT;
             let shader = self.shaders.get(it.shader as usize);
             let stops = self.stops;
             let px_bytes = if clip_paint { 1usize } else { 4 };
@@ -1059,8 +1060,11 @@ impl View<'_> {
                     budget.spend((k as u64).saturating_mul(per))?;
                     let n = k.saturating_mul(px_bytes);
                     if let Some(px) = data.get_mut(start..start.saturating_add(n)) {
-                        if clip_paint {
-                            // clip の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
+                        if clip_text {
+                            // clip の字の被覆：直に描いた不透明な字の α と同じ
+                            crate::paint::blend_span(px, [u8::MAX; 4], a);
+                        } else if clip_paint {
+                            // clip の図形の被覆：足して 255 で頭打ち（子の形の和。ADR-114 (6)）
                             for v in px.iter_mut() {
                                 *v = v.saturating_add(a);
                             }

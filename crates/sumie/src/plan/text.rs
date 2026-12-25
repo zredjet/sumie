@@ -19,7 +19,7 @@
 
 use super::glyph::{self, GlyphShape, Grid, RingPath};
 use super::{
-    Area, DrawFrame, DrawItem, EdgeSink, EstAt, EstLayer, EstTiles, HAIR_SEGMENT, HAIR_STEP, ITEM_CLIP_PAINT,
+    Area, DrawFrame, DrawItem, EdgeSink, EstAt, EstLayer, EstTiles, HAIR_SEGMENT, HAIR_STEP, ITEM_CLIP_TEXT,
     ITEM_PAINT, NO_SHADER, PlanAt, PlanCx, PlanLayer, Quality, RULE_GLYPHS, RULE_HAIR, SHADER_WORK, Settled,
     StrokeMode, StrokeParts, TileReq, Totals, cost, drawable, est_target, fill_edges, hair_alpha, pen_of, pixel_box,
     plan_target, push_cost, push_pattern, push_shader, reach_factor, region_search, render_work, settle_edges,
@@ -1087,7 +1087,7 @@ struct PlanOut<'x, 'b> {
     keys: &'x mut crate::mem::SortedMap<'b, super::tile::TileKey, u32>,
     deps: &'x mut MVec<'b, super::tile::TileDep>,
     max_item: &'x mut u64,
-    /// 項目の種類（[`ITEM_PAINT`]・[`ITEM_CLIP_PAINT`]）と、据えた clip の下か
+    /// 項目の種類（[`ITEM_PAINT`]・[`ITEM_CLIP_TEXT`]）と、据えた clip の下か
     kind: u8,
     under: bool,
     outer: Option<usize>,
@@ -1309,7 +1309,7 @@ impl Tree {
             keys: &mut *cx.keys,
             deps: &mut *cx.deps,
             max_item: &mut *cx.max_item,
-            kind: if op.kind == OP_CLIP_PAINT { ITEM_CLIP_PAINT } else { ITEM_PAINT },
+            kind: if op.kind == OP_CLIP_PAINT { ITEM_CLIP_TEXT } else { ITEM_PAINT },
             outer: st.tile,
             node: op.a,
             colors: colors.map(|c| c.unwrap_or([0.0; 4])),

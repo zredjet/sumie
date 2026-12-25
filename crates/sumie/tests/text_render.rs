@@ -963,3 +963,27 @@ fn estimates_are_enough_for_the_later_stages() {
     assert!(works[2] > 8 * works[0] && works[3] > 8 * works[1], "{works:?}");
     assert!(works[6] < 6 * works[4] && works[7] < 6 * works[5], "{works:?}");
 }
+
+/// clipPath の中で重なる字は、直に描いた字と同じに重なる（Chrome と同じ）：寄せる字・寄せない字・節の分かれた字。
+#[test]
+fn clip_paths_layer_letters_like_direct_ones() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/");
+    let fonts =
+        font_set(&["Yellowtail-Regular", "NotoSans-Regular"].map(|n| std::fs::read(format!("{dir}{n}.ttf")).unwrap()));
+    for (style, text) in [
+        ("font-family=\"Yellowtail\" font-size=\"12.5\"", "minimum hummingbird"),
+        ("font-family=\"Yellowtail\" font-size=\"300\"", "mm"),
+        ("font-family=\"Yellowtail\" font-size=\"20.5\"", "mi<tspan fill=\"red\">ni</tspan>mum"),
+        ("font-size=\"40.5\" letter-spacing=\"-12\"", "Hag"),
+        ("font-size=\"30.5\" letter-spacing=\"-9\" font-weight=\"700\" rotate=\"9\"", "Hag"),
+    ] {
+        let text = format!("<text x=\"4\" y=\"90\" {style}>{text}</text>");
+        let direct = draw(&fonts, &text);
+        assert!(alpha(&direct).contains(&255), "{text}");
+        let cut =
+            format!("<clipPath id=\"c\">{text}</clipPath><path d=\"M0 0H{SIDE}V{SIDE}H0z\" clip-path=\"url(#c)\"/>");
+        let far = alpha(&direct).iter().zip(alpha(&draw(&fonts, &cut))).map(|(a, b)| (a - b).abs()).max().unwrap();
+        // 節の分かれた字は、別の子の層なら丸めが 1 だけ違いうる
+        assert!(far <= i32::from(text.contains("tspan")), "{far}：{text}");
+    }
+}
