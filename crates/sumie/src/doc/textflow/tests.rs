@@ -1059,6 +1059,10 @@ fn later_features() {
     let f = one("<text>a<tspan>b</tspan><a baseline-shift='5'>c</a><tspan baseline-shift='5'>d</tspan></text>");
     assert_eq!(f.later_at, "a");
     assert_eq!(one("<text direction='rtl'><tspan>a</tspan></text>").later_at, "text");
+    assert_eq!(
+        one("<text>a<a direction='rtl' unicode-bidi='embed'><tspan direction='ltr'>b</tspan></a></text>").later_at,
+        "a"
+    );
 }
 
 /// `use` で写した文字：受け継ぎは使う側から（言語も。ADR-225）。
