@@ -54,7 +54,7 @@
 | `aarch64-apple-darwin` | 手元（Apple M4 Max）と CI |
 | `x86_64-unknown-linux-gnu` | CI（x86_64 の確かめの主） |
 | `aarch64-unknown-linux-gnu` | CI |
-| `x86_64-apple-darwin` | 手元で Rosetta 2 を通して（約束の外。x86_64 の命令で同じ値かを安く確かめられる。Apple は macOS 27 のあとに Rosetta 2 を絞ると告げているので、長くは頼らない） |
+| `x86_64-apple-darwin` | 手元で Rosetta 2 を通して（約束の外。ふだんは流さない：ADR-267 (3)。x86_64 は CI の Linux が見る。x86_64 の命令で同じ値かを安く確かめられる。Apple は macOS 27 のあとに Rosetta 2 を絞ると告げているので、長くは頼らない） |
 
 どれも 64 ビットで、浮動小数は IEEE 754 の binary32・binary64（x86_64 は SSE2。x87 は使われない）。CI は GitHub Actions で
 3 つのターゲットを回す（ADR-22）。
@@ -526,7 +526,7 @@ M7 で `sumie-render/1` を凍結するまでの値は版 0（`sumie-render/0`�
 | `cfg(target_*)`・`std::arch`・`mul_add`・確保の口の外での確保・`unsafe` | `tests/rules.rs`（src の走査）と `#![forbid(unsafe_code)]` |
 | std の中の確保の漏れ | 確保を数える確保器の試験（architecture.md §5.1） |
 | ターゲットをまたいで同じ値 | ゴールデン（§10）を全ターゲットで照らす |
-| ビルドの設定で値が変わらない | ゴールデンを debug・release・`target-cpu=native` で照らす |
+| ビルドの設定で値が変わらない | ゴールデンを debug・release・`target-cpu=native` で照らす（手元は release だけ。3 つとも照らすのは CI） |
 | 範囲の描画が全体の切り出しと同じ | 種つきのランダムな矩形（端・1 画素・空・全体・境目をまたぐ曲線と破線を含む）で比べる性質のテスト |
 | 上限・中止で値が変わらない | 上限を変えて「断る」か「同じダイジェスト」か、中止を手間の途中で立てて「`Cancelled`」か「同じダイジェスト」かを確かめる |
 | 見積もりが実際以上 | 照合の集まりと敵対的な入力のすべてで、数えた手間・確保の量が見積もり以下（requirements.md） |

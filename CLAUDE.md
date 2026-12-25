@@ -55,17 +55,16 @@ docs/                      # 正本の文書
 
 | 目的 | コマンド |
 |---|---|
-| 全チェック | `scripts/verify.sh`（整形・clippy・禁じる口の照らしと試し・テスト（debug・release・target-cpu=native・x86_64）・ゴールデンの追記だけの検査・依存の検査・ファズの組み立てと種の流し直し。飛ばした段があれば並べて終わりの状態 3。`SUMIE_VERIFY_QUICK=1` で速い方、`SUMIE_GOLDEN_BASE=<rev>` で基準） |
+| 全チェック | `scripts/verify.sh`（整形・clippy・禁じる口の照らしと試し・テスト（release だけ）・ゴールデンの追記だけの検査・依存の検査。**m0 に入れるときに 1 回だけ**。debug・target-cpu=native・Linux・ファズの種の流し直しは CI が見る。`SUMIE_GOLDEN_BASE=<rev>` で基準。`SUMIE_VERIFY_FULL=1` は手元で全部を流す形で、ふだんは使わない） |
 | 整形 | `cargo fmt --all -- --check` |
 | lint | `scripts/clippy.sh`（`cargo clippy --workspace --all-targets -- -D warnings` に、clippy.toml の引けない口の検出を足したもの） |
-| 禁じる口の一覧 | `cargo run -p sumie-tools -- gen-disallowed [--check]`（std の文書から作る）・`cargo run -p sumie-tools -- check-lint-probe`（本当に拾われるか） |
-| テスト | `cargo test --workspace` |
-| ゴールデン | `cargo test -p sumie --test golden` |
+| 禁じる口の一覧 | `cargo run -p sumie-tools --release -- gen-disallowed [--check]`（std の文書から作る）・`cargo run -p sumie-tools --release -- check-lint-probe`（本当に拾われるか） |
+| テスト | 変えた所だけ：`cargo test -p sumie --release <名前の一部>`（実行は 60 秒まで） |
+| ゴールデン | `cargo test -p sumie --release --test golden` |
 | ゴールデンは追記だけ | `scripts/check-goldens-append-only.sh [--strict] [基準のコミット]`（`--history` で履歴のすべてのコミット、`--self-test` で自己試験） |
 | 本番の依存が libm だけ | `scripts/check-deps.sh`（`cargo tree -e normal,build --target all -p sumie` と libm の feature・出どころ） |
-| x86_64 の命令で | `cargo test -p sumie --target x86_64-apple-darwin`（Rosetta 2。先に `rustup target add x86_64-apple-darwin`） |
-| ファズ | `cd fuzz && cargo fuzz run <対象> corpus/<対象> seeds/<対象> -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20`（先に `mkdir -p corpus/<対象>`。nightly は `fuzz/rust-toolchain.toml` の 1 か所）・種の流し直しは `scripts/fuzz-seeds.sh` |
-| 照合 | `cargo run -p sumie-tools --release -- compare [--root corpus] [--filter <道の一部>] [--min-side 200] [--out local/compare/<名前>]`（M0 は resvg と Chrome。差の一覧の HTML と分布） |
+| ファズ | 変えた対象だけ、1 本ずつ：`cd fuzz && cargo fuzz run <対象> "$(mktemp -d)" seeds/<対象> -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20`（1 つ目は空の使い捨てのフォルダ。`corpus/<対象>` を渡すと、何万もの入力を流し終えるまで 30 秒で止まらない。nightly は `fuzz/rust-toolchain.toml` の 1 か所）・種の流し直しは `scripts/fuzz-seeds.sh` |
+| 照合 | `cargo run -p sumie-tools --release -- compare-sumie --cache local/compare/sumie-m4-9 --out local/compare/<新しい名前>`（resvg と、撮影済みの Chrome の絵の両方と比べる）。**道具の「合格・不合格」の表示はまだ前の基準なので、「大きな崩れ」の線での見方は architecture.md §10 の「見方」に従う**。文字のある文書は、文字を描く枝が m0 に入ってから `--fonts tests/fonts/resvg --cache local/compare/sumie-m5-p2-1`。この 2 つのフォルダは撮り直せない絵の置き場なので、消さない・上書きしない（撮影済みの SVG を 1 バイトでも変えると、その絵は使われなくなる）。絵のない文書では Chrome を 1 件ずつ起こそうとする（いまは上限が 0 回なので断られるだけ。撮らない形にするまで上限を上げない） |
 | 計測 | `cargo run -p sumie-tools --release -- bench [--root corpus\|local/heavy] [--filter <道の一部>] [--repeat N] [--timeout 秒] [--out <file>]`（resvg 単体の時間と確保の山） |
 
 ## 実装ルール（全体）
@@ -143,17 +142,28 @@ docs/                      # 正本の文書
 
 ## 作業の進め方
 
-- マイルストーン（docs/roadmap.md）ごとに「計画 → 私の承認 → 実装 → 全チェック → 報告」。計画を出したら承認を待つ
+- **この機械を守る（絶対。ADR-267）**：開発に使える機械は 1 台だけ。品質より、この機械が起動することを優先する
+  - Chrome は `sumie-tools` だけが起こす。1 日 3 回まで（失敗も数える。使い切る目標ではない）・同時に 1 つ。いまの上限は
+    `crates/sumie-tools/src/launch.rs` の定数のとおりで、上げるのは私の許しのあと
+  - 重い仕事（組み立て・テスト・照合・ファズ）は同時に 1 本だけ。ふだんのテストは変えた所だけで 60 秒まで、ファズは 1 回 30 秒まで
+  - 作業場所は 1 つ。1 つの機能を作り、確かめ、m0 に入れてから次へ進む
+- **絵の合否（ADR-267）**：撮影済みの Chrome の絵がある文書は、その絵で決める。絵のない文書は resvg と比べ、線を超えたら人が見る。どちらでも
+  判断できない新しい機能だけ、代表の絵 48 枚までを Chrome の 1 回の起動で撮る（字は大きく描く）
+  - 「大きな崩れ」の線：まるで違う色の画素（差が 128/255 以上で、近くに似た色もない）が 0.1% を超えたら不合格。それ以下でも、差が
+    16/255 を超える画素が 5% を超えたら人が見る。わざと違えている所は、理由を記録して外す
+  - 「人が見る」は、絵を並べて私に見せ、私が決めること
+  - 前からの細かい基準（NFR-11）は合否にせず、数を毎回報告する。前の回より悪くなれば理由を書く
+- マイルストーン（docs/roadmap.md）ごとに「計画 → 私の承認 → 実装 → 全チェックと CI → 報告」。計画を出したら承認を待つ
 - **レビューを 2 回以上（絶対。ADR-28・ADR-233）**：作業の単位（Claude が決める。目安：docs の改訂・マイルストーンの計画・
-  意味のまとまった実装の塊）ごとに、軸の表の総当たり（Chrome との差・見積もり・範囲・panic。絵に出ない単位は乱数の突き合わせ、
-  文書か道具だけの単位は要らない）を済ませてから行う。1 回は、コミットした同じ rev を、観点の違うまっさらなセッション 2〜4 人
+  意味のまとまった実装の塊）ごとに、撮影済みの絵との比較と、見積もり・範囲・panic の確かめ（sumie だけで 60 秒まで。
+  絵に出ない単位は、直す前の版か別の求め方との乱数の突き合わせ。文書か道具だけの単位は要らない）を済ませてから行う。1 回は、コミットした同じ rev を、観点の違うまっさらなセッション 2〜4 人
   （絵・安全・仕様と試験と文書。外からの入力を読む単位は文法と壊れた入力も）が同時に、読むだけで見る。前の回の指摘は渡さない。
   重大の候補は別の反証役が確かめ、まとめて直す
-  - 重大：安全（ADR-100 (1)。迷ったら重大。差分の外でも）と、ふつうの入力で関門の基準を外れる・大きな差の画素がある・1 画素
-    以上欠ける、ずれる絵（ADR-233 (4)）。それより小さい差は直すか既知の差にし、回を呼ばない。目に見える差を既知の差にするときは
+  - 重大：安全（ADR-100 (1)。迷ったら重大。差分の外でも）と、ふつうの入力で「大きな崩れ」の線を
+    超える絵・大きさの違う文書・sumie だけが断る文書。それより小さい差は直すか既知の差にし、回を呼ばない。目に見える差を既知の差にするときは
     決める前に問う
   - 3 回目以降は、直前の回に重大があるか、直しが作り直しに近いときだけ。絵は 4 回まで（残れば問う）、安全は 0 になるまで
-  - 直しごとに全形を流し直し、Chrome から遠ざかった形 0 を確かめる。描く値・見積もり・区域・払い・確保・読みの口に触れた直しは、
+  - 直しごとに撮影済みの絵と比べ直し、新しく線を超えた絵 0 を確かめる。描く値・見積もり・区域・払い・確保・読みの口に触れた直しは、
     次の回がなくても、差分をまっさらな 1 人に見せてから閉じる
   - 各回の指摘と、直したか・直さなかった理由を報告に書く
 - 仕様の判断は推測せずに質問する（推奨を添える）。決まったら `docs/decisions.md` に追記する
@@ -204,5 +214,7 @@ Kura の参考（読むだけ）：`/Users/redjet/aruma/repos/zredjet/kura` の 
 - 値を変える変更を、版を上げずに入れる
 - std の超越関数・`HashMap`・`HashSet`・`sort_unstable`・`mul_add`・`unsafe`・再帰を使う
 - 試験の集まりを、ライセンスと出どころを確かめずに取り込む
+- Chrome を道具の外で起こす（台本から直に・`--version` だけでも）。起動の上限・止め札（`local/chrome/STOP`）・記録を、私の許しなしに変える
+- 重い仕事を 2 本以上同時に流す。数千の形を自動で作って Chrome と比べる
 - Kura のリポジトリ（`/Users/redjet/aruma/repos/zredjet/kura`）のファイルを変える・ブランチを切り替える・コミットする・
   そこで cargo を走らせる（ほかのセッションが作業中。読むだけ）

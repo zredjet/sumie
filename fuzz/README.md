@@ -65,20 +65,21 @@ Kura のファズのコーパス（`/Users/redjet/aruma/repos/zredjet/kura/fuzz/
 ## 回し方
 
 nightly は `fuzz/rust-toolchain.toml`（`nightly-2026-10-16`）の 1 か所で決め、`fuzz/` の中で `cargo fuzz` を回すと
-それが使われる（`+nightly` は付けない）。組み立てと種の流し直しは `scripts/fuzz-seeds.sh`（全チェックと CI が呼ぶ）。
+それが使われる（`+nightly` は付けない）。組み立てと種の流し直しは `scripts/fuzz-seeds.sh`（CI が呼ぶ。手元の全チェックは `SUMIE_VERIFY_FULL=1` のときだけ）。
 
 ```bash
 cd fuzz
-cargo fuzz build
-mkdir -p corpus/mem_ops
-cargo fuzz run mem_ops corpus/mem_ops seeds/mem_ops -- -max_total_time=3600 -rss_limit_mb=4096 -timeout=20
-# 種を流し直すだけ（CI と scripts/verify.sh）
+cargo fuzz run mem_ops "$(mktemp -d)" seeds/mem_ops -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20
+# 種を流し直すだけ（CI）
 cargo fuzz run mem_ops seeds/mem_ops -- -runs=0
 ```
 
-長く回すとき（ADR-100 (3)）は、先に `scripts/fuzz-corpus.sh` で `tests/svg/`・`corpus/` の SVG（16 KiB 以下）を `render`・`tree`
-のコーパス（git の外の `corpus/<対象>`）に流し込み、SVG の辞書 `dict/svg.dict` を渡す。対象ごとに 1 時間以上回し、落ちたら
-`cargo fuzz tmin <対象> <入力>` で縮めて、再現を試験と `seeds/<対象>` に足してから直す。
+この機械では、触った対象を、上の形で 1 回 30 秒だけ流す（同時に 1 本。ADR-267 (3)）。1 つ目のフォルダは空の使い捨てにする：libFuzzer は、渡したフォルダの
+中身を全部流し終えてから時間を見るので、`corpus/<対象>`（多いものは 10 万ファイル）を渡すと 30 秒で止まらず、新しい入力を 1 つも試さないことがある。
+落ちたら `cargo fuzz tmin <対象> <入力>` で縮めて、再現を試験と `seeds/<対象>` に足してから直す。
+
+**ここから下（長く回す形 `-max_total_time=3600` と、`scripts/fuzz-corpus.sh`、回したあとの届き具合の測り）は、この機械では流さない。** GitHub の側などで長く回すとき（ADR-100 (3)）は、先に `scripts/fuzz-corpus.sh` で `tests/svg/`・`corpus/` の SVG（16 KiB 以下）を `render`・`tree`
+のコーパス（git の外の `corpus/<対象>`）に流し込み、SVG の辞書 `dict/svg.dict` を渡す。
 
 ```bash
 scripts/fuzz-corpus.sh
@@ -121,7 +122,7 @@ cargo fuzz run -s none shape_aat corpus/shape_aat seeds/shape_aat -- -dict=dict/
 1 秒あたりの回数が約 2 倍になる。debug-assertions と overflow-checks は残る）。`render_gen` の入力は生成器の選択の並び
 なので、2 KiB を超えても文書は大きくならない（`-max_len=2048`）。
 
-回したあとは届き具合を測る（ADR-100 (3) (e)）。育ったコーパスを流してヒープの照らし（山と確保の合計・回数 ≤ 数えた量）と
+長く回したあとは届き具合を測る（ADR-100 (3) (e)。何万ものファイルを流すので、この機械では流さない）。育ったコーパスを流してヒープの照らし（山と確保の合計・回数 ≤ 数えた量）と
 届いた・描いた・線・破線のある件数を出す試験（回している間に流すと、縮めて消えたファイルは飛ばす）と、行の覆い
 （`cargo fuzz coverage`。llvm-tools の部品が要る：`rustup component add llvm-tools-preview` を fuzz の nightly に入れる。
 取り込みは手で行う）。覆いは `llvm-cov report` で数を、`llvm-cov show` で plan・raster・geom/stroke の枝を見る：
