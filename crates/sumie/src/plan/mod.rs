@@ -83,7 +83,7 @@ pub struct RenderEstimate {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrawItem {
-    /// 塗り（[`ITEM_PAINT`]）と clip の節（[`ITEM_CLIP_PAINT`]）は辺の範囲（始めと数）。ほかの種類は辺を持たず、mask・filter・
+    /// 塗り（[`ITEM_PAINT`]）と clip の節（[`ITEM_CLIP_PAINT`]・[`ITEM_CLIP_TEXT`]）は辺の範囲（始めと数）。ほかの種類は辺を持たず、mask・filter・
     /// プリミティブの番号や層の数（種類の説明）。辺の数は [`DrawItem::edge_count`] で読む
     pub(crate) edges: [u32; 2],
     /// 画素の外接矩形（要る範囲の中。x0・y0・x1・y1）
@@ -148,6 +148,8 @@ pub(crate) const ITEM_FILTER_END: u8 = 13;
 /// filter の中身のものに戻す。層は filter の終わり（[`ITEM_FILTER_END`]）がプリミティブの区画へ写してから下ろす
 pub(crate) const ITEM_IMAGE_BEGIN: u8 = 14;
 pub(crate) const ITEM_IMAGE_END: u8 = 15;
+/// clip の字：1 字ずつ、直に描いた字と同じに被覆を重ねる（足すと、隣の字と重なる縁が濃くなる。Chrome で測ったもの。M5 の単位 P）。
+pub(crate) const ITEM_CLIP_TEXT: u8 = 16;
 pub(crate) use fx::{FB_WORK, FE_WORK, IMAGE_KEEP_WORK, filter_frame, pay_layout};
 
 /// clip・mask の層の 1 画素のバイト数と、画素ごとの手間（`kind` は始めの項目。ADR-123）。
@@ -230,7 +232,7 @@ impl DrawItem {
         if self.is_glyphs() {
             return u32::try_from(self.edge_rows).unwrap_or(u32::MAX);
         }
-        if matches!(self.kind, ITEM_PAINT | ITEM_CLIP_PAINT) { self.edges[1] } else { 0 }
+        if matches!(self.kind, ITEM_PAINT | ITEM_CLIP_PAINT | ITEM_CLIP_TEXT) { self.edges[1] } else { 0 }
     }
 
     /// 細い線の項目か（ADR-183）。
@@ -240,7 +242,7 @@ impl DrawItem {
 
     /// 続く寄せた字の項目か（M5 の単位 P）。
     pub(crate) fn is_glyphs(&self) -> bool {
-        matches!(self.kind, ITEM_PAINT | ITEM_CLIP_PAINT) && self.rule == RULE_GLYPHS
+        matches!(self.kind, ITEM_PAINT | ITEM_CLIP_TEXT) && self.rule == RULE_GLYPHS
     }
 }
 
