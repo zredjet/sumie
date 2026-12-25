@@ -27,6 +27,7 @@ use crate::style::cascade::{
     WIDE_UNSET,
 };
 use crate::style::props::{PropertyId, lookup, prop};
+use crate::style::subst::ATTR_FIRST;
 use crate::values::{self, Color, ColorValue, Fallback, Length, Matrix4, Paint, Transform, Unit, Values};
 use crate::xml::lex::Span;
 
@@ -785,6 +786,10 @@ struct Picked {
 fn pick(p: &mut Picked, specs: &[Specified], ids: &PropIds, budget: &Budget<'_>) -> Result<(), Error> {
     for &sp in specs {
         budget.spend(cost::OP_STEP)?;
+        // 展開した長さの属性の行は、並びの終わりにまとまっている
+        if sp.prop >= ATTR_FIRST {
+            break;
+        }
         let id = Some(sp.prop);
         let slot = if id == ids.color {
             &mut p.color
