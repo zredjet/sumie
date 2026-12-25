@@ -1125,6 +1125,38 @@ fn a_phase_on_a_boundary_leaves_no_dot() {
     assert_eq!(px[(50 * 120 + 18) * 4 + 3], 255);
 }
 
+/// 長方形の見分け：何も描かない命令だけが残る道は「残りのある長方形」、別の図形が続く道は長方形とみない（Chrome 159 は、前者の
+/// 2 本以上の破線でだけ始めの角をつながない。いまはどれもつなぐ＝既知の差。ADR-262）。
+#[test]
+fn what_follows_a_closed_rectangle() {
+    let kind = |d: &str| {
+        let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
+        let (mut verbs, mut coords): (MVec<'_, u8>, MVec<'_, f64>) = (MVec::new(&b), MVec::new(&b));
+        crate::values::path::path_data(d.as_bytes(), &mut PathWriter::new(&mut verbs, &mut coords), &b).unwrap();
+        lone_rect(PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() }, &Transform::IDENTITY, &b).unwrap()
+    };
+    for rect in ["M14 14H44V46H14", "M14 14L44 14L44 46L14 46", "M14 14H44V46H14V14"] {
+        for tail in ["z", "zz", "zm0 0z", "zh0z"] {
+            assert_eq!(kind(&format!("{rect}{tail}")), LoneRect::Only, "{rect}{tail}");
+        }
+        for tail in ["zM5 5", "zm0 0", "zh0", "zL14 14", "ZM5 5M6 6"] {
+            assert_eq!(kind(&format!("{rect}{tail}")), LoneRect::Trailed, "{rect}{tail}");
+        }
+        for tail in ["zM36 36H56V56H36z", "zM50 50L60 60L50 60z", "zM50 50h.5", "zm36 0h9v9h-9z", "z M5 5H9V9", ""] {
+            assert_eq!(kind(&format!("{rect}{tail}")), LoneRect::No, "{rect}{tail}");
+        }
+    }
+    // 始めの角は、どの残りでもつなぐ（ふつうの `z` と同じ絵。続く図形は離れた所に描く）
+    let at = "stroke-width=\"12\" stroke-dasharray=\"60 7\"";
+    let plain = path("M14 14H44V46H14z", at, "");
+    for tail in ["zM5 5", "zm0 0", "zh0", "zL14 14"] {
+        assert_eq!(furthest(&path(&format!("M14 14H44V46H14{tail}"), at, ""), &plain), 0, "{tail}");
+    }
+    let two = path("M14 14H44V46H14zM70 14H100V46H70z", at, "");
+    let apart = format!("{plain}{}", path("M70 14H100V46H70z", at, ""));
+    assert_eq!(furthest(&two, &apart), 0);
+}
+
 /// 線が描かれていくアニメーションと円グラフの書き方では、倍率と大きさがどれでも、余分な端の点が出ない（Chrome 159 と同じ）。
 #[test]
 fn the_usual_line_drawing_and_pie_dashes() {
