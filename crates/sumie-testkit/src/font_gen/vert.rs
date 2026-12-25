@@ -173,6 +173,38 @@ pub fn listed_font(default: i16, rows: &[(u16, i16)]) -> FontBuilder {
     cff().with_vertical(&METRICS, 6).table(b"VORG", vorg(default, rows))
 }
 
+/// 記録が 3,000 個の `VORG` と、同じ数の字形のある書体（組は 1 つ）。
+fn many() -> FontBuilder {
+    const N: u16 = 3000;
+    let metrics: Vec<(u16, i16)> = (0..N).map(|k| (1000, k as i16)).collect();
+    let rows: Vec<(u16, i16)> = (0..N).map(|k| (k, k as i16 - 1500)).collect();
+    FontBuilder::with_long_metrics(1000, &metrics, 1)
+        .with_cff(&Cff::new(&["endchar"; N as usize]))
+        .with_vertical(&metrics, 1)
+        .table(b"VORG", vorg(880, &rows))
+}
+
+/// 表の一覧（ファイルの `dir` から）の、名前が `tag` の行の位置。
+fn row_of(file: &[u8], dir: usize, tag: &[u8; 4]) -> usize {
+    let n = usize::from(u16::from_be_bytes([file[dir + 4], file[dir + 5]]));
+    (0..n).map(|k| dir + 12 + 16 * k).find(|&r| &file[r..r + 4] == tag).expect("表がある")
+}
+
+/// 書体を並べた TTC の、2 つ目からの縦の表を、1 つ目のものと同じ所にする。
+fn shared(fonts: &[FontBuilder]) -> Vec<u8> {
+    let mut file = collection(fonts);
+    let dir = |file: &[u8], k: usize| u32::from_be_bytes(file[12 + 4 * k..16 + 4 * k].try_into().expect("4")) as usize;
+    for tag in [b"vhea", b"vmtx", b"VORG"] {
+        let from = row_of(&file, dir(&file, 0), tag);
+        let place = file[from + 8..from + 16].to_vec();
+        for k in 1..fonts.len() {
+            let to = row_of(&file, dir(&file, k), tag);
+            file[to + 8..to + 16].copy_from_slice(&place);
+        }
+    }
+    file
+}
+
 /// 四角の上の端と、縦の仮の点を動かす可変の書体（太さ 400〜900。仮の点は、値に効かない）。
 fn variable() -> FontBuilder {
     let mut own = vec![Vec::new(); GLYPHS];
@@ -191,20 +223,30 @@ pub fn vert_seeds() -> Vec<(&'static str, Vec<u8>)> {
     let rows: &[(u16, i16)] = &[(1, 700), (3, -760), (4, 640)];
     let full = |f: FontBuilder| f.with_vertical(&METRICS, 6);
     let cut = |t: Vec<u8>, n: usize| t[..n].to_vec();
-    let many: Vec<(u16, i16)> = (0..3000).map(|k| (k, k as i16)).collect();
+    // 同じ名前の行が 2 つ（後ろの行は、組が 1 つと言う）
+    let twice = {
+        let mut file = full(glyf()).table(b"vhfa", vhea(1)).build();
+        let row = row_of(&file, 0, b"vhfa");
+        file[row..row + 4].copy_from_slice(b"vhea");
+        file
+    };
+    // 字形の数だけが違う（少ない・同じ・多い）書体が、縦の表を共有する
+    let of = |glyphs: u16| listed_font(880, rows).patch(b"maxp", 4, &glyphs.to_be_bytes());
     vec![
         ("glyf", with(full(glyf()))),
         ("glyf-few-pairs", with(glyf().with_vertical(&METRICS, 2))),
         ("glyf-no-tables", with(glyf())),
         ("glyf-vorg", with(full(glyf()).table(b"VORG", vorg(880, rows)))),
+        ("glyf-cff-vorg", with(full(glyf()).with_cff(&Cff::new(&PROGRAMS)).table(b"VORG", vorg(880, rows)))),
         ("cff", with(full(cff()))),
         ("cff-vorg", with(listed_font(880, rows))),
         ("cff-vorg-empty", with(listed_font(-880, &[]))),
-        ("cff-vorg-many", with(listed_font(880, &many))),
+        ("cff-vorg-many", with(many())),
         ("cff-vorg-alone", with(cff().table(b"VORG", vorg(880, rows)))),
         ("cff-vorg-order", with(listed_font(880, &[(1, 700), (4, 640), (3, 650)]))),
         ("cff-vorg-twice", with(listed_font(880, &[(1, 700), (1, 710)]))),
         ("cff-vorg-short", with(full(cff()).table(b"VORG", cut(vorg(880, rows), 18)))),
+        ("vhea-twice", [twice, bold.clone()].concat()),
         ("vhea-alone", with(glyf().table(b"vhea", vhea(6)))),
         ("vmtx-alone", with(glyf().table(b"vmtx", vmtx(&METRICS, 6)))),
         ("vmtx-short", with(full(glyf()).table(b"vmtx", cut(vmtx(&METRICS, 6), 23)))),
@@ -216,12 +258,13 @@ pub fn vert_seeds() -> Vec<(&'static str, Vec<u8>)> {
             "collection",
             [collection(&[full(glyf()), cff(), listed_font(880, rows), full(variable())]), bold.clone()].concat(),
         ),
+        ("collection-shared", [shared(&[of(6), of(3), of(6), of(7)]), bold.clone()].concat()),
     ]
 }
 
 /// 乱数の形の軸の表：軸の名前と、値の全部。
 pub const TABLE: &[(&str, &[&str])] = &[
-    ("輪郭", &["glyf", "CFF"]),
+    ("輪郭", &["glyf", "CFF", "両方", "両方で loca がない"]),
     ("可変", &["ない", "ある"]),
     ("vhea", &["ある", "ない", "短い", "版が 1 でない", "版 1.0"]),
     ("組の数", &["全部", "少ない", "1", "0", "字形より多い"]),
@@ -270,8 +313,8 @@ pub fn mixed(seed: u64) -> Mixed {
         let (a, b) = (int(rng, -900, 1500) as i16, int(rng, -900, 1500) as i16);
         (a.min(b), a.max(b))
     };
-    let moving = of("可変") == "ある" && of("輪郭") == "glyf";
-    if of("輪郭") == "glyf" {
+    let moving = of("可変") == "ある" && matches!(of("輪郭"), "glyf" | "両方");
+    if of("輪郭") != "CFF" {
         let mut list: Vec<Vec<u8>> = Vec::new();
         let mut own: Vec<Vec<u8>> = Vec::new();
         for g in 0..glyphs {
@@ -299,7 +342,8 @@ pub fn mixed(seed: u64) -> Mixed {
             let axis = (*b"wght", [100 << 16, 400 << 16, 900 << 16]);
             f = f.table(b"fvar", fvar(&[axis], &[])).table(b"gvar", gvar(1, &[vec![D]], &own, true));
         }
-    } else {
+    }
+    if of("輪郭") != "glyf" {
         let programs: Vec<String> = (0..glyphs)
             .map(|_| {
                 let (lo, hi) = pick_box(&mut rng);
@@ -312,6 +356,9 @@ pub fn mixed(seed: u64) -> Mixed {
             })
             .collect();
         f = f.with_cff(&Cff::new(&programs.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    if of("輪郭") == "両方で loca がない" {
+        f = f.without(b"loca");
     }
 
     let pairs = match of("組の数") {

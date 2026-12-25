@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use libfuzzer_sys::fuzz_target;
-use sumie::fuzzing::{Check, VarAsk, VertUnits, font_verticals};
+use sumie::fuzzing::{Check, VarAsk, VertAnswer, VertUnits, font_verticals};
 use sumie::{Cancel, FontKey, FontSource};
 use sumie_testkit::font_gen::naive::{Answer, varied};
 use sumie_testkit::font_gen::naive_var::{Counts, Style, VarFace};
@@ -42,7 +42,7 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let mut faces: BTreeMap<u32, VertFace> = BTreeMap::new();
-    let out = font_verticals(&source, None, &list, 0..12, AT, &Never, &mut |a| {
+    let mut look = |a: &VertAnswer<'_>| {
         let font = faces.entry(a.face).or_insert_with(|| VertFace::open(data, a.face).expect("登録できた書体"));
         let got = match a.units {
             VertUnits::FromHeights => Units::FromHeights,
@@ -67,8 +67,12 @@ fuzz_target!(|data: &[u8]| {
         let near = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + a.abs());
         assert_eq!(a.top, top, "字形 {} の上の端", a.glyph);
         assert!(near(a.placed[0], want[0]) && near(a.placed[1], want[1]), "字形 {}：{:?}、{want:?}", a.glyph, a.placed);
-    });
-    if let Check::Violation(what) = out.check {
-        panic!("font_vert：{what}");
+    };
+    // 頭の字形と、入力の終わりの 2 バイトが決める所からの字形（記録の多い `VORG` の探し）
+    let far = data.last_chunk().map_or(0, |b| u32::from(u16::from_be_bytes(*b)));
+    for glyphs in [0..8, far..far + 4] {
+        if let Check::Violation(what) = font_verticals(&source, None, &list, glyphs, AT, &Never, &mut look).check {
+            panic!("font_vert：{what}");
+        }
     }
 });

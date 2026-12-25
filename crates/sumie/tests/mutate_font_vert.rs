@@ -12,6 +12,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -86,19 +87,19 @@ fn differs(data: &[u8], asks: &[Ask], font: &VertFace, a: &VertAnswer<'_>) -> Op
     (!same).then(|| format!("字形 {} が {:?}（上の端 {}）、読み直しは {want:?}（{top}）", a.glyph, a.placed, a.top))
 }
 
-/// ファイルの字形（書体ごとに `most` 個まで）を読み、別に書いた読みと照らす。数えた確保 = ヒープの確保も。
-fn compare(what: &str, data: &[u8], most: u32) -> OutlineOutcome {
+/// ファイルの字形（書体ごとに `glyphs` の範囲）を読み、別に書いた読みと照らす。数えた確保 = ヒープの確保も。
+fn compare(what: &str, data: &[u8], glyphs: Range<u32>) -> OutlineOutcome {
     let file = source(data);
     let asks = asks(data);
     let list: Vec<VarAsk<'_>> = asks.iter().map(ask_of).collect();
-    let (out, heap) = measure(|| font_verticals(&file, None, &list, 0..most, AT, &Never, &mut |_| {}));
+    let (out, heap) = measure(|| font_verticals(&file, None, &list, glyphs.clone(), AT, &Never, &mut |_| {}));
     assert_eq!(out.check, Check::Ok, "{what}");
     assert_eq!(heap.current, 0, "{what}：返していない確保");
     assert_heap_within(&heap, out.counted_peak, 0, what);
     assert_eq!(heap.total, out.charged_total, "{what}：数えない確保");
     let mut wrong = None;
     let mut faces: BTreeMap<u32, VertFace> = BTreeMap::new();
-    font_verticals(&file, None, &list, 0..most, AT, &Never, &mut |a| {
+    font_verticals(&file, None, &list, glyphs, AT, &Never, &mut |a| {
         if wrong.is_none() {
             let font = faces.entry(a.face).or_insert_with(|| VertFace::open(data, a.face).unwrap());
             wrong = differs(data, &asks, font, a).map(|w| format!("{what}・指定 {}：{w}", a.ask));
@@ -147,7 +148,10 @@ fn write_vert_seeds() {
 #[test]
 fn seeds_reach_every_path() {
     for (name, data) in vert_seeds() {
-        let out = compare(name, &data, 100);
+        let out = compare(name, &data, 0..100);
+        if name == "cff-vorg-many" {
+            assert_eq!(compare(name, &data, 1000..4000).glyphs, 2000);
+        }
         let mut seen: BTreeMap<u32, (Option<[u8; 4]>, char)> = BTreeMap::new();
         let asks = asks(&data);
         let list: Vec<VarAsk<'_>> = asks.iter().map(ask_of).collect();
@@ -161,19 +165,27 @@ fn seeds_reach_every_path() {
         });
         let seen: Vec<_> = seen.into_values().collect();
         let want: &[(Option<[u8; 4]>, char)] = match name {
-            "glyf" | "glyf-few-pairs" | "glyf-vorg" | "cff" | "pairs-lie" | "variable" => &[(None, 'B')],
+            "glyf" | "glyf-few-pairs" | "glyf-vorg" | "glyf-cff-vorg" | "cff" | "pairs-lie" | "variable"
+            | "vhea-twice" => &[(None, 'B')],
             "cff-vorg" | "cff-vorg-empty" | "cff-vorg-many" => &[(None, 'V')],
             "glyf-no-tables" | "cff-vorg-alone" | "variable-no-tables" => &[(None, 'H')],
             "cff-vorg-order" | "cff-vorg-twice" | "cff-vorg-short" => &[(Some(*b"VORG"), 'B')],
             "vmtx-alone" | "no-pairs" => &[(Some(*b"vhea"), 'H')],
             "vhea-alone" | "vmtx-short" => &[(Some(*b"vmtx"), 'H')],
+            "collection-shared" => &[(None, 'V'), (None, 'V'), (None, 'V'), (Some(*b"vmtx"), 'H')],
             "collection" => &[(None, 'B'), (None, 'H'), (None, 'V'), (None, 'B')],
             _ => panic!("{name}：狙いが書いていない"),
         };
         assert_eq!(seen, want, "{name}");
         // 可変の書体だけが、指定（4 つ）の数だけ来る
-        let glyphs = if name.starts_with("variable") { 24 } else { 6 };
-        assert_eq!(out.glyphs, if name == "collection" { 42 } else { glyphs }, "{name}");
+        let glyphs = match name {
+            "variable" | "variable-no-tables" => 24,
+            "cff-vorg-many" => 100,
+            "collection" => 42,
+            "collection-shared" => 22,
+            _ => 6,
+        };
+        assert_eq!(out.glyphs, glyphs, "{name}");
     }
 }
 
@@ -203,7 +215,7 @@ fn random_fonts_match_the_naive_reading() {
     let mut broken: BTreeMap<Option<[u8; 4]>, usize> = BTreeMap::new();
     for seed in 0..N {
         let m = mixed(seed);
-        compare(&format!("乱数の形 {seed}（{:?}）", m.traits), &m.data, 100);
+        compare(&format!("乱数の形 {seed}（{:?}）", m.traits), &m.data, 0..100);
         *broken.entry(VertFace::open(&m.data, 0).unwrap().broken).or_default() += 1;
         for (k, a) in m.traits.iter().enumerate() {
             pairs.extend(m.traits[k + 1..].iter().map(|b| (*a, *b)));
@@ -271,7 +283,8 @@ fn verticals_survive_seeded_mutations() {
     for k in 0..6000 {
         let (name, seed) = &seeds[k % seeds.len()];
         let case = mutated(&mut rng, seed);
-        let out = compare(&format!("{k} 件目（{name}）"), &case, 40);
+        let first = if *name == "cff-vorg-many" { u32::try_from(rng.below(3000)).unwrap() } else { 0 };
+        let out = compare(&format!("{k} 件目（{name}）"), &case, first..first + 40);
         if out.faces > 0 {
             *broken.entry(VertFace::open(&case, 0).and_then(|f| f.broken)).or_default() += 1;
         }
@@ -294,7 +307,7 @@ fn verticals_have_the_pinned_bits() {
             a.placed.iter().for_each(|v| eat(v.to_bits()));
         });
     }
-    assert_eq!(format!("{h:016x}"), "6741aaceb884b90f");
+    assert_eq!(format!("{h:016x}"), "d7cc8749d48fe22c");
 }
 
 /// 読む途中のどこで中止しても、勘定が崩れず、確保をすべて返す。

@@ -93,10 +93,20 @@ fn the_tables_decide_the_origin() {
     assert_eq!(read(&full(glyf(0)).table(b"VORG", vec![0])), (OVER.to_vec(), None));
     assert_eq!(read(&full(cff())), (OVER_CFF.to_vec(), None));
     assert_eq!(read(&full(cff()).table(b"VORG", own())), (LISTED.to_vec(), None));
+    // 輪郭を `glyf` から読む書体なら、`CFF ` もあっても `VORG` は見ない
+    let both = |f: FontBuilder| full(f).table(b"CFF ", vec![0; 4]).table(b"VORG", own());
+    assert_eq!(read(&both(glyf(0))), (OVER.to_vec(), None));
     // `vmtx` がなければ、`VORG` だけあっても見ない
     assert_eq!(read(&cff().table(b"VORG", own())), (PLAIN.to_vec(), None));
-    // `glyf` だけで `loca` がない書体の輪郭は `CFF ` から読むので、`VORG` も見る
-    assert_eq!(read(&full(cff()).table(b"glyf", vec![0; 4]).table(b"VORG", own())), (LISTED.to_vec(), None));
+    // 輪郭の表のない書体の `VORG` も見る
+    let bare = || full(FontBuilder::new(1000, &[(1000, 100); 6]));
+    let empty: Vec<_> = METRICS[1..5].iter().map(|m| (f64::from(m.0), f64::from(m.1))).collect();
+    assert_eq!(read(&bare()), (empty, None));
+    assert_eq!(read(&bare().table(b"VORG", own())), (LISTED.to_vec(), None));
+    // `glyf` と `loca` の片方しかない書体の輪郭は `CFF ` から読むので、`VORG` も見る
+    for tag in [b"glyf", b"loca"] {
+        assert_eq!(read(&full(cff()).table(tag, vec![0; 28]).table(b"VORG", own())), (LISTED.to_vec(), None));
+    }
 }
 
 /// 組が字形より少なければ、送りは最後の組のもので、余白は字形ごと。多ければ、字形の数まで。
@@ -150,6 +160,15 @@ fn a_broken_vorg_is_as_if_absent() {
     over(vorg(880, &[(4, 640), (3, 650), (2, 760), (1, 700)]));
     over(vorg(880, &[(1, 700), (1, 710), (2, 760)]));
     over(vorg(880, &[(1, 700), (2, 760), (2, 760)]));
+    // 払いの塊（1,024 個）の境でも、前の記録と比べる
+    let long: Vec<(u16, i16)> = (0..3000).map(|g| (g, 0)).collect();
+    for k in [1, 1023, 1024, 1025, 2047, 2048, 2999] {
+        let mut rows = long.clone();
+        rows[k].0 = rows[k - 1].0;
+        over(vorg(880, &rows));
+        rows[k].0 = 0;
+        over(vorg(880, &rows));
+    }
     let good = vorg(880, ROWS);
     (1..good.len()).for_each(|n| over(good[..n].to_vec()));
     let version = |major: u16| [&major.to_be_bytes()[..], &good[2..]].concat();
@@ -189,6 +208,9 @@ fn every_record_is_found() {
     }
     assert_eq!(v.glyph(&b, GlyphId(n)).unwrap(), None);
     assert_eq!(b.work() - start, cost::vert_glyph(rows.len() as u64) * (u64::from(n) + 1));
+    // 式そのもの：確かめるのは記録 1 つで 2 単位、引くのは見る記録（⌈log₂ (n + 1)⌉ 個）1 つで 8 単位と、決まった 5 単位
+    assert_eq!(cost::vert_rows(1000), 2000);
+    assert_eq!([0, 1, 65_535].map(cost::vert_glyph), [5, 13, 133]);
 }
 
 /// 大きさと 1 em の単位の掛け方。上下の高さと箱は、そのまま使う。
