@@ -4,9 +4,9 @@
 //! 同じ中身の `text` は 1 度だけ組む。覚えは 2 段で、どちらの鍵も、結果を決めるものの全部を値のまま比べる。`use` の写しでも、影の木の中で
 //! 当たる規則や % の基準が違えば値が変わるので、別の組になる。
 //!
-//! - 組んだ形の全部（[`TextMaker::blocks`]）：字・要素の形と位置の数・値の組・画面への倍率
-//! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・値の組。組版は位置の数と倍率に依らないので、倍率だけ違う `use` や、
-//!   場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
+//! - 組んだ形の全部（[`TextMaker::blocks`]）：字・要素の形と位置の数・`direction` と `unicode-bidi`・行の向き・値の組・画面への倍率
+//! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・双方向の段と要素の境・立て方・値の組。組版は位置の数と倍率に依らない
+//!   ので、倍率だけ違う `use` や、場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
 use super::values::{TextRows, ValueStore, fallbacks, number_words};
 use super::{GlyphPiece, LinearRec, TextParts, later, outlines::OutlineTable};

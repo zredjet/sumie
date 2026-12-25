@@ -1,7 +1,7 @@
 //! 組版の入力：`text` 要素 1 つ分の字の並びと、字ごとの値。木も計算した値（`style`）も知らない抽象の並びで、T が S の値を写して作る。
 //!
 //! - 並びは `text` 要素の全体を 1 度に渡す。約物の詰めと続けて組む範囲は、`tspan` の境をまたぐ（Chrome と同じ）。続けて組む範囲は、
-//!   [`TextChar::placed`] か [`TextChar::apart`] の字の前で切れる（約物の詰めは、`apart` ではまたぐ）
+//!   [`TextChar::placed`] か [`TextChar::apart`] か [`TextChar::seam`] の字の前で切れる（約物の詰めは、`apart` ではまたぐ）
 //! - 値の組（[`TextStyle`]）は平らな表に置き、字は番号で指す。長さの決まらない値（書体の名前・言語の札・軸・feature）は、共有の
 //!   置き場（[`TextInput`] の並び）の範囲で持つ（借りた並びは `mem` の入れ物に入らない）
 //! - 組版を分けるかは、値の組の番号でなく中身で決める（[`StyleNumbers::alike`](super::book::StyleNumbers::alike)）。色だけが違う `tspan` の
@@ -53,8 +53,8 @@ pub(crate) struct TextChar {
     /// - 空白を残す書き方（`xml:space="preserve"`、`white-space` の `pre`・`pre-wrap`・`break-spaces`）の、節の途中の U+200C。ただし、
     ///   その節のそれより前に [`TextChar::placed`] の字があれば切れない（節の頭の字と、U+200C のすぐ後ろの字は数えない）
     pub(crate) apart: bool,
-    /// 双方向の段（0〜126）。右から左かは奇数かで見る：左から右の字だけでも、`unicode-bidi` の付いた要素の中などでは 2 になる。右から左の字も
-    /// `direction: rtl` も `unicode-bidi` もない `text` では、どの字も 0
+    /// 双方向の段（0〜126）。右から左かは奇数かで見る：左から右の字だけでも、`unicode-bidi` の付いた要素の中などでは 2 になる。右から左の字も、
+    /// 字で書いた双方向の制御の字（LRE・LRO・LRI・FSI など）も、`direction: rtl` も `unicode-bidi` もない `text` では、どの字も 0
     pub(crate) level: u8,
     /// `unicode-bidi` の付いた要素の境（この字の前。いくつもあれば、強い方の [`Seam::Joining`]）
     pub(crate) seam: Seam,
@@ -70,7 +70,7 @@ impl TextChar {
 }
 
 /// `unicode-bidi` が `normal` でない、箱のある要素の始まりか終わりが、字の前にあるか（空の要素も数える。Chrome 159 の実測）。どちらでも、組みと
-/// 約物の詰めが切れる。[`TextChar::apart`] の境では、詰めは続く。
+/// 約物の詰めが切れ、まとまりも切れる。[`TextChar::apart`] の境では、詰めは続く。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code, reason = "M6 の Y（右から左の並べ）が使う")]

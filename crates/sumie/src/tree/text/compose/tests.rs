@@ -77,7 +77,7 @@ fn directions_have_their_own_blocks() {
 }
 
 /// まだ描かない機能だけが違う 2 つの `text` は、断るか、鍵が違う。断りの行を消したのに、値を鍵に入れ忘れると、隣の `text` の形を使い回す。
-/// 覚えの外で作るもの（飾りの線）は、消した単位がここから外す。
+/// 値の組の数が同じ 2 つを並べる（数が違えば、値が鍵になくても鍵は別になる）。飾りの線など、鍵に入れないと決めたものは、消した単位がここから外す。
 #[test]
 fn refused_or_keyed_apart() {
     let path = "<path id='p' d='M0 5H99'/><path id='q' d='M0 5V99'/>";
@@ -88,11 +88,35 @@ fn refused_or_keyed_apart() {
             "<text><textPath href='#p'>ab</textPath></text>",
             "<text><textPath href='#p' startOffset='9'>ab</textPath></text>",
         ),
+        (
+            "<text><textPath href='#p'>ab</textPath></text>",
+            "<text><textPath href='#p' side='right'>ab</textPath></text>",
+        ),
+        ("<text><textPath path='M0 5H99'>ab</textPath></text>", "<text><textPath path='M0 5V99'>ab</textPath></text>"),
         ("<text>ab</text>", "<text writing-mode='vertical-rl'>ab</text>"),
+        ("<text writing-mode='vertical-rl'>ab</text>", "<text writing-mode='sideways-rl'>ab</text>"),
+        (
+            "<text writing-mode='vertical-rl'>ab</text>",
+            "<text writing-mode='vertical-rl' text-orientation='upright'>ab</text>",
+        ),
         ("<text writing-mode='vertical-lr'>ab</text>", "<text writing-mode='vertical-rl'>ab</text>"),
         ("<text>ab</text>", "<text direction='rtl'>ab</text>"),
         ("<text>a<tspan>b</tspan></text>", "<text>a<tspan direction='rtl' unicode-bidi='embed'>b</tspan></text>"),
+        ("<text direction='rtl'>ab</text>", "<text direction='rtl' unicode-bidi='bidi-override'>ab</text>"),
+        (
+            "<text direction='rtl' unicode-bidi='embed'>ab</text>",
+            "<text direction='rtl' unicode-bidi='bidi-override'>ab</text>",
+        ),
+        (
+            "<text>a<tspan direction='rtl' unicode-bidi='embed'>b</tspan></text>",
+            "<text>a<tspan direction='rtl' unicode-bidi='isolate'>b</tspan></text>",
+        ),
         ("<text>ab</text>", "<text dominant-baseline='middle'>ab</text>"),
+        ("<text dominant-baseline='hanging'>ab</text>", "<text dominant-baseline='middle'>ab</text>"),
+        (
+            "<text>a<tspan alignment-baseline='hanging'>b</tspan></text>",
+            "<text>a<tspan alignment-baseline='middle'>b</tspan></text>",
+        ),
         ("<text>a<tspan>b</tspan></text>", "<text>a<tspan baseline-shift='5'>b</tspan></text>"),
         ("<text>a<tspan baseline-shift='9'>b</tspan></text>", "<text>a<tspan baseline-shift='5'>b</tspan></text>"),
         ("<text>ab</text>", "<text text-decoration='underline'>ab</text>"),
