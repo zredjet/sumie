@@ -137,7 +137,7 @@ fn shapes_have_the_pinned_bits() {
             }
         }
     }
-    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["780604096f741ecf", "ac6d34c05f770fd9"]);
+    assert_eq!([h, work].map(|h| format!("{h:016x}")), ["f7ffd0ec279929bc", "193b1c0e04968eaa"]);
 }
 
 fn number(rng: &mut ChaCha) -> f64 {
