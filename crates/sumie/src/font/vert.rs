@@ -9,17 +9,18 @@
 //!   3. `VORG` がなければ（`CFF ` でも）、字形の箱の上の端 ＋ `vmtx` の上の余白。描くもののない字形の上の端は 0。字形の頭に書いてある yMax と、
 //!      部品の USE_MY_METRICS は見ない。箱は [`VertTables::place`] の `ink`
 //! - `glyf` の書体の `VORG` は見ない（仕様の決め）。`vmtx` の使えない書体の `VORG` も見ない
-//! - 可変の書体でも、送りと上の余白は `vmtx` の値のまま動かさない（`VVAR` も、`gvar` の縦の仮の点も読まない）。動くのは箱だけ
+//! - 縦の表のある可変の書体でも、送りと上の余白は `vmtx` の値のまま動かさない（`VVAR` も、`gvar` の縦の仮の点も読まない）。動くのは箱だけ。
+//!   縦の表のない書体は、`MVAR` で動いた高さに従う（呼び手が渡す）
 //!
 //! どれも Chrome 159 に手作りの書体を描かせて測ったもの。`hb-shape` は、字形の頭の yMax を使い、USE_MY_METRICS と `VVAR` に従い、
-//! `glyf` の書体の `VORG` を見て、`vmtx` のない書体では字形の箱を送りの真ん中に置く。
+//! `glyf` の書体の `VORG` を見て、`vmtx` のない書体と `VORG` のない `CFF ` の書体では、字形の箱を送りの真ん中に置く。
 //!
 //! 壊れた表は、書体ごとに丸ごとないものとし、印（[`VertTables::broken`]）を返す（ADR-34 (1)）：`vhea` と `vmtx` の片方だけがある・`vhea` が
 //! 36 バイトに足りないか版の上の桁が 1 でない・送りと余白の組が 0 個・`vmtx` が全部の字形の分に足りない・`VORG` の版の上の桁が 1 で
 //! ない・記録が言った数だけない・記録が字形の番号の順に並んでいない（重なりも）。`VORG` の違う版・乱れた順・重なりで `VORG` だけを捨てる
 //! のは、Chrome と同じ。ほかの壊れは、Chrome が `@font-face` の書体を丸ごと使わず、合わせる相手の値がないので、途中で切れた `hmtx` を手元の
-//! 分だけ使うのと違って、表ごと捨てる。表の一覧にあっても中身がファイルの外にある表と空の表は、もともとない表と同じ（印も付かない。
-//! `sfnt` の決め）。
+//! 分だけ使うのと違って、表ごと捨てる。表の一覧にあっても中身がファイルの外にある表と空の表は、もともとない表と同じ（`sfnt` の決め。
+//! 印が付くのは、`vhea` と `vmtx` の片方だけになったとき）。
 
 use super::GlyphId;
 use super::basic::Face;
@@ -84,7 +85,7 @@ impl<'a> VertTables<'a> {
         self.broken
     }
 
-    /// 字形 `g` の縦の値（番号が字形の数の外なら `None`）。覚えない。
+    /// 字形 `g` の縦の値（番号が字形の数の外なら `None`。使う側は、横の送りと同じに 0 とする）。覚えない。
     pub(crate) fn glyph(&self, budget: &Budget<'_>, g: GlyphId) -> Result<Option<VertGlyph>, Error> {
         let rows = self.origins.map_or(0, |o| o.rows.len());
         budget.spend(cost::vert_glyph(rows as u64))?;
@@ -103,9 +104,10 @@ impl<'a> VertTables<'a> {
     ///
     /// 答えが有限なのは、渡す数が有限で、`size` が組版の範囲（`text::layout` の `bounded`）にあるとき。
     ///
-    /// - `size`：文字の大きさ
-    /// - `heights`：書体の上の高さと下の高さ（下の高さは下向きに正）。箱の高さ（architecture.md §4.4）と同じ、上と下を画面の px で別々に四捨五入
-    ///   して倍率で割った数で、Times・Helvetica・Courier の家の 15% の上乗せも入れて渡す
+    /// - `size`：その区切りを描く 1 em の大きさ（`RunLook::size`）
+    /// - `heights`：**その字を描く書体**の上の高さと下の高さ（下の高さは下向きに正）。`Variations::heights` を `RunLook::px` に掛けて別々に
+    ///   四捨五入し、`RunLook::scale` で割ったもので、Times・Helvetica・Courier の家の 15% の上乗せも入れる（architecture.md §4.4 の箱の高さと
+    ///   同じ丸め方。箱そのものは、主な書体と縮めない大きさなので違う）
     /// - `ink`：部品を重ね、可変の差分を足し、書体にない斜体と太字（合成）も入れた点の箱（1 em の座標。曲線の操作点も入れ、点が 1 つだけの
     ///   輪郭は入れない：`text::shape` の `Boxes::trace_box`）。`Outlines::draw` が返す、曲線の外接矩形ではない。[`VertGlyph::OverInk`] でだけ使う
     pub(crate) fn place(&self, v: VertGlyph, size: f64, heights: (f64, f64), ink: &Rect) -> (f64, f64) {
