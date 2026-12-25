@@ -1,16 +1,18 @@
 //! `check-verticals`：縦書きの送りと原点の照らし（M6 の単位 V1）。縦の表（`vhea`・`vmtx`・`VORG`）のある書体の全部の字形を、sumie・手元の
 //! `hb-shape`・仕様から別に書いた読み（testkit の `font_gen::vert`）で読んで比べる。
 //!
-//! `check-verticals [--fonts system|<dir>] [--filter <ファイル名の一部>] [--jobs N] [--out <file>]`
+//! `check-verticals [--fonts system|<dir>] [--list <道の一覧>] [--filter <ファイル名の一部>] [--jobs N] [--out <file>]`
 //!
 //! - `hb-shape` は出力だけを使い、コードは読まない。字形の番号を私用の字に写した `cmap` を付けた、一時の書体に縦書きで組ませる
 //!   （`fvar` は渡さないので、既定の実体。可変の縦の差分は、Chrome と同じく sumie が使わないため、比べる相手がない）
 //! - 送りは同じ数、`VORG` の書体は原点も同じ数であること。ほかの書体は、sumie の上の余白に字形の頭の yMax を足した数が `hb-shape` の
 //!   原点と同じであること（sumie の箱の上の端は、頭の yMax でなく点の箱から作る。違う字形の数と最大の差を出す）
-//! - 受ける違いは 1 つだけ：USE_MY_METRICS の部品のある複合の字形の原点に、`hb-shape` は部品の値を使う（Chrome は使わない）。部品の値と
-//!   同じときだけ受ける
+//! - USE_MY_METRICS の部品のある複合の字形の原点に、`hb-shape` は部品の値を使う（Chrome は使わない）。一時の書体ではこの印を消すので、
+//!   受ける違いはない
 //! - 箱の上の端・送り・原点は、別に書いた読みとも照らす。可変の書体は、軸の端と間でも
-//! - 縦の表が全部同じ書体（TTC の太さ違いでない写しなど）は 1 度だけ。輪郭の表がない書体（`hvgl` など）は数だけ出す
+//! - 値に効く表と 1 em の大きさが全部同じ書体（TTC の名前だけの違いなど）は 1 度だけ照らし、飛ばした数を出す。輪郭の表がない書体（`hvgl`
+//!   など）は、送りと `VORG` だけを照らす
+//! - 縦の表が壊れている書体があれば、誤り（手元にはない。壊れの見分け方を本体と別に書いた読みが両方とも誤れば、ここで見つかる）
 //!
 //! 結果は手元（`local/`）だけに置き、リポジトリに入れない。
 
@@ -29,7 +31,6 @@ use sumie_testkit::font_gen::naive_var::{Ask, Counts, VarFace};
 use sumie_testkit::font_gen::vert::{Units, VertFace, top_of};
 use sumie_testkit::font_gen::{FontBuilder, cmap, cmap12};
 
-use crate::check_variations::metrics_glyph;
 use crate::inject::face_count;
 use crate::oracle::{SYSTEM_FONT_DIRS, font_files};
 
@@ -38,6 +39,35 @@ const FIRST: u32 = 0xf_0000;
 const MOST: u16 = 65_534;
 /// 照らすときの文字の大きさと、書体の上と下の高さ（px）。
 const AT: (f64, [f64; 2]) = (100.0, [80.0, 20.0]);
+
+/// `glyf` の、複合の字形の部品の USE_MY_METRICS の印を全部消したもの。
+fn without_my_metrics(font: &FontRef<'_>) -> Option<Vec<u8>> {
+    let table = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).map(|d| d.as_bytes());
+    let (loca, mut glyf) = (table(b"loca")?, table(b"glyf")?.to_vec());
+    let long = font.head().ok()?.index_to_loc_format() != 0;
+    let word = |d: &[u8], at: usize| d.get(at..at + 2).map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])));
+    let at = |g: usize| match long {
+        true => Some(word(loca, 4 * g)? << 16 | word(loca, 4 * g + 2)?),
+        false => Some(word(loca, 2 * g)? * 2),
+    };
+    for g in 0..usize::from(font.maxp().ok()?.num_glyphs()) {
+        let Some((from, to)) = at(g).zip(at(g + 1)) else { continue };
+        if to <= from || word(&glyf, from).is_none_or(|n| n < 0x8000) {
+            continue;
+        }
+        let mut part = from + 10;
+        while let Some(flags) = word(&glyf, part) {
+            glyf[part] &= !2;
+            let numbers = if flags & 1 != 0 { 4 } else { 2 };
+            let matrix = if flags & 8 != 0 { 2 } else { 0 } + if flags & 0x40 != 0 { 4 } else { 0 };
+            part += 4 + numbers + matrix + if flags & 0x80 != 0 { 8 } else { 0 };
+            if flags & 0x20 == 0 {
+                break;
+            }
+        }
+    }
+    Some(glyf)
+}
 
 /// `hb-shape` の答え：字形の番号の順に、縦の送りと、原点の高さ。
 fn hb_shape(font: &FontRef<'_>, glyphs: u16) -> Result<Vec<(i32, i32)>, String> {
@@ -48,6 +78,9 @@ fn hb_shape(font: &FontRef<'_>, glyphs: u16) -> Result<Vec<(i32, i32)>, String> 
         if let Some(d) = font.table_data(Tag::new(tag)) {
             b = b.table(tag, d.as_bytes().to_vec());
         }
+    }
+    if let Some(glyf) = without_my_metrics(font) {
+        b = b.table(b"glyf", glyf);
     }
     if font.table_data(Tag::new(b"CFF ")).is_some() {
         b = b.version(b"OTTO");
@@ -87,13 +120,10 @@ struct Tally {
     glyphs: usize,
     /// 値の決まり方ごとの字形の数
     kinds: BTreeMap<&'static str, usize>,
-    /// 部品の余白を使う分だけ違った字形
-    part: usize,
     /// 点の箱の上の端が、頭の yMax と違う字形の数と、最大の差（1 em の比）。書体ごと
     taller: Vec<(String, usize, f64)>,
     /// 可変の書体の、軸の値の組と字形の数
     moved: (usize, usize),
-    broken: Vec<String>,
     wrong: Vec<String>,
 }
 
@@ -102,10 +132,8 @@ impl Tally {
         self.faces += o.faces;
         self.glyphs += o.glyphs;
         o.kinds.into_iter().for_each(|(k, n)| *self.kinds.entry(k).or_default() += n);
-        self.part += o.part;
         self.taller.extend(o.taller);
         self.moved = (self.moved.0 + o.moved.0, self.moved.1 + o.moved.1);
-        self.broken.extend(o.broken);
         self.wrong.extend(o.wrong);
     }
 }
@@ -118,6 +146,8 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
     let hb = hb_shape(&font, glyphs)?;
     let naive = VertFace::open(data, index).ok_or("別に書いた読みが開けない")?;
     let var = VarFace::open(data, index);
+    let has = |tag: &[u8; 4]| font.table_data(Tag::new(tag)).is_some();
+    let outlined = has(b"CFF ") || has(b"glyf") && has(b"loca");
     let source = FontSource { key: FontKey([0; 32]), data: data.clone() };
     let mut t = Tally { faces: 1, ..Tally::default() };
 
@@ -179,23 +209,17 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
         // `hb-shape`
         t.glyphs += 1;
         let Some(&(advance, origin)) = hb.get(usize::from(g)) else { return };
-        let (kind, own, mut same) = match units {
+        let (kind, own, same) = match units {
             Units::FromHeights => ("縦の表がない", None, true),
             Units::At(_, y) => ("VORG", Some(y), y == i64::from(origin)),
+            // 箱がないので、原点の比べようがない
+            Units::OverInk(..) if !outlined => ("輪郭の表も VORG もない（送りだけ）", None, true),
             Units::OverInk(_, bearing) => {
                 let y = bearing + i64::from(head_top(&font, g));
                 ("箱の上の端 ＋ 余白", Some(y), y == i64::from(origin))
             }
         };
         *t.kinds.entry(kind).or_default() += 1;
-        if let (Units::OverInk(..), false) = (units, same) {
-            let part = metrics_glyph(&font, g.into()).to_u32() as u16;
-            let whole = naive.units.get(usize::from(part));
-            let uses = matches!(whole, Some(Units::OverInk(_, b)) if b + i64::from(head_top(&font, part)) == i64::from(origin));
-            if part != g && uses {
-                (same, t.part) = (true, t.part + 1);
-            }
-        }
         let own_advance = match units {
             Units::FromHeights => None,
             Units::At(v, _) | Units::OverInk(v, _) => Some(v),
@@ -212,7 +236,7 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
         t.taller.push((format!("{name}#{index}"), taller.0, taller.1));
     }
     if let Some(tag) = broken {
-        t.broken.push(format!("{name}#{index}（{}）", String::from_utf8_lossy(&tag)));
+        t.wrong.push(format!("{name}#{index}：縦の表が壊れている（{}）", String::from_utf8_lossy(&tag)));
     }
     if out.check != Check::Ok {
         t.wrong.push(format!("{name}#{index}：{:?}", out.check));
@@ -222,16 +246,21 @@ fn check_face(name: &str, data: &Arc<Vec<u8>>, index: u32) -> Result<Tally, Stri
 
 pub fn run(args: &[String]) -> Result<(), String> {
     use crate::corpus::{arg, check_args, num_arg};
-    check_args(args, &["--fonts", "--filter", "--jobs", "--out"], &[], 0)?;
-    let mut files = match arg(args, "--fonts") {
-        None | Some("system") => font_files(&SYSTEM_FONT_DIRS.map(PathBuf::from)),
-        Some(d) if Path::new(d).is_dir() => font_files(&[PathBuf::from(d)]),
-        Some(d) => return Err(format!("--fonts は system かフォルダ（{d} がない）")),
+    check_args(args, &["--fonts", "--list", "--filter", "--jobs", "--out"], &[], 0)?;
+    let mut files = match (arg(args, "--list"), arg(args, "--fonts")) {
+        (Some(_), Some(_)) => return Err("--fonts と --list は一緒に使えない".into()),
+        (Some(list), None) => {
+            let text = std::fs::read_to_string(list).map_err(|e| format!("{list}：{e}"))?;
+            text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+        }
+        (None, None | Some("system")) => font_files(&SYSTEM_FONT_DIRS.map(PathBuf::from)),
+        (None, Some(d)) if Path::new(d).is_dir() => font_files(&[PathBuf::from(d)]),
+        (None, Some(d)) => return Err(format!("--fonts は system かフォルダ（{d} がない）")),
     };
     if let Some(part) = arg(args, "--filter") {
         files.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().contains(part)));
     }
-    let (mut work, mut none, mut others) = (Vec::new(), 0usize, Vec::new());
+    let (mut work, mut none, mut again) = (Vec::new(), 0usize, 0usize);
     for path in &files {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let data = Arc::new(std::fs::read(path).map_err(|e| format!("{name}：{e}"))?);
@@ -244,17 +273,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 none += 1;
                 continue;
             }
-            if at(b"glyf").or(at(b"CFF ")).is_none() {
-                others.push(format!("{name}#{index}"));
-                continue;
-            }
-            // 同じ表を指す書体は 1 度だけ
-            if seen.insert((vertical, [at(b"glyf"), at(b"CFF "), at(b"fvar"), at(b"gvar"), at(b"hmtx")])) {
+            // 値に効く表と数が全部同じ書体は 1 度だけ
+            let (Ok(head), Ok(maxp)) = (font.head(), font.maxp()) else { continue };
+            let numbers = (head.units_per_em(), head.index_to_loc_format(), maxp.num_glyphs());
+            let shapes = [b"glyf", b"loca", b"CFF ", b"fvar", b"avar", b"gvar", b"hmtx", b"hhea"].map(at);
+            if seen.insert((vertical, numbers, shapes)) {
                 work.push((name.clone(), data.clone(), index));
+            } else {
+                again += 1;
             }
         }
     }
-    println!("縦の表のない書体 {none}・輪郭が glyf でも CFF でもない書体 {}（どちらも照らさない）", others.len());
+    println!("縦の表のない書体 {none}・前の書体と表が全部同じ書体 {again}（どちらも照らさない）");
     let jobs = num_arg::<usize>(args, "--jobs", 4)?.max(1);
     let (next, results) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
@@ -276,12 +306,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     results.into_iter().for_each(|(_, one)| t.join(one));
     println!("書体 {}・字形 {}", t.faces, t.glyphs);
     t.kinds.iter().for_each(|(kind, n)| println!("{n:>9} {kind}"));
-    println!("{:>9} 部品の値を使う分だけ hb-shape と違う（USE_MY_METRICS）", t.part);
     let taller: Vec<_> = t.taller.iter().map(|(at, n, most)| format!("{at} {n}（最大 {most:.4} em）")).collect();
     let n: usize = t.taller.iter().map(|x| x.1).sum();
     println!("{n:>9} 点の箱の上の端が頭の yMax と違う：{}", taller.join("・"));
     println!("可変の書体の軸の値の組 {}・字形 {}（別に書いた読みとだけ照らす）", t.moved.0, t.moved.1);
-    println!("壊れた縦の表のある書体 {}：{}", t.broken.len(), t.broken.join("・"));
     println!("違い {}", t.wrong.len());
     t.wrong.iter().take(10).for_each(|w| println!("  {w}"));
     if let Some(out) = arg(args, "--out") {
