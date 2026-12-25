@@ -190,6 +190,14 @@ test = false
 doc = false
 bench = false
 
+# V1（縦書きの送りと原点）
+[[bin]]
+name = "font_vert"
+path = "fuzz_targets/font_vert.rs"
+test = false
+doc = false
+bench = false
+
 # H（組版の全体）
 [[bin]]
 name = "shape_item"
