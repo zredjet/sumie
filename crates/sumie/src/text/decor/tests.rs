@@ -464,10 +464,17 @@ fn waves_cover_the_line() {
         assert_eq!([a.y, b.y, c.y, d.y], [v.y, v.y + v.amp, v.y - v.amp, v.y]);
         assert_eq!((a.x, d.x), (v.cubic(0)[3].x, v.cubic(2)[0].x));
         assert!((b.x - a.x - v.half).abs() < 1e-9 && b.x == c.x);
-        // 覆う矩形は、曲線のいちばん遠い所に、線の太さの半分と 1 px を足したもの
-        let top = (0..=4000).map(|k| cubic_at(a, b, c, d, f64::from(k) / 4000.0).y).fold(0.0, |m: f64, y| m.max(y));
+        // 切る升は、寄せる前の中心（40 ＋ 線の上の端 1 ＋ ずれ）のまわりで、曲線のいちばん遠い所に太さの半分を足したものを、整数に広げた範囲
+        let far =
+            (0..=4000).map(|k| cubic_at(a, b, c, d, f64::from(k) / 4000.0).y - v.y).fold(0.0, |m: f64, y| m.max(y));
         let area = Shape::Wave(v).area();
-        assert!((area.y1 - 1.0 - v.t / 2.0 - top).abs() < 1e-4 * v.amp && (area.x0, area.x1) == (v.from, v.to));
+        assert_eq!((area.x0, area.x1, area.y0, area.y1), (v.from, v.to, v.top, v.bottom));
+        let (up, down) = (v.y - 0.5 - v.top, v.bottom - v.y + 0.5);
+        let reach = far + if w.zero { 0.0 } else { v.t / 2.0 };
+        assert!(
+            up.fract() == 0.0 && down == up + 1.0 && up + 0.5 >= reach - 1e-4 && up + 0.5 < reach + 1.0 + 1e-4,
+            "{v:?}"
+        );
     }
 }
 

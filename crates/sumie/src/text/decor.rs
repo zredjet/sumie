@@ -268,11 +268,13 @@ impl Dashes {
     }
 }
 
-/// 波。`from` から `to` までの縦の帯で切る。
+/// 波。`from`・`to` と `top`・`bottom` の矩形で切る。上下の端は画素に寄せない（Chrome と同じに、寄せた波の上下の端の行が薄くなる）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Wave {
     pub(crate) from: f64,
     pub(crate) to: f64,
+    pub(crate) top: f64,
+    pub(crate) bottom: f64,
     /// 1 つ目の周期の頭と、中心の高さ
     pub(crate) head: f64,
     pub(crate) y: f64,
@@ -324,10 +326,7 @@ impl Shape {
                 let (r, cap) = (d.t / 2.0, if d.round { d.t / 2.0 } else { 0.0 });
                 around(d.from - cap - 1.0, d.to + cap + 1.0, d.y - r, d.y + r)
             }
-            Shape::Wave(w) => {
-                let r = w.amp * SWING + w.t / 2.0;
-                around(w.from, w.to, w.y - r, w.y + r)
-            }
+            Shape::Wave(w) => Rect { x0: w.from, y0: w.top, x1: w.to, y1: w.bottom },
         }
     }
 }
@@ -352,7 +351,7 @@ impl Line {
         match self.style {
             LineStyle::Solid => Shape::Bars(Bars { from: x, to: x + len, top, t, second: None }),
             LineStyle::Double => Shape::Bars(Bars { from: x, to: x + len, top, t, second: Some(top + self.step) }),
-            LineStyle::Wavy => Shape::Wave(self.wave(x, x + len, top + self.step, run)),
+            LineStyle::Wavy => Shape::Wave(self.wave(x, x + len, top + self.step, self.reach(y), run)),
             LineStyle::Dotted | LineStyle::Dashed => {
                 let lead = bounded(run.lead);
                 let start = (x - lead).trunc();
@@ -427,8 +426,8 @@ impl Line {
         Dashes { to: from + room, period: room / n, count: (n + 1.0) as u64, ..one }
     }
 
-    /// 波（`x` から `to` まで。`mid` は、寄せる前の中心）。
-    fn wave(&self, x: f64, to: f64, mid: f64, run: &Run) -> Wave {
+    /// 波（`x` から `to` まで。`mid` は寄せる前の中心、`reach` はそのまわりの升の上下の端）。
+    fn wave(&self, x: f64, to: f64, mid: f64, reach: (f64, f64), run: &Run) -> Wave {
         let base = math::max(self.weight.t, 1.0);
         let half = (2.0 * base + 1.0).floor() + 0.5;
         let amp = (3.0 * base + 1.0).floor() + 0.5;
@@ -444,7 +443,8 @@ impl Line {
         let first = ((x - t - head) / (2.0 * half)).floor();
         let last = ((to + t - head) / (2.0 * half)).ceil();
         let count = math::max(last - first, 0.0) as u64;
-        Wave { from: x, to, head: head + first * 2.0 * half, y: y + 0.5, t, half, amp, count }
+        let (top, bottom) = reach;
+        Wave { from: x, to, top, bottom, head: head + first * 2.0 * half, y: y + 0.5, t, half, amp, count }
     }
 
     /// 途切れを見る帯の、縮める前の上下の端（文字の座標）。`y` は 1/64 px の升に載ったベースライン。
