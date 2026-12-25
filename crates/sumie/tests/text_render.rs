@@ -339,6 +339,16 @@ fn places_are_rounded_before_they_are_cut() {
     assert!(off[0] <= 1 && off[1] > 8, "{off:?}");
 }
 
+/// 左の端から遠い字も、かけらの始まりを 1/64 px に切り捨ててから寄せる：1145.89 は 1145.875 になり、0.24 の移動を足しても 1146.125 の
+/// 境に届かない。
+#[test]
+fn far_places_are_cut_too() {
+    let f = noto();
+    let far = draw(&f, "<g transform=\"translate(-1099.76)\"><text x=\"1145.89\" y=\"90\">g</text></g>");
+    let of = |x: f64| draw(&f, &at(x, 90.0, ""));
+    assert!(far == of(46.0) && far != of(46.25));
+}
+
 /// 続く節の見た目（変形の線形の部分・線の太さ・角・端・破線）が違えば、同じ字でも型を使い回さない：2 つの文字の絵は、1 つずつ描いた
 /// 絵の上下に等しい。
 #[test]
@@ -649,6 +659,14 @@ fn tiles_cover_every_letter() {
     );
     let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
     assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
+    // 後の字が左に来ても
+    let (both, right, left) = (
+        of("font-size=\"300\" x=\"20 -30\">ll"),
+        of("font-size=\"300\" x=\"20\">l"),
+        of("font-size=\"300\" x=\"-30\">l"),
+    );
+    let sum: Vec<u8> = left.iter().zip(&right).map(|(&a, &b)| a.max(b)).collect();
+    assert!(both == sum && ink(&left) > 100.0 && ink(&right) > 100.0);
 }
 
 /// 斜めに縮む filter（いちばん縮む向きが 0.8 倍を下回る）の最後の写しは、中身の箱で縁を切る：四角い字（Noto Sans の「l」）は、同じ形の
@@ -751,6 +769,97 @@ fn thin_and_bold_strokes_reach_in_from_outside() {
         assert!(ink(&a) > 1.0, "{look}：{}", ink(&a));
         // 細い線の濃さは、座標の丸めで 1 だけ違いうる
         assert!(most(&a, &b) <= 1, "{look}：{}", most(&a, &b));
+    }
+}
+
+/// 輪郭の箱がキャンバスの外にある字も、太字の縁・とがった先・傾きと回転で入ってくる分を描く：整数の画素だけずらして中に入れた絵の
+/// 切り出しと同じ。
+#[test]
+fn bold_and_slanted_letters_reach_in_from_outside() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fonts/resvg/");
+    let f =
+        font_set(&["NotoSans-Regular", "Yellowtail-Regular"].map(|n| std::fs::read(format!("{dir}{n}.ttf")).unwrap()));
+    for (text, (dx, dy)) in [
+        // 寄せる字の、太字の塗りの縁
+        ("<text x=\"0\" y=\"-1.65\" font-size=\"240\" font-weight=\"700\">H</text>", (0, 80)),
+        // 寄せる太字の線の、限りの大きいとがった先
+        (
+            "<text x=\"-130.2\" y=\"176.9\" font-family=\"Yellowtail\" font-size=\"120\" font-weight=\"700\" fill=\"none\" \
+             stroke=\"#000\" stroke-miterlimit=\"30\">F</text>",
+            (80, 0),
+        ),
+    ] {
+        let outside = planned(&f, text).1;
+        let inside = planned(&f, &format!("<g transform=\"translate({dx} {dy})\">{text}</g>")).1;
+        let (w, h) = (SIDE - dx, SIDE - dy);
+        let (a, b) = (region(&outside, 0, 0, w, h), region(&inside, dx, dy, w, h));
+        assert!(ink(&a) > 0.05, "{text}：{}", ink(&a));
+        assert!(most(&a, &b) <= 1, "{text}：{}", most(&a, &b));
+    }
+}
+
+/// 回した大きな斜体（寄せない字）は、傾けてから回す：傾き 1/4 の変形を書いた立体と同じ絵。
+#[test]
+fn large_italics_slant_before_they_turn() {
+    let f = noto();
+    let of = |turn: &str, rest: &str| {
+        let text = format!("<text font-size=\"300\" {rest}>H</text>");
+        draw(&f, &format!("<g transform=\"rotate(20 80 80) translate(20 150) {turn}\">{text}</g>"))
+    };
+    let (italic, skewed, plain) = (of("", "font-style=\"italic\""), of("matrix(1 0 -.25 1 0 0)", ""), of("", ""));
+    assert!(most(&italic, &skewed) <= 2 && most(&italic, &plain) > 200, "{}", most(&italic, &skewed));
+}
+
+/// 塗りの全部のあとに線の全部を描く順は、寄せない字が混じっても守る：太すぎて寄せない線は、寄せる塗りをすべて覆う。
+#[test]
+fn huge_strokes_cover_every_fill() {
+    let f = noto();
+    for width in ["65000", "66000", "70000", "200000"] {
+        let p = draw(&f, &format!("<text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"{width}\">HagM</text>"));
+        assert!(p.as_chunks::<4>().0.iter().all(|c| *c == [255, 0, 0, 255]), "{width}");
+    }
+}
+
+/// 破線の長さを、書いた要素の縦書きの向きで解いた文字と、横書きの向きで解いた文字とで、型を使い回さない（`vi` は、縦書きならキャンバスの
+/// 高さで決まる）。
+#[test]
+fn dashes_solved_in_vertical_text_are_not_shared() {
+    let f = noto();
+    let of = |parts: &str| {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"60\" fill=\"none\" stroke=\"#000\" \
+             stroke-width=\"2\">{parts}</svg>"
+        );
+        let doc =
+            sumie::parse(svg.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
+        let tree = doc.build(&Resources::with_fonts(&f), &Never).unwrap();
+        region(&tree.plan(&RenderOptions::DEFAULT, &Never).unwrap(), 0, 0, 200, 60)
+    };
+    let a = "<text x=\"5\" y=\"40\" style=\"stroke-dasharray:3vi 2vi\">HH</text>";
+    let b = "<g style=\"writing-mode:vertical-rl;stroke-dasharray:3vi 2vi\"><text x=\"105\" y=\"40\" \
+             style=\"writing-mode:horizontal-tb\">HH</text></g>";
+    let [both, a, b] = [format!("{a}{b}"), a.to_owned(), b.to_owned()].map(|p| of(&p));
+    let sum: Vec<u8> = a.iter().zip(&b).map(|(&a, &b)| a.max(b)).collect();
+    assert!(both == sum && ink(&a) > 50.0 && ink(&b) > 50.0);
+    // 破線の刻みは違う
+    assert!((0..60).any(|y| (0..90).any(|x| a[(y * 200 + x) * 4 + 3] != b[(y * 200 + x + 100) * 4 + 3])));
+}
+
+/// 作った型の箱が 65,536 画素を超える線は寄せない（字の原点をずらしただけ縁が動く）。超えなければ寄せる。
+#[test]
+fn oversized_strokes_are_not_snapped() {
+    let f = noto();
+    for (width, snapped) in [(130_000.0, false), (65_600.0, false), (65_300.0, true)] {
+        let of = |x: f64| {
+            let x = x + width / 2.0;
+            draw(
+                &f,
+                &format!("<text x=\"{x}\" y=\"60\" fill=\"none\" stroke=\"red\" stroke-width=\"{width}\">l</text>"),
+            )
+        };
+        let (a, b) = (of(50.02), of(50.1));
+        assert!(ink(&a) > 1_000.0 && ink(&a) < 24_000.0, "{width}：{}", ink(&a));
+        assert_eq!(a == b, snapped, "{width}");
     }
 }
 
