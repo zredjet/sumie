@@ -68,6 +68,7 @@ fn show(t: &Tables<'_>, first: u32) -> String {
                     S_NOT => format!(":not({})", show(t, x.list)),
                     S_IS => format!(":is({})", show(t, x.list)),
                     S_NEVER => ":never".into(),
+                    S_SCOPE => ":scope".into(),
                     k => format!(":k{k}"),
                 });
                 sp = x.next;
@@ -80,8 +81,13 @@ fn show(t: &Tables<'_>, first: u32) -> String {
 }
 
 fn parse_full(src: &str, ns: &[(&str, &str)]) -> Option<(String, bool)> {
+    parse_within(src, Within::TOP, ns)
+}
+
+fn parse_within(src: &str, within: Within, ns: &[(&str, &str)]) -> Option<(String, bool)> {
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut t = Tables::new(&budget);
+    push_scope_compound(&mut t).unwrap();
     let mut names: MVec<'_, u8> = MVec::new(&budget);
     let mut decls: MVec<'_, NsDecl> = MVec::new(&budget);
     // 接頭辞の順に、同じ接頭辞は後の宣言（規則の並びが並べるのと同じ形）
@@ -96,7 +102,7 @@ fn parse_full(src: &str, ns: &[(&str, &str)]) -> Option<(String, bool)> {
     }
     let table = NsTable { decls: decls.as_slice(), tail: &[], names: names.as_slice() };
     let s = src.as_bytes();
-    let p = parse_selector_list(s, Span::new(0, s.len()), Within::TOP, table, &mut t, &budget).unwrap()?;
+    let p = parse_selector_list(s, Span::new(0, s.len()), within, table, &mut t, &budget).unwrap()?;
     assert!(budget.max_spend() < crate::budget::CANCEL_INTERVAL);
     Some((if p.first == NONE { String::new() } else { show(&t, p.first) }, p.unsupported))
 }
@@ -128,6 +134,39 @@ fn simple_selectors_and_combinators() {
         format!("rect:first-child:last-child:root@{}", sp(0, 3, 1))
     );
     assert_eq!(parse(".\\61 b").unwrap(), format!(".ab@{}", sp(0, 1, 0)));
+}
+
+/// `@scope` の中：`:scope`・`&` を書いていないか、結合子で始まる選択子は `:where(:scope)` を頭に付ける。
+#[test]
+fn selectors_within_a_scope() {
+    let scoped = |src: &str| parse_within(src, Within::scope(0), &[]).map(|x| x.0);
+    let is = |src: &str, want: &str, spec: u32| assert_eq!(scoped(src), Some(format!("{want}@{spec}")), "{src}");
+    is("rect", ":scope rect", sp(0, 0, 1));
+    is("g rect", ":scope g rect", sp(0, 0, 2));
+    is(":scope", ":scope", sp(0, 1, 0));
+    is("&", ":scope", 0);
+    is("g:scope + .a", "g:scope + .a", sp(0, 2, 1));
+    is(".a &", ".a :scope", sp(0, 1, 0));
+    is("> .a", ":scope > .a", sp(0, 1, 0));
+    is("~ :scope", ":scope ~ :scope", sp(0, 1, 0));
+    is("g&&", "g:scope:scope", sp(0, 0, 1));
+    is("rect:not(:scope)", &format!("rect:not(:scope@{})", sp(0, 1, 0)), sp(0, 1, 1));
+    is("rect:where(.a, &)", &format!("rect:is(.a@{}, :scope@0)", sp(0, 1, 0)), sp(0, 0, 1));
+    is("rect:is(.a)", &format!(":scope rect:is(.a@{})", sp(0, 1, 0)), sp(0, 1, 1));
+    // 並びの選択子ごと
+    assert_eq!(scoped("&, g, + g").unwrap(), ":scope@0, :scope g@1, :scope + g@1");
+    for bad in ["", "&g", ">", "> > g", "g >", "rect:not(> g)", "g, !"] {
+        assert_eq!(scoped(bad), None, "{bad}");
+    }
+    // 既定の名前空間は、頭に付ける複合には効かない
+    let x = parse_within("*|a, .b", Within::scope(0), &[("", "urn:x")]).unwrap().0;
+    assert!(x.starts_with(":scope "), "{x}");
+    // 前置きは擬似要素を受けない
+    assert!(parse_within("g::before", Within::scope(0), &[]).is_some());
+    assert_eq!(parse_within("g::before", Within::scope(0).prelude(), &[]), None);
+    assert_eq!(parse_within("> g", Within::TOP.prelude(), &[]), None);
+    // 範囲の外の `&` は文書の根
+    assert_eq!(parse("& g").unwrap(), ":root g@1");
 }
 
 #[test]

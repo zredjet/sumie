@@ -290,6 +290,10 @@
 "var(--a,"
 "--a:"
 "revert-layer"
+"@scope("
+"@scope{"
+")to("
+":scope"
 # attr()・env()（M7 の単位 A）
 "attr("
 "attr(x"

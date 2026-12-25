@@ -28,6 +28,8 @@ fn counts_bytes(c: &SheetCounts) -> u64 {
         m(c.ns, size_of::<NsDecl>()),
         c.ns_names,
         m(c.notes, size_of::<Note>()),
+        m(c.registered, size_of::<Registered>()),
+        m(c.regions, size_of::<Region>()),
     ]
     .iter()
     .sum()
@@ -107,6 +109,53 @@ fn rules_and_declarations() {
     assert_eq!(r[1].0, "g");
     assert_eq!(sh.rules.as_slice().iter().map(|r| r.order).collect::<Vec<_>>(), [0, 1]);
     assert_eq!(r[0].3, u32::MAX);
+}
+
+/// 範囲の表：（外の範囲、根の選択子の規則、限りの規則、中の規則の範囲）と、警告の数。
+fn regions(css: &str) -> (Vec<(u32, u32, u32, u32, u32)>, usize) {
+    let sh = sheet(&[(css, None)]);
+    let all = sh.rules.len() as u32;
+    for r in sh.regions.as_slice() {
+        assert!(r.rules.start <= r.rules.end && r.rules.end <= all, "{css}");
+        assert!(r.compounds.start <= r.compounds.end && r.compounds.end as usize <= sh.compounds.len(), "{css}");
+        // 中の規則の右端の複合は、範囲の複合の中にある
+        for x in &sh.rules.as_slice()[r.rules.start as usize..r.rules.end as usize] {
+            let subject = sh.selectors.as_slice().get(x.selector as usize).map(|s| s.subject);
+            assert!(subject.is_none_or(|s| (r.compounds.start..r.compounds.end).contains(&s)), "{css}");
+        }
+    }
+    let rows = sh.regions.as_slice().iter().map(|r| (r.parent, r.start, r.limit, r.rules.start, r.rules.end)).collect();
+    (rows, sh.notes.len())
+}
+
+/// 範囲は、規則の番号の範囲で中の規則を持つ。閉じ方・入れ子・裸の宣言・壊れた前置きのどれでも、範囲の終わりを書く。
+#[test]
+fn scopes_hold_their_rules() {
+    let n = NONE;
+    let cases: &[(&str, &[(u32, u32, u32, u32, u32)], usize)] = &[
+        ("@scope (g) { a {} b {} } c {}", &[(n, 0, n, 1, 3)], 0),
+        ("@scope (g) to (h) { a {} } c {}", &[(n, 0, 1, 1, 3)], 0),
+        ("@scope { a {} }", &[(n, n, n, 0, 1)], 0),
+        ("@scope to (h) { }", &[(n, n, 0, 0, 1)], 0),
+        ("@scope (g) { @scope (h) { a {} } b {} }", &[(n, 0, n, 1, 4), (0, 1, n, 2, 3)], 0),
+        ("@scope (g) { @media all { a {} @layer x { b {} } } } c {}", &[(n, 0, n, 1, 3)], 0),
+        // 裸の宣言は、続くものごとに 1 つの規則
+        ("@scope (g) { x:1; y:2; a {} z:3 } c {}", &[(n, 0, n, 1, 4)], 0),
+        ("@scope (g) { x:1", &[(n, 0, n, 1, 2)], 0),
+        ("@scope (g) { a {", &[(n, 0, n, 1, 2)], 0),
+        ("@scope (g) { @media all { a {}", &[(n, 0, n, 1, 2)], 0),
+        // 当てない選択子：根では残りだけ、限りでは範囲ごと（根の選択子を空にする）
+        ("@scope (g, :has(a)) { a {} }", &[(n, 0, n, 1, 2)], 1),
+        ("@scope to (:has(a)) { a {} }", &[(n, 0, 1, 1, 3)], 1),
+        // 壊れた前置きは塊ごと飛ばす
+        ("@scope (!) { a {} } b {}", &[], 1),
+        ("@scope (g) to { a {} } b {}", &[], 1),
+        ("@scope (g)(h) { a {} } b {}", &[], 1),
+        ("@scope (g);", &[], 1),
+    ];
+    for (css, want, notes) in cases {
+        assert_eq!(regions(css), (want.to_vec(), *notes), "{css}");
+    }
 }
 
 #[test]

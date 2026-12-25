@@ -1,0 +1,1 @@
+@scope (#g) to (:scope > g) { rect { fill: lime } fill: teal; :scope > rect { stroke: red } & { opacity: .5 } } @scope { g { @layer a { x } } > g { fill: red } } @scope (g) { @scope (> g, .a:not(:scope)) to (+ g, .c) { * + * { fill: blue } ~ g { stroke: lime !important } } @media all { path { fill: red } } } @scope (svg:has(g)) to (:has(.c)) { * { fill: red } } @scope to .x { }

@@ -405,8 +405,11 @@ pub(crate) struct Matcher<'a, 'b> {
     subjects: MVec<'b, Subject>,
     subj_start: MVec<'b, u32>,
     words: usize,
-    /// 照らす複合の最初の番号（旗はここからの位置で引く）
+    /// 照らす複合の最初の番号
     base: usize,
+    /// 複合（`base` からの位置）ごとの旗の位置（範囲の規則を照らすときだけ。生きている複合だけに詰める。空なら `base` からの
+    /// 位置がそのまま旗の位置）
+    dense: MVec<'b, u32>,
     /// 範囲の規則を照らすとき、範囲の根の外の要素の旗が要るか・後ろの兄弟の結合子があるか
     pub(crate) outside: bool,
     pub(crate) siblings: bool,
@@ -455,6 +458,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
             subj_start: MVec::new(budget),
             words: 0,
             base: part.compounds.0,
+            dense: MVec::new(budget),
             outside: false,
             siblings: false,
             range_seen: MVec::new(budget),
@@ -468,7 +472,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
         let base = part.compounds.0;
         let comps = sheet.compounds.as_slice().get(base..part.compounds.1).unwrap_or(&[]);
         let ncomp = comps.len();
-        let words = ncomp.saturating_add(63).checked_div(64).unwrap_or(0);
+        let mut bits = ncomp;
         let mut u = match part.region {
             Some((_, _, u)) => u,
             None => uses(sheet, budget)?,
@@ -482,6 +486,15 @@ impl<'a, 'b> Matcher<'a, 'b> {
         if part.region.is_some() {
             (m.outside, m.siblings) = looks_outside(sheet, comps, base, live.as_slice(), budget)?;
             m.outside |= u.lang;
+            m.dense.resize_to(ncomp, NONE)?;
+            bits = 0;
+            for (d, &x) in m.dense.as_mut_slice().iter_mut().zip(live.as_slice()) {
+                budget.spend(cost::OP_STEP)?;
+                if x == 1 {
+                    *d = bits as u32;
+                    bits = bits.saturating_add(1);
+                }
+            }
         }
         // 複合の鍵
         let mut keyed: MVec<'_, KeyEntry> = MVec::new(budget);
@@ -574,10 +587,15 @@ impl<'a, 'b> Matcher<'a, 'b> {
         m.keyless = keyless;
         m.subjects = subjects;
         m.subj_start = subj_start;
-        m.words = words;
+        m.words = bits.saturating_add(63).checked_div(64).unwrap_or(0);
         m.range_seen = MVec::with_capacity(budget, m.keyed.len())?;
         m.range_seen.resize_to(m.keyed.len(), u64::MAX)?;
         Ok(m)
+    }
+
+    /// 照らす規則がないか（範囲の規則を照らすときだけ）。
+    pub(crate) fn idle(&self) -> bool {
+        self.words == 0
     }
 
     /// 範囲の中で照らす節を、印のある節だけにする。
@@ -663,6 +681,7 @@ impl<'a, 'b> Matcher<'a, 'b> {
             sib_base: range.lo as u32,
             anchor: NONE,
             base: self.base,
+            dense: self.dense.as_slice(),
             budget,
         };
         Ok(Walk {
@@ -673,7 +692,6 @@ impl<'a, 'b> Matcher<'a, 'b> {
             subjects: self.subjects.as_slice(),
             subj_start: self.subj_start.as_slice(),
             words,
-            base: self.base,
             runs: &mut self.runs,
             range_seen: &mut self.range_seen,
             scoped: range.scoped,
@@ -744,7 +762,6 @@ pub(crate) struct Walk<'m, 'a, 'b> {
     subjects: &'m [Subject],
     subj_start: &'m [u32],
     words: usize,
-    base: usize,
     runs: &'m mut u32,
     range_seen: &'m mut MVec<'b, u64>,
     scoped: bool,
@@ -786,7 +803,7 @@ impl Walk<'_, '_, '_> {
     /// 要素 `e` に進み、旗を決める。`e` の親か、親の前の子、前の兄弟の中に続けて呼ぶ（行きがけの順。部分木は飛ばしてよい）。
     pub(crate) fn enter(&mut self, e: u32, n: &Node) -> Result<(), Error> {
         let (doc, input, sheet, budget) = (self.ctx.doc, self.ctx.input, self.ctx.sheet, self.ctx.budget);
-        let (u, words, scoped, base) = (self.u, self.words, self.scoped, self.base);
+        let (u, words, scoped) = (self.u, self.words, self.scoped);
         while self.path.last().is_some_and(|&t| t != n.parent) {
             budget.spend(1)?;
             self.path.pop();
@@ -820,7 +837,7 @@ impl Walk<'_, '_, '_> {
             let prev_ok = if c.prev == NONE {
                 true
             } else {
-                let p = (c.prev as usize).saturating_sub(base);
+                let p = self.ctx.slot(c.prev);
                 let get = |v: &MVec<'_, u64>, base: usize| bit(v.as_slice(), base, p);
                 match c.comb {
                     COMB_DESC => d > 0 && get(&self.anc, prow),
@@ -830,7 +847,7 @@ impl Walk<'_, '_, '_> {
                     _ => false,
                 }
             };
-            let (wi, m) = word_bit((k as usize).saturating_sub(base));
+            let (wi, m) = word_bit(self.ctx.slot(k));
             if prev_ok && let Some(w) = self.newm.as_mut_slice().get_mut(wi) {
                 *w |= m;
             }
@@ -955,10 +972,10 @@ impl Walk<'_, '_, '_> {
         self.hits.clear();
         for &k in self.cands.as_slice() {
             budget.spend(cost::OP_STEP)?;
-            let k = (k as usize).saturating_sub(self.base);
-            if !bit(self.newm.as_slice(), 0, k) {
+            if !bit(self.newm.as_slice(), 0, self.ctx.slot(k)) {
                 continue;
             }
+            let k = (k as usize).saturating_sub(self.ctx.base);
             let lo = self.subj_start.get(k).copied().unwrap_or(0) as usize;
             let hi = self.subj_start.get(k.saturating_add(1)).copied().unwrap_or(0) as usize;
             for x in self.subjects.get(lo..hi).unwrap_or(&[]) {
@@ -1223,12 +1240,19 @@ struct Ctx<'m, 'a, 'b> {
     sib_base: u32,
     /// `:scope` に当たる `@scope` の範囲の根（なければ NONE）
     anchor: u32,
-    /// 旗の最初の複合の番号
+    /// 照らす複合の最初の番号と、旗の位置（[`Matcher::dense`]）
     base: usize,
+    dense: &'m [u32],
     budget: &'b Budget<'b>,
 }
 
 impl Ctx<'_, '_, '_> {
+    /// 複合 `k` の旗の位置（照らさない複合は、立つことのない位置）。
+    fn slot(&self, k: u32) -> usize {
+        let at = (k as usize).wrapping_sub(self.base);
+        if self.dense.is_empty() { at } else { self.dense.get(at).map_or(usize::MAX, |&x| x as usize) }
+    }
+
     /// 複合の単純な選択子がすべて当たるか（`first` から `next` でたどる。単純な選択子ごとに払う）。
     fn compound(&self, e: u32, n: &Node, first: u32, info: &Elem, newm: &[u64]) -> Result<bool, Error> {
         let mut sp = first;
@@ -1302,7 +1326,7 @@ impl Ctx<'_, '_, '_> {
                 while sel != NONE {
                     self.budget.spend(cost::OP_STEP)?;
                     let Some(x) = self.sheet.selectors.as_slice().get(sel as usize) else { break };
-                    if bit(newm, 0, (x.subject as usize).saturating_sub(self.base)) {
+                    if bit(newm, 0, self.slot(x.subject)) {
                         any = true;
                         break;
                     }

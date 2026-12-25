@@ -106,7 +106,7 @@ pub(crate) struct Region {
     pub(crate) owner: u32,
     /// この範囲の規則（限りの規則と、中の範囲の規則を含む）の番号の範囲
     pub(crate) rules: Span,
-    /// それらの規則の複合の番号の範囲
+    /// それらの規則の複合の番号の範囲（最初は `:where(:scope)` の複合）
     pub(crate) compounds: Span,
 }
 
@@ -808,8 +808,7 @@ impl<'b> Ctx<'_, '_, 'b> {
                 return Ok((false, false));
             }
         }
-        let within = if blk.region == NONE { Within::TOP } else { Within::SCOPE };
-        let Some(parsed) = self.selectors(prelude, within)? else {
+        let Some(parsed) = self.selectors(prelude, self.within(blk))? else {
             self.note(WarningKind::InvalidSelector)?;
             self.skip_block(lex)?;
             return Ok((false, false));
@@ -833,6 +832,11 @@ impl<'b> Ctx<'_, '_, 'b> {
         })?;
         self.push_rule(parsed.first, d0, blk)?;
         Ok((false, true))
+    }
+
+    /// 塊の中の選択子を書いた所。
+    fn within(&self, blk: Block) -> Within {
+        self.regions.get(blk.region as usize).map_or(Within::TOP, |r| Within::scope(r.compounds.start))
     }
 
     /// 選択子の並び `range` をこの `<style>` の名前空間で読む（壊れていれば None）。
@@ -862,16 +866,16 @@ impl<'b> Ctx<'_, '_, 'b> {
     /// ない）。当てない選択子（`:has()` など）は、根の並びでは捨て、限りの並びにあれば範囲ごと当てない（当てすぎない）。
     fn region(&mut self, prelude: Span, blk: Block) -> Result<Option<u32>, Error> {
         let Some((start, limit)) = scope_prelude(self.s, prelude, self.budget)? else { return Ok(None) };
-        let outer = if blk.region == NONE { Within::TOP } else { Within::SCOPE };
+        let outer = self.within(blk);
         let mut roots = None;
         if let Some(range) = start {
             let Some(p) = self.selectors(range, outer.prelude())? else { return Ok(None) };
             roots = Some(p);
         }
-        let from = self.tables.compounds.len();
+        let from = push_scope_compound(self.tables)?;
         let mut limits = None;
         if let Some(range) = limit {
-            let Some(p) = self.selectors(range, Within::SCOPE.prelude())? else { return Ok(None) };
+            let Some(p) = self.selectors(range, Within::scope(from).prelude())? else { return Ok(None) };
             limits = Some(p);
         }
         if roots.is_some_and(|p| p.unsupported) || limits.is_some_and(|p| p.unsupported) {
@@ -898,7 +902,7 @@ impl<'b> Ctx<'_, '_, 'b> {
             limit,
             owner: self.owner,
             rules: Span::new(rules, rules),
-            compounds: Span::new(from, from),
+            compounds: Span { start: from, end: from },
         })?;
         Ok(Some(id))
     }
@@ -937,7 +941,7 @@ impl<'b> Ctx<'_, '_, 'b> {
     /// 続いていた裸の宣言を `:where(:scope)` の規則にする。
     fn end_bare(&mut self, blk: Block) -> Result<(), Error> {
         let Some(d0) = self.bare.take() else { return Ok(()) };
-        let subject = push_scope_compound(self.tables)?;
+        let subject = self.regions.get(blk.region as usize).map_or(NONE, |r| r.compounds.start);
         let id = self.tables.selectors.len() as u32;
         self.tables.selectors.push(Selector { subject, next: NONE, spec: 0, pad: 0 })?;
         self.push_rule(id, d0, blk)?;

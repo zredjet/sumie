@@ -193,6 +193,10 @@ fn long_selectors_on_a_small_stack() {
         format!("{}rect{{fill:red}}{}", "g{".repeat(n), "}".repeat(n)),
         format!("@media {}screen{} {{rect{{fill:red}}}}", "(".repeat(n), ")".repeat(n)),
         format!("@supports {}(fill:red){} {{rect{{fill:red}}}}", "not (".repeat(10_000), ")".repeat(10_000)),
+        format!("{}rect{{fill:red}}{}", "@scope(g){".repeat(10_000), "}".repeat(10_000)),
+        format!("{}fill:red{}", "@scope{".repeat(n), "}".repeat(n)),
+        format!("@scope({}g){{rect{{fill:red}}}}", "g ".repeat(n)),
+        format!("@scope(g)to{}g{}{{rect{{fill:red}}}}", "(".repeat(n), ")".repeat(n)),
     ];
     for css in cases {
         let head: String = css.chars().take(40).collect();

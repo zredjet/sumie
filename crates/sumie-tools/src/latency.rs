@@ -59,6 +59,27 @@ fn cases(scale: usize) -> Vec<(&'static str, Vec<u8>)> {
         doc(&format!("@layer {};", (0..n(100_000)).map(|i| format!("l{i}")).collect::<Vec<_>>().join(",")), ""),
     ));
     out.push((
+        "@scope の入れ子 × 深い入れ子",
+        doc(
+            &format!("{}*{{fill:red}}{}", "@scope(g){".repeat(n(2_000)), "}".repeat(n(2_000))),
+            &format!("{}{}", "<g>".repeat(100), "</g>".repeat(100)),
+        ),
+    ));
+    out.push(("@scope の規則 × 要素", {
+        let css: String = (0..n(20_000)).map(|i| format!(".c{i}{{fill:red}}")).collect();
+        let body: String = (0..n(20_000)).map(|i| format!("<g class=\"c{i}\"/>")).collect();
+        doc(&format!("@scope{{{css}}}"), &body)
+    }));
+    out.push(("@scope の並び", doc(&"@scope(.z){*{fill:red}}".repeat(n(40_000)), "<g/>")));
+    out.push((
+        "@scope の根の前の兄弟",
+        doc("@scope(.a){.a ~ :scope{fill:red}}", &"<g class=\"a\"/>".repeat(n(3_000))),
+    ));
+    out.push((
+        "@scope のどの段も根",
+        doc("@scope(g){*{fill:red}}", &format!("{}{}", "<g>".repeat(1000), "</g>".repeat(1000))),
+    ));
+    out.push((
         "多くの @namespace",
         doc(&(0..n(20_000)).map(|i| format!("@namespace p{i} url(urn:{i});")).collect::<String>(), ""),
     ));

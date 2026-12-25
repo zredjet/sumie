@@ -603,6 +603,44 @@ fn css_costs_are_bounded() {
     assert!(s.ok() && s.warnings.is_empty() && s.build_ok(), "{s:?}");
 }
 
+/// 範囲（`@scope`）の手間は、範囲・根・部分木の節の数の積になりうる：ふつうの量は読み、入れ子の爆弾は手間か確保の上限で断る。
+#[test]
+fn scopes_are_bounded() {
+    let x = r#"xmlns="http://www.w3.org/2000/svg" width="8" height="8""#;
+    let chain = |n: usize, class: &str| {
+        format!("{}<rect class=\"r\"/>{}", format!("<g class=\"{class}\">").repeat(n), "</g>".repeat(n))
+    };
+    let doc = |css: &str, body: &str| run(format!("<svg {x}><style>{css}</style>{body}</svg>"));
+    // ふつうの量：部品ごとの範囲 300 個 × 要素 3,000
+    let css: String = (0..300).map(|i| format!("@scope (.c{i}) to (.slot) {{ rect {{ fill: #123 }} }}")).collect();
+    let body: String = (0..1000).map(|i| format!("<g class=\"c{}\"><rect/><g class=\"slot\"/></g>", i % 300)).collect();
+    let s = doc(&css, &body);
+    assert!(s.ok() && s.warnings.is_empty() && s.build_ok(), "{s:?}");
+    // 規則の多い範囲 × 要素（鍵の索引で当たる規則だけを照らす）
+    let css: String = (0..10_000).map(|i| format!(".c{i}{{fill:red}}")).collect();
+    let body: String = (0..10_000).map(|i| format!("<g class=\"c{i}\"/>")).collect();
+    assert!(doc(&format!("@scope{{{css}}}"), &body).ok());
+    // 入れ子の範囲と、当たらない範囲の並び
+    assert!(doc(&format!("{}*{{fill:red}}{}", "@scope(g){".repeat(500), "}".repeat(500)), &chain(30, "a")).ok());
+    assert!(doc(&"@scope(.z){*{fill:red}}".repeat(20_000), &chain(30, "a")).ok());
+    // どの段も根になる深い入れ子
+    assert!(doc("@scope(.a){.r{fill:red}}", &chain(500, "a")).ok());
+    // 前の兄弟がどれも根で、根の前の兄弟を見る選択子（根ごとに兄弟を照らし直す：数の 2 乗）
+    let s = doc("@scope(.a){.a ~ :scope{fill:red}}", &"<g class=\"a\"/>".repeat(1000));
+    assert!(s.ok(), "{s:?}");
+    // 外の根ごとに違う所を除く、入れ子の範囲（根の組み合わせの数で増える）。除く所が中の根の外なら、同じ根は 1 度だけ流す
+    let body = "<g class=\"a\"><g class=\"b\"/>".repeat(60) + "<rect class=\"r\"/>" + &"</g>".repeat(60);
+    let css = format!("{}.r{{fill:red}}{}", "@scope(.a) to (:scope > .b){".repeat(40), "}".repeat(40));
+    let s = doc(&css, &body);
+    assert!(s.ok(), "{s:?}");
+    // 範囲ごとに、根の段の偶奇で底の葉を 1 つずつ除くか選ぶ（除いた所の組み合わせが倍々に増える）
+    let css: String = (0..40).map(|i| format!("@scope(.a) to (.o:scope .b{i}){{")).collect();
+    let leaves: String = (0..40).map(|i| format!("<rect class=\"b{i}\"/>")).collect();
+    let body = "<g class=\"a o\"><g class=\"a\">".repeat(30) + &leaves + &"</g>".repeat(60);
+    let s = doc(&(css + "rect{fill:red}" + &"}".repeat(40)), &body);
+    assert!(matches!(s.limit(), Some(Resource::Work | Resource::Memory)), "{s:?}");
+}
+
 // ---- 巨大な数・数の走査が終わること（Kura：huge_numbers_are_refused_before_usvg） ----
 
 #[test]

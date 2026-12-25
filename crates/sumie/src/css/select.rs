@@ -10,7 +10,7 @@
 //! - `:has()`・`:nth-child(… of S)` は中まで確かめて読むが当てず、それを含むいちばん外の選択子を捨てる（[`Parsed::unsupported`]。
 //!   当てないものを `:not()` で裏返して当てすぎないため）
 //! - 既定の名前空間（`@namespace` の接頭辞なし）は、型と `*` と、型のない複合（`:is()` などの中の右端の複合を除く）に効く
-//! - `@scope` の中の規則（[`Within::SCOPE`]）では `:scope` と `&` が範囲の根を指し（[`S_SCOPE`]）、選択子の頭に結合子を書ける。
+//! - `@scope` の中の規則（[`Within::scope`]）では `:scope` と `&` が範囲の根を指し（[`S_SCOPE`]）、選択子の頭に結合子を書ける。
 //!   どちらも書いていないか、結合子で始まる選択子は、頭に `:where(:scope)` を付けたものと同じ（CSS Cascade 6 §3.5）。`@scope`
 //!   の外の `:scope` と `&` は文書の根（Chrome と同じ）
 //! - 再帰しない（入れ子の並びは明示の積み上げ）
@@ -599,17 +599,25 @@ pub(crate) struct Parsed {
 /// 選択子の並びを書いた所。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Within {
-    /// `@scope` の中（`:scope`・`&` は範囲の根で、頭の結合子を書ける）
-    scope: bool,
+    /// `@scope` の中なら、選択子の頭に付ける `:where(:scope)` の複合（[`push_scope_compound`]。範囲で 1 つを使い回す）。
+    /// `:scope`・`&` は範囲の根で、頭の結合子を書ける。範囲の外なら NONE
+    implied: u32,
     /// `@scope` の前置き（擬似要素を書けない）
     prelude: bool,
 }
 
 impl Within {
     /// いちばん外の規則。
-    pub(crate) const TOP: Within = Within { scope: false, prelude: false };
-    /// `@scope` の中の規則。
-    pub(crate) const SCOPE: Within = Within { scope: true, prelude: false };
+    pub(crate) const TOP: Within = Within::scope(NONE);
+
+    /// `:where(:scope)` の複合が `implied` の `@scope` の中の規則。
+    pub(crate) const fn scope(implied: u32) -> Within {
+        Within { implied, prelude: false }
+    }
+
+    fn scoped(self) -> bool {
+        self.implied != NONE
+    }
 
     /// ここに書いた `@scope` の前置き。
     pub(crate) const fn prelude(self) -> Within {
@@ -633,7 +641,8 @@ pub(crate) fn parse_selector_list(
     }
 }
 
-/// `:where(:scope)` だけの複合（既定の名前空間は効かない）を表に足す。
+/// `:where(:scope)` だけの複合（既定の名前空間は効かない）を表に足す（左の複合は右の複合より番号が小さいので、範囲の選択子を
+/// 読む前に足す）。
 pub(crate) fn push_scope_compound(t: &mut Tables<'_>) -> Result<u32, Error> {
     let first = t.push_simple(Simple::new(S_SCOPE))?;
     let id = t.compounds.len() as u32;
@@ -655,10 +664,8 @@ fn parse_list(
     let mut cur = Cursor { lex: &mut lex, peeked: None, nest: Nest::new(budget), within };
     let mut frames: MVec<'_, Frame> = MVec::new(budget);
     let mut top = Frame::new(S_NEVER, true, false, false, false);
-    top.relative = within.scope;
+    top.relative = within.scoped();
     frames.push(top)?;
-    // 頭に付ける `:where(:scope)`（左の複合は右の複合より番号が小さい）
-    let implied = if within.scope { push_scope_compound(t)? } else { NONE };
     cur.skip_ws()?;
     let mut dropped = false;
     loop {
@@ -681,7 +688,7 @@ fn parse_list(
             if tok.kind == Kind::RParen && f.top {
                 f.broken = true;
             }
-            end_selector(&mut f, t, default_ns, implied)?;
+            end_selector(&mut f, t, default_ns, within.implied)?;
             if let Some(x) = frames.last_mut() {
                 *x = f;
             }
@@ -1002,7 +1009,7 @@ fn step(
         Kind::Delim if tok.is_delim(b'&') => {
             // 入れ子の親の選択子：規則の入れ子は読まないので、範囲の根（なければ文書の根）。詳細度は 0
             f.scope = true;
-            add_simple(f, t, Simple::new(if cur.within.scope { S_SCOPE } else { S_ROOT }), false)
+            add_simple(f, t, Simple::new(if cur.within.scoped() { S_SCOPE } else { S_ROOT }), false)
         }
         Kind::LBracket => {
             let x = attribute(cur, s, t, ns)?;
@@ -1224,7 +1231,7 @@ fn pseudo(
                 S_ONLY_OF_TYPE
             } else if is(b"scope") {
                 f.scope = true;
-                if cur.within.scope { S_SCOPE } else { S_ROOT }
+                if cur.within.scoped() { S_SCOPE } else { S_ROOT }
             } else if is(b"root") {
                 S_ROOT
             } else if is(b"empty") {

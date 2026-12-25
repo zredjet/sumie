@@ -309,7 +309,9 @@ impl<'a, 'b> Regions<'a, 'b> {
             cuts: MVec::new(budget),
         };
         flow.last.resize_to(regions.len(), NONE)?;
-        self.starts.run(scope, &mut Starts { opens: self.opens.as_slice(), flow: &mut flow, cur: NONE })?;
+        if !self.starts.idle() {
+            self.starts.run(scope, &mut Starts { opens: self.opens.as_slice(), flow: &mut flow, cur: NONE })?;
+        }
         let range = Range::of(self.doc, scope);
         if !range.scoped {
             for (k, r) in regions.iter().enumerate() {
