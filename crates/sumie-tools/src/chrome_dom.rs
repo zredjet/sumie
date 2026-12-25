@@ -10,18 +10,42 @@
 //! 絵は撮らない：関門の絵は `<img>` で撮る（[`crate::oracle::Chrome::render`]・[`crate::inject`]）。
 
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use crate::json::{Json, quote};
-use crate::oracle::{Chrome, chrome_slot, file_url, remove_work, spawn};
+use crate::launch::Running;
+use crate::oracle::{Chrome, file_url, remove_work};
 
-/// 1 通の返事を待つ上限。
+/// 1 通の返事を待つ上限と、口がつながるのを待つ上限。
 const WAIT: Duration = Duration::from_secs(60);
+const OPEN: Duration = Duration::from_secs(30);
+
+/// 口の管（`work` の `to`・`from`）を開く。相手が開くまで戻らないので、別の糸で開き、相手が来なければあきらめる（起動の錠を
+/// 持ったまま固まらない。残った糸は道具の終わりと一緒に消える）。
+fn connect(run: &mut Running, work: &Path, limit: Duration) -> Result<(File, File), String> {
+    let (send, opened) = channel();
+    let (to, from) = (work.join("to"), work.join("from"));
+    std::thread::spawn(move || {
+        // 台本が開く順（3 → 4）と同じ
+        let to = std::fs::OpenOptions::new().write(true).open(to);
+        let _ = send.send(to.and_then(|to| Ok((to, File::open(from)?))));
+    });
+    let start = std::time::Instant::now();
+    loop {
+        // 終わったのを見てから、もう 1 度だけ受けてみる
+        let last = run.ended()? || start.elapsed() > limit;
+        match opened.recv_timeout(Duration::from_millis(100)) {
+            Ok(pipes) => return pipes.map_err(|e| format!("Chrome の口：{e}")),
+            Err(_) if last => return Err("Chrome の口がつながらない".into()),
+            Err(_) => {}
+        }
+    }
+}
 
 /// 字 1 つ（DOM の数え方：UTF-16 の単位ごと）。測れなかった数は NaN。
 #[derive(Debug, Clone, PartialEq)]
@@ -113,19 +137,22 @@ const SCRIPT: &str = r#"(async props => {
 
 /// 動いている Chrome と、その 1 つの頁。
 struct Dom {
-    child: Child,
-    to: std::fs::File,
+    /// 閉じると `None`
+    run: Option<Running>,
+    to: Option<File>,
     from: Receiver<String>,
     session: String,
     next: u64,
     work: PathBuf,
-    _slot: std::fs::File,
 }
 
 impl Drop for Dom {
     fn drop(&mut self) {
-        // 標準の入力を閉じると、台本が Chrome を止めて終わる
-        let _ = self.child.wait();
+        // 自分で終わらせる：強制終了すると、macOS に Chrome の写しが残ることがある。口も閉じ、終わらなければ台本が止める
+        if let Some(mut to) = self.to.take() {
+            let _ = write!(to, "{{\"id\":{},\"method\":\"Browser.close\"}}\0", self.next + 1);
+        }
+        drop(self.run.take());
         remove_work(&self.work);
     }
 }
@@ -133,21 +160,32 @@ impl Drop for Dom {
 impl Dom {
     /// `work` は使い捨ての作業のフォルダ（終わると消す）。
     fn open(chrome: &Chrome, work: &Path) -> Result<Dom, String> {
+        let mut dom = Dom::start(chrome, work)?;
+        let target = dom.call("Target.createTarget", "{\"url\":\"about:blank\"}")?;
+        let id = target.at("targetId").and_then(Json::str).ok_or("頁を作れない")?.to_string();
+        let s = dom.call("Target.attachToTarget", &format!("{{\"targetId\":{},\"flatten\":true}}", quote(&id)))?;
+        dom.session = s.at("sessionId").and_then(Json::str).ok_or("頁につなげない")?.to_string();
+        for m in ["Page.enable", "DOM.enable", "CSS.enable", "Runtime.enable"] {
+            dom.call(m, "{}")?;
+        }
+        dom.call("Emulation.setScriptExecutionDisabled", "{\"value\":true}")?;
+        Ok(dom)
+    }
+
+    /// Chrome を起こし、口をつなぐ。
+    fn start(chrome: &Chrome, work: &Path) -> Result<Dom, String> {
         let err = |e: std::io::Error| format!("Chrome の口：{e}");
         let _ = std::fs::remove_dir_all(work);
         std::fs::create_dir_all(work).map_err(err)?;
         let work = work.canonicalize().map_err(err)?;
-        let (to, from) = (work.join("to"), work.join("from"));
-        let made = Command::new("mkfifo").args([&to, &from]).status().map_err(err)?;
+        let made = Command::new("mkfifo").args([work.join("to"), work.join("from")]).status().map_err(err)?;
         if !made.success() {
             return Err("mkfifo が失敗した".into());
         }
-        let slot = chrome_slot()?;
-        // 台本が管を開く順（3 → 4）は、下の 2 つの open と同じ
         // 窓は決めた大きさにする（頁は 756 × 469）：幅・高さのない文書は窓に合わせて伸び、字の大きさが変わって測りがずれる。
         // 自動テストの知らせの帯も頁を縮めるので出さない
-        let mut c = chrome.command(Some(&work));
-        c.args([
+        let mut p = chrome.program(Some(&work));
+        p.args([
             "--headless",
             "--disable-gpu",
             "--no-first-run",
@@ -162,12 +200,9 @@ impl Dom {
             "--host-resolver-rules=MAP * ~NOTFOUND",
             "--remote-debugging-pipe",
         ])
-        .arg(format!("--user-data-dir={}", work.join("profile").display()))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-        let child = spawn(&mut c)?;
-        let to = std::fs::OpenOptions::new().write(true).open(&to).map_err(err)?;
-        let pipe = std::fs::File::open(&from).map_err(err)?;
+        .arg(format!("--user-data-dir={}", work.join("profile").display()));
+        let mut run = chrome.guard.launch(&p, Stdio::null)?;
+        let (to, pipe) = connect(&mut run, &work, OPEN)?;
         let (send, recv) = channel();
         std::thread::spawn(move || {
             let mut r = BufReader::new(pipe);
@@ -184,16 +219,7 @@ impl Dom {
                 }
             }
         });
-        let mut dom = Dom { child, to, from: recv, session: String::new(), next: 0, work, _slot: slot };
-        let target = dom.call("Target.createTarget", "{\"url\":\"about:blank\"}")?;
-        let id = target.at("targetId").and_then(Json::str).ok_or("頁を作れない")?.to_string();
-        let s = dom.call("Target.attachToTarget", &format!("{{\"targetId\":{},\"flatten\":true}}", quote(&id)))?;
-        dom.session = s.at("sessionId").and_then(Json::str).ok_or("頁につなげない")?.to_string();
-        for m in ["Page.enable", "DOM.enable", "CSS.enable", "Runtime.enable"] {
-            dom.call(m, "{}")?;
-        }
-        dom.call("Emulation.setScriptExecutionDisabled", "{\"value\":true}")?;
-        Ok(dom)
+        Ok(Dom { run: Some(run), to: Some(to), from: recv, session: String::new(), next: 0, work })
     }
 
     fn receive(&mut self) -> Result<Json, String> {
@@ -202,6 +228,10 @@ impl Dom {
             Err(RecvTimeoutError::Timeout) => Err(format!("Chrome の返事が {} 秒来ない", WAIT.as_secs())),
             Err(RecvTimeoutError::Disconnected) => Err("Chrome が終わった".into()),
         }
+    }
+
+    fn send(&mut self, m: &str) -> Result<(), String> {
+        self.to.as_mut().ok_or("口を閉じた")?.write_all(m.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// 命令を 1 つ送り、その返事の `result` を返す（途中の知らせは捨てる）。
@@ -213,7 +243,7 @@ impl Dom {
             let _ = write!(m, ",\"sessionId\":{}", quote(&self.session));
         }
         m.push_str("}\0");
-        self.to.write_all(m.as_bytes()).map_err(|e| format!("{method}：{e}"))?;
+        self.send(&m).map_err(|e| format!("{method}：{e}"))?;
         loop {
             let j = self.receive()?;
             if j.get("id").and_then(Json::num) != Some(id as f64) {
@@ -237,7 +267,7 @@ impl Dom {
             quote(&file_url(&file)),
             quote(&self.session)
         );
-        self.to.write_all(m.as_bytes()).map_err(|e| e.to_string())?;
+        self.send(&m)?;
         // 初めの about:blank の読み終わりを拾わないように、頁が移ってからの読み終わりだけを見る
         let (mut answered, mut moved, mut loaded) = (false, false, false);
         while !(answered && loaded) {
@@ -336,48 +366,15 @@ impl Dom {
 }
 
 /// Chrome を立てて `file`（SVG）を開き、`text` ごとに測る。`props` は計算した値を読むプロパティ、`work` は使い捨ての作業の
-/// フォルダ（並べて回すときは別々にする。終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。まれに Chrome が
-/// 途中で終わるので、誤りは呼び手が 1 度だけやり直す（[`in_parallel`]・[`crate::gate_fonts`]）。
+/// フォルダ（終わると消す）。XML として壊れた文書は誤り（途中までの木を測らない）。1 つの文書で 1 回起こす。誤りでもやり直さない
+/// （1 日の回数を黙って使わない。[`crate::launch`]）。
 pub fn measure(chrome: &Chrome, file: &Path, props: &[&str], work: &Path) -> Result<DomDoc, String> {
     Dom::open(chrome, work)?.measure(file, props)
 }
 
-/// 並べて走らせる Chrome の数。
-const JOBS: usize = 6;
-
-/// `0..n` のそれぞれに `f`（番号と、その働き手の作業のフォルダ）を並べて当て、番号の順の結果にする。誤りは 1 度だけ
-/// やり直し（まれに Chrome が止まる）、また誤りなら全体を誤りにする。
-pub fn in_parallel<T: Send>(
-    n: usize,
-    work: &Path,
-    f: impl Fn(usize, &Path) -> Result<T, String> + Sync,
-) -> Result<Vec<T>, String> {
-    let next = AtomicUsize::new(0);
-    let one = |t: usize| {
-        let (work, mut out) = (work.join(format!("w{t}")), Vec::new());
-        loop {
-            let i = next.fetch_add(1, Ordering::Relaxed);
-            if i >= n {
-                return Ok(out);
-            }
-            match f(i, &work).or_else(|_| f(i, &work)) {
-                Ok(v) => out.push((i, v)),
-                Err(e) => {
-                    next.store(n, Ordering::Relaxed);
-                    return Err(e);
-                }
-            }
-        }
-    };
-    let mut all: Vec<(usize, T)> = std::thread::scope(|s| {
-        let one = &one;
-        let threads: Vec<_> = (0..JOBS.min(n)).map(|t| s.spawn(move || one(t))).collect();
-        let done: Vec<Result<Vec<_>, String>> =
-            threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("働き手が落ちた".into()))).collect();
-        done.into_iter().collect::<Result<Vec<_>, String>>().map(|v| v.into_iter().flatten().collect())
-    })?;
-    all.sort_by_key(|(i, _)| *i);
-    Ok(all.into_iter().map(|(_, v)| v).collect())
+/// `0..n` のそれぞれに `f`（番号と、作業のフォルダ）を順に当てる（Chrome は同時に 1 つ）。誤りはやり直さず、全体を誤りにする。
+pub fn in_turn<T>(n: usize, work: &Path, f: impl Fn(usize, &Path) -> Result<T, String>) -> Result<Vec<T>, String> {
+    (0..n).map(|i| f(i, work)).collect()
 }
 
 /// 木の中の場所。
@@ -507,8 +504,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         })
         .collect();
     let chrome = Chrome::find()?;
+    chrome.guard.check(files.len())?;
     let work = std::env::temp_dir().join(format!("sumie-dom-{}", std::process::id()));
-    let docs = in_parallel(files.len(), &work, |i, work| measure(&chrome, Path::new(files[i]), &props, work));
+    let docs = in_turn(files.len(), &work, |i, work| measure(&chrome, Path::new(files[i]), &props, work));
     let _ = std::fs::remove_dir_all(&work);
     for (f, d) in files.iter().zip(docs?) {
         println!("{}", doc_json(f, &d, chars));
@@ -628,18 +626,51 @@ mod tests {
     }
 
     #[test]
-    fn runs_in_parallel_in_order() {
+    fn runs_in_turn_without_retrying() {
         let w = Path::new("x");
-        assert_eq!(in_parallel(20, w, |i, _| Ok(i * i)).unwrap(), (0..20).map(|i| i * i).collect::<Vec<_>>());
-        assert!(in_parallel(0, w, |_, _| Ok(())).unwrap().is_empty());
-        assert_eq!(in_parallel(20, w, |i, _| if i == 3 { Err("3".to_string()) } else { Ok(i) }).unwrap_err(), "3");
-        // 1 度だけの誤りはやり直す
-        let tries = AtomicUsize::new(0);
-        let once = |i: usize, _: &Path| match tries.fetch_add(1, Ordering::Relaxed) {
-            0 => Err("止まった".to_string()),
-            _ => Ok(i),
+        assert_eq!(in_turn(20, w, |i, _| Ok(i * i)).unwrap(), (0..20).map(|i| i * i).collect::<Vec<_>>());
+        assert!(in_turn(0, w, |_, _| Ok(())).unwrap().is_empty());
+        // 誤りはやり直さず、そこで止まる
+        let tries = std::cell::Cell::new(0);
+        let third = |i: usize, _: &Path| {
+            tries.set(tries.get() + 1);
+            if i == 3 { Err("3".to_string()) } else { Ok(i) }
         };
-        assert_eq!(in_parallel(3, w, once).unwrap(), [0, 1, 2]);
+        assert_eq!((in_turn(20, w, third).unwrap_err().as_str(), tries.get()), ("3", 4));
+    }
+
+    #[test]
+    fn asks_chrome_to_close_itself() {
+        // にせの Chrome：口が閉じるまで読み、`Browser.close` を受け取っていれば、ふつうに終わる（写しを消す）
+        let dir = crate::launch::fake::Dir::new("dom");
+        let body = "m=$(tr '\\0' '\\n' <&3)\ncase \"$m\" in *'\"method\":\"Browser.close\"'*) ;; *) exit 9 ;; esac";
+        let exe = crate::launch::fake::chrome(&dir.0, body);
+        let chrome = Chrome::fake(exe, "", crate::launch::Guard::test(&dir.0, 1));
+        let work = dir.0.join("work");
+        let dom = Dom::start(&chrome, &work).unwrap();
+        // 本物は、頁を作る返事を受けたあとに閉じる：起きる前に閉じると、待ちのうちに起き切らず、強制終了になる
+        dir.wait_for_start();
+        drop(dom);
+        let (log, ledger) = (dir.read("log"), dir.read("home/ledger.jsonl"));
+        assert!(log.contains("end"), "閉じる頼みを受けて終わっていない：{log}{ledger}");
+        assert!(!dir.0.join("home/STOP").exists() && !work.exists() && !ledger.contains("強制終了"));
+    }
+
+    #[test]
+    fn gives_up_when_nobody_opens_the_pipes() {
+        let dir = crate::launch::fake::Dir::new("pipes");
+        let made = Command::new("mkfifo").args([dir.0.join("to"), dir.0.join("from")]).status().unwrap();
+        assert!(made.success());
+        let guard = crate::launch::Guard::test(&dir.0, 2);
+        // 管を渡さずに起こす。動いたままのときも、すぐ終わったときも、固まらない
+        for body in ["exec sleep 60", ":"] {
+            let exe = crate::launch::fake::chrome(&dir.0, body);
+            let mut run = guard.launch(&crate::launch::Program::new(&exe, None), Stdio::null).unwrap();
+            let e = connect(&mut run, &dir.0, Duration::from_millis(300)).unwrap_err();
+            assert!(e.contains("つながらない"), "{e}");
+            drop(run);
+            let _ = std::fs::remove_file(dir.0.join("home/STOP"));
+        }
     }
 
     /// Chrome のある macOS で手で回す：`cargo test -p sumie-tools -- --ignored dom_measures`

@@ -20,6 +20,7 @@ use resvg::tiny_skia;
 use resvg::usvg::{self, fontdb};
 
 use crate::image::{self, Rgba};
+use crate::launch::{Guard, Program};
 
 /// Kura の総称の書体（WebKit の macOS の既定。Kura の `kura_mac::fonts::macos_generic_families`）。
 pub const KURA_GENERIC: [(&str, &str); 5] = [
@@ -331,8 +332,11 @@ fn paints_of(n: &usvg::Node) -> Option<Vec<&usvg::Paint>> {
 
 /// Chrome の照合の相手。
 pub struct Chrome {
-    pub exe: PathBuf,
+    /// 外から見えなくして、起こす口を [`Chrome::program`] と [`Guard::launch`] だけにする
+    exe: PathBuf,
     pub version: String,
+    /// 起こすときは必ずここを通る（1 日の回数・写しの数。[`crate::launch`]）
+    pub(crate) guard: Guard,
 }
 
 /// 照合に使う Chrome for Testing の版。上げるときは、新しい版の絵と DOM の測りを今の版と照らしてから替える。
@@ -341,23 +345,8 @@ pub const CHROME_VERSION: &str = "159.0.8154.113";
 /// 本体のリポジトリの `local/chrome/<版>/` からの道（macOS の arm64）。
 const CHROME_IN_DIR: &str = "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 
-/// Chrome を起こす sh の台本。標準の入力は「道具が生きている印」で、閉じたら（道具が落ちた・止められたときも）Chrome を子ごと
-/// 止める。台本は自分の組で動く（[`Chrome::command`]）ので、道具の組への信号（Ctrl-C・端末が閉じた・`timeout`）は、見張りが
-/// 立つ前でも台本に届かない。止めるのは組ごと（`-$$`。前に `--` を置くと dash で効かない）。macOS では、組を止める瞬間に
-/// 起こしかけの子を取りこぼすことがあるので、見張りは Chrome を起こし終えてから起こす（見張りを起こせなければ、`trap` が組を
-/// 止める）。Chrome の子は取りこぼしても、親がいなくなると自分で終わる。
-/// `$0` は DOM の口の管（`to`・`from`）のあるフォルダで、空なら管をつながない。`$1` からは Chrome とその引数。
-const LAUNCH: &str = r#"exec 9<&0 </dev/null
-trap 'kill -9 "-$$"' EXIT
-if [ -n "$0" ]; then "$@" 9<&- 3<"$0/to" 4>"$0/from" & else "$@" 9<&- & fi
-c=$!
-{ read -r _ <&9; kill -9 "-$$"; } >/dev/null 2>&1 &
-w=$!
-trap - EXIT
-exec 9<&-
-wait "$c"; s=$?
-kill -9 "$w" 2>/dev/null
-exit "$s""#;
+/// 起こしてよいアプリの番号。ふだんの Chrome（`com.google.Chrome`）は起こさない。
+const CHROME_ID: &str = "com.google.chrome.for.testing";
 
 /// Chrome の 1 回の撮影の時間の上限（重い入力で止まったままにしない）。
 const CHROME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -374,42 +363,45 @@ impl Chrome {
         if !exe.exists() {
             return Err(format!("照合用の Chrome がない：{}（置き方は architecture.md §10）", exe.display()));
         }
-        let mut chrome = Chrome { exe, version: String::new() };
-        let mut c = chrome.command(None);
-        c.arg("--version");
-        let o = output(c, CHROME_TIMEOUT)?;
-        if !o.status.success() {
-            let why = String::from_utf8_lossy(&o.stderr);
-            return Err(format!(
-                "照合用の Chrome を起動できない（{}）：{}：{}",
-                o.status,
-                chrome.exe.display(),
-                why.lines().next().unwrap_or("")
-            ));
-        }
-        chrome.version = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if chrome.version.rsplit(' ').next() != Some(CHROME_VERSION) {
-            return Err(format!(
-                "Chrome の版が {CHROME_VERSION} でない：{}（{}）",
-                chrome.version,
-                chrome.exe.display()
-            ));
-        }
-        Ok(chrome)
+        Chrome::at(exe, Guard::real())
     }
 
-    /// Chrome を起こす命令（引数と出力の行き先は呼び手が足す）。起こした子の `stdin` を閉じると Chrome が止まるので、
-    /// 終わるまで持っておく（`Child::wait`・`wait_with_output` は先に閉じる）。`pipes` は DOM の口の管のあるフォルダ。
-    pub(crate) fn command(&self, pipes: Option<&Path>) -> Command {
-        let mut c = Command::new("/bin/sh");
-        c.args(["-c", LAUNCH]).arg(pipes.unwrap_or(Path::new(""))).arg(&self.exe).stdin(std::process::Stdio::piped());
-        std::os::unix::process::CommandExt::process_group(&mut c, 0);
-        c
+    /// `exe` のアプリの `Info.plist` で、検証用の Chrome の決めた版かを見る（**起こさずに**読む。版を見るだけの起動をしない）。
+    fn at(exe: PathBuf, guard: Guard) -> Result<Chrome, String> {
+        let real = exe.canonicalize().map_err(|e| format!("{}：{e}", exe.display()))?;
+        if real.starts_with("/Applications") {
+            return Err(format!("/Applications の Chrome は照合に使わない：{}", real.display()));
+        }
+        let plist = real.parent().and_then(Path::parent).unwrap_or(Path::new("")).join("Info.plist");
+        let text = std::fs::read_to_string(&plist)
+            .map_err(|e| format!("照合用の Chrome の版が分からない：{}：{e}", plist.display()))?;
+        let id = plist_string(&text, "CFBundleIdentifier").unwrap_or("");
+        if id != CHROME_ID {
+            return Err(format!("検証用の Chrome（{CHROME_ID}）でない：{id}（{}）", exe.display()));
+        }
+        // `--version` の出力と同じ形（撮影済みの絵の見分けに使うので、変えない）
+        let name = plist_string(&text, "CFBundleName").unwrap_or("");
+        let version = plist_string(&text, "CFBundleShortVersionString").unwrap_or("");
+        if version != CHROME_VERSION {
+            return Err(format!("Chrome の版が {CHROME_VERSION} でない：{name} {version}（{}）", exe.display()));
+        }
+        Ok(Chrome { version: format!("{name} {version}"), exe, guard })
+    }
+
+    /// 試験用のにせもの。
+    #[cfg(test)]
+    pub(crate) fn fake(exe: PathBuf, version: &str, guard: Guard) -> Chrome {
+        Chrome { exe, version: version.into(), guard }
+    }
+
+    /// 起こすもの（引数を足して [`Guard::launch`] に渡す）。`pipes` は DOM の口の管のあるフォルダ。
+    pub(crate) fn program(&self, pipes: Option<&Path>) -> Program {
+        Program::new(&self.exe, pipes)
     }
 
     /// `svg` を CSS の画素で `css_w × css_h`（小数のまま）に置いて撮り、左上の `w × h` を切り出す（`work` は使い捨ての
-    /// 作業のフォルダ。並べて回すときは別々にする）。返すのは絵と、撮るのにかかった回数（撮れない・時間切れは 1 度だけ
-    /// やり直す。並べて回すと、まれに Chrome が絵を書かずに終わるか止まる）。
+    /// 作業のフォルダ。並べて回すときは別々にする）。返すのは絵と、撮るのにかかった回数（いつも 1。撮れなくてもやり直さない：
+    /// 1 日の回数を黙って使わない）。
     pub fn render(&self, svg: &Path, w: u32, h: u32, css: (f32, f32), work: &Path) -> Result<(Rgba, u32), String> {
         std::fs::create_dir_all(work).map_err(|e| e.to_string())?;
         // Chrome に渡す URL は絶対の道で作る
@@ -441,59 +433,34 @@ impl Chrome {
     pub(crate) fn shoot(&self, html: &Path, ww: u32, wh: u32, work: &Path) -> Result<(Rgba, u32), String> {
         let shot = work.join("shot.png");
         let _ = std::fs::remove_file(&shot);
-        let mut attempts = 0u32;
-        let mut timed_out = false;
-        for attempt in 0..2 {
-            attempts = attempt + 1;
-            timed_out = false;
-            if attempt > 0 {
-                remove_work(&work.join("profile"));
-            }
-            let _slot = chrome_slot()?;
-            let mut c = self.command(None);
-            c.args([
-                "--headless",
-                "--disable-gpu",
-                "--hide-scrollbars",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-infobars",
-                "--disable-background-networking",
-                "--default-background-color=00000000",
-                "--force-device-scale-factor=1",
-                "--force-color-profile=srgb",
-                "--allow-file-access-from-files",
-            ])
-            .arg(format!("--user-data-dir={}", work.join("profile").display()))
-            .arg(format!("--window-size={ww},{wh}"))
-            .arg(format!("--screenshot={}", shot.display()))
-            .arg(file_url(html))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-            let mut child = spawn(&mut c)?;
-            let start = std::time::Instant::now();
-            loop {
-                if child.try_wait().map_err(|e| e.to_string())?.is_some() {
-                    break;
-                }
-                if start.elapsed() > CHROME_TIMEOUT {
-                    // 標準の入力を閉じると、台本が Chrome を止めて終わる
-                    let _ = child.wait();
-                    timed_out = true;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            if shot.exists() {
-                break;
-            }
-        }
-        if timed_out {
-            return Err(format!("Chrome が {} 秒で終わらない（{attempts} 回）", CHROME_TIMEOUT.as_secs()));
+        let mut p = self.program(None);
+        p.args([
+            "--headless",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-infobars",
+            "--disable-background-networking",
+            "--default-background-color=00000000",
+            "--force-device-scale-factor=1",
+            "--force-color-profile=srgb",
+            "--allow-file-access-from-files",
+        ])
+        .arg(format!("--user-data-dir={}", work.join("profile").display()))
+        .arg(format!("--window-size={ww},{wh}"))
+        .arg(format!("--screenshot={}", shot.display()))
+        .arg(file_url(html));
+        let mut run = self.guard.launch(&p, std::process::Stdio::null)?;
+        let in_time = run.wait(CHROME_TIMEOUT)?;
+        // 時間切れなら、ここで閉じて止める。写しが残っていないかも、ここで見る
+        drop(run);
+        if !in_time {
+            return Err(format!("Chrome が {} 秒で終わらない", CHROME_TIMEOUT.as_secs()));
         }
         if !shot.exists() {
-            return Err(format!("Chrome が撮れなかった（{attempts} 回）"));
+            return Err("Chrome が撮れなかった".into());
         }
         let full = image::read_png(&shot)?;
         if full.w < ww || full.h < wh {
@@ -503,16 +470,14 @@ impl Chrome {
         if full.px.get(corner..corner + 4) == Some(&LOAD_ERROR_MARK[..]) {
             return Err("Chrome が SVG を読めなかった（壊れた画像）".into());
         }
-        Ok((full, attempts))
+        Ok((full, 1))
     }
 }
 
-/// [`Chrome::command`] の命令を起こす。1 つずつ起こす：macOS の std は管を作ったあとで「子に渡さない」印を付けるので、
-/// 同時に起こすと、標準の入力の管の書き口がほかの子に渡り、閉じても Chrome がすぐに止まらない。
-pub(crate) fn spawn(c: &mut Command) -> Result<std::process::Child, String> {
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    c.spawn().map_err(|e| format!("Chrome を起動できない：{e}"))
+/// `Info.plist`（XML の形）の `key` の文字の値。
+fn plist_string<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<key>{key}</key>"))?;
+    rest.trim_ascii_start().strip_prefix("<string>")?.split_once("</string>").map(|(v, _)| v)
 }
 
 /// 止めた Chrome の作業のフォルダを消す。台本は Chrome と一緒に止まるので、待ち終わっても Chrome がまだ書いていることがある：
@@ -528,28 +493,8 @@ pub(crate) fn remove_work(dir: &Path) {
     }
 }
 
-/// [`Chrome::command`] の命令を終わりまで走らせ、出力を集める（標準の入力は終わるか `limit` まで開けておく）。
-pub(crate) fn output(mut c: Command, limit: std::time::Duration) -> Result<std::process::Output, String> {
-    use std::sync::mpsc::{RecvTimeoutError, channel};
-    let mut child = spawn(c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()))?;
-    let alive = child.stdin.take();
-    let (done, wait) = channel::<()>();
-    // 時間が過ぎたら標準の入力を閉じる：台本が Chrome を止め、下の読みが終わる
-    let watch = std::thread::spawn(move || {
-        let late = wait.recv_timeout(limit) == Err(RecvTimeoutError::Timeout);
-        drop(alive);
-        late
-    });
-    let o = child.wait_with_output().map_err(|e| format!("Chrome の出力を読めない：{e}"));
-    drop(done);
-    if watch.join().unwrap_or(false) {
-        return Err(format!("Chrome が {} 秒で終わらない", limit.as_secs()));
-    }
-    o
-}
-
-/// 照合用の Chrome と起動の枠を置くフォルダ（本体のリポジトリの `local/chrome`。どの worktree からも同じ所）。
-fn chrome_home() -> Result<PathBuf, String> {
+/// 照合用の Chrome と起動の記録を置くフォルダ（本体のリポジトリの `local/chrome`。どの worktree からも同じ所）。
+pub(crate) fn chrome_home() -> Result<PathBuf, String> {
     static HOME: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     HOME.get_or_init(find_chrome_home).clone()
 }
@@ -558,71 +503,17 @@ fn find_chrome_home() -> Result<PathBuf, String> {
     let o = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(crate::corpus::workspace_root())
+        // 置き場（起動の記録・止め札）を、環境変数で別の所に替えられないように
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
         .output()
         .map_err(|e| format!("git を起動できない：{e}"))?;
     let git = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
     match git.parent() {
         Some(top) if o.status.success() => Ok(top.join("local/chrome")),
-        _ => {
-            Err("本体のリポジトリの場所が分からない（git の外では SUMIE_CHROME と SUMIE_CHROME_LOCKS の両方を渡す）"
-                .into())
-        }
-    }
-}
-
-/// 起動の枠を待つ時間の上限。
-const SLOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
-/// Chrome の起動の枠（機械の上のほかの仕事と合わせて 8 まで）。環境変数 `SUMIE_CHROME_LOCKS` のフォルダの
-/// `chrome-<番号>.lock` を 1 つ取り、返した値を捨てるまで持つ。変数がなければ本体のリポジトリの `local/chrome/locks`。
-/// 台本（共有のメモの `m4-par-tools/lib.py`）の `flock` と同じファイルを見る。
-/// フォルダがないか書けなければ誤り（黙って枠なしで走らない）。枠を持ったまま道具を起こす台本は、枠を 2 つずつ取って
-/// 互いに待つことがあるので、待ちが長ければ知らせ、[`SLOT_TIMEOUT`] で誤りにする。
-pub(crate) fn chrome_slot() -> Result<std::fs::File, String> {
-    let dir = match std::env::var_os("SUMIE_CHROME_LOCKS") {
-        Some(d) if d.is_empty() => return Err("SUMIE_CHROME_LOCKS が空（別の枠の組になる）".into()),
-        Some(d) => PathBuf::from(d),
-        // 作るのは既定の所の `locks` だけ：書き間違えた道や、Chrome を置いていない写しのリポジトリに作ると、別の枠の組になる
-        None => {
-            let dir = chrome_home()?.join("locks");
-            match std::fs::create_dir(&dir) {
-                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-                    return Err(format!(
-                        "Chrome の起動の枠を作れない（SUMIE_CHROME_LOCKS で渡せる）：{}：{e}",
-                        dir.display()
-                    ));
-                }
-                _ => dir,
-            }
-        }
-    };
-    // 1 度あきらめたら、その道具の中では待ち直さない（1 枚ごとに待つと終わらない）
-    static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let stuck = || format!("Chrome の起動の枠が {} 分空かない：{}", SLOT_TIMEOUT.as_secs() / 60, dir.display());
-    if STUCK.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(stuck());
-    }
-    let start = std::time::Instant::now();
-    let mut told = false;
-    loop {
-        for i in 0..8 {
-            let lock = dir.join(format!("chrome-{i}.lock"));
-            let f = std::fs::File::create(&lock).map_err(|e| format!("Chrome の起動の枠：{}：{e}", lock.display()))?;
-            match f.try_lock() {
-                Ok(()) => return Ok(f),
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(e) => return Err(format!("Chrome の起動の枠：{}：{e}", lock.display())),
-            }
-        }
-        if !told && start.elapsed().as_secs() >= 60 {
-            told = true;
-            eprintln!("Chrome の起動の枠を 60 秒待っている（枠を持ったまま道具を起こしていないか）：{}", dir.display());
-        }
-        if start.elapsed() > SLOT_TIMEOUT {
-            STUCK.store(true, std::sync::atomic::Ordering::Relaxed);
-            return Err(stuck());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        // 起動の記録（1 日の回数）が本体にあるので、git の外では起こさない
+        _ => Err("本体のリポジトリの場所が分からないので、Chrome を起こさない".into()),
     }
 }
 
@@ -643,41 +534,66 @@ pub(crate) fn file_url(p: &Path) -> String {
 mod tests {
     use super::*;
 
+    /// にせのアプリ（起こされたら印のファイルを作る）。返すのは実行ファイルの道。
+    fn fake_app(dir: &Path, id: &str, version: &str) -> PathBuf {
+        let contents = dir.join("Fake.app/Contents");
+        std::fs::create_dir_all(contents.join("MacOS")).unwrap();
+        let plist = format!(
+            "<?xml version=\"1.0\"?>\n<plist><dict>\n\t<key>CFBundleIdentifier</key>\n\t<string>{id}</string>\n\t<key>CFBundleName</key>\n\
+             \t<string>Google Chrome for Testing</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>{version}</string>\n</dict></plist>"
+        );
+        std::fs::write(contents.join("Info.plist"), plist).unwrap();
+        let exe = contents.join("MacOS/fake");
+        std::fs::write(&exe, format!("#!/bin/sh\n: > '{}'\n", dir.join("started").display())).unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        exe
+    }
+
     #[test]
-    fn launched_program_ends_with_the_tool() {
-        // Chrome の代わりに sh を起こす（Chrome のない機械でも通る）
-        let sh = Chrome { exe: PathBuf::from("/bin/sh"), version: String::new() };
-        let mut c = sh.command(None);
-        c.args(["-c", "cat; echo \"$1 $2\"; exit 3", "x", "a b", "$0"]);
-        let o = output(c, CHROME_TIMEOUT).unwrap();
-        assert_eq!((o.stdout.as_slice(), o.status.code()), (&b"a b $0\n"[..], Some(3)));
-        // 時間の上限を過ぎたら止める
-        let mut c = sh.command(None);
-        c.args(["-c", "sleep 60"]);
-        let start = std::time::Instant::now();
-        assert!(output(c, std::time::Duration::from_millis(100)).is_err());
-        assert!(start.elapsed().as_secs() < 50, "時間の上限で止まらない");
-        // 標準の入力を閉じると（道具が落ちたときも同じ）、起こしたものが、その子も止まる
-        let mut c = sh.command(None);
-        c.args(["-c", "ps -o pgid= -p $$; sleep 60 & echo $!; echo $$; wait"]).stdout(std::process::Stdio::piped());
-        let start = std::time::Instant::now();
-        let mut child = spawn(&mut c).unwrap();
-        let mut from = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
-        let mut number = || from.next().unwrap().unwrap().trim().parse::<u32>().unwrap();
-        // 道具とは別の組で動く：道具の組への信号が、見張りの立つ前の台本に届かない
-        assert_eq!(number(), child.id());
-        let pids = [number(), number()].map(|p| p.to_string());
-        child.wait().unwrap();
-        // 止まった孫を片づけるのは init なので、少し待つ
-        let gone = |p: &String| {
-            let alive = Command::new("/bin/sh").args(["-c", "kill -0 \"$0\" 2>/dev/null", p]).status().unwrap();
-            !alive.success()
-        };
-        while !pids.iter().all(gone) {
-            assert!(start.elapsed().as_secs() < 50, "起こしたものが残っている：{pids:?}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
+    fn chrome_is_checked_without_starting_it() {
+        let test = crate::launch::fake::Dir::new("plist");
+        let dir = &test.0;
+        let at = |id: &str, version: &str| Chrome::at(fake_app(dir, id, version), Guard::real()).map(|c| c.version);
+        // 撮影済みの絵に書いた版（`--version` の出力）と同じ文字列
+        assert_eq!(at(CHROME_ID, CHROME_VERSION).unwrap(), format!("Google Chrome for Testing {CHROME_VERSION}"));
+        assert!(at(CHROME_ID, "159.0.8154.114").unwrap_err().contains("でない"));
+        // ふだんの Chrome は、版が同じでも断る
+        assert!(at("com.google.Chrome", CHROME_VERSION).unwrap_err().contains("検証用の Chrome"));
+        assert!(!dir.join("started").exists(), "版を見るだけで起こした");
+        // `/Applications` の中の物と、そこへのリンクは断る（中のものは何でもよい。macOS だけにある）
+        let apps = std::fs::read_dir("/Applications").into_iter().flatten().flatten().map(|e| e.path());
+        if let Some(app) = apps.into_iter().find(|p| p.canonicalize().is_ok_and(|p| p.starts_with("/Applications"))) {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&app, &link).unwrap();
+            for exe in [app, link] {
+                let e = Chrome::at(exe, Guard::real()).map(|c| c.version).unwrap_err();
+                assert!(e.contains("/Applications の Chrome は"), "{e}");
+            }
         }
-        assert!(start.elapsed().as_secs() < 50, "自分で終わるまで止まらない");
+        // 版の分からない実行ファイルも断る
+        assert!(Chrome::at("/bin/sh".into(), Guard::real()).is_err());
+    }
+
+    #[test]
+    fn a_failed_shot_is_not_retried() {
+        let dir = crate::launch::fake::Dir::new("shot");
+        // にせの Chrome：頼まれた所に、作っておいた絵を置く
+        let body = "for a in \"$@\"; do case \"$a\" in --screenshot=*) out=${a#--screenshot=} ;; esac; done\n\
+                    if [ -f \"$DIR/ready.png\" ]; then cp \"$DIR/ready.png\" \"$out\"; fi";
+        let exe = crate::launch::fake::chrome(&dir.0, body);
+        let chrome = Chrome::fake(exe, "", Guard::test(&dir.0, 2));
+        let svg = dir.0.join("a.svg");
+        std::fs::write(&svg, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        let shot = || chrome.render(&svg, 4, 3, (4.0, 3.0), &dir.0.join("work"));
+        assert_eq!(shot().unwrap_err(), "Chrome が撮れなかった");
+        assert_eq!(dir.starts(), 1);
+        let ready = Rgba { w: 800, h: 600, px: [1, 2, 3, 255].repeat(800 * 600) };
+        image::write_png(&dir.0.join("ready.png"), &ready).unwrap();
+        let (img, attempts) = shot().unwrap();
+        assert_eq!((img.w, img.h, attempts, &img.px[..4]), (4, 3, 1, &[1, 2, 3, 255][..]));
+        // 上限のあとは、起こさずに誤り
+        assert!(shot().unwrap_err().contains("1 日 2 回まで"));
+        assert_eq!(dir.starts(), 2);
     }
 
     #[test]

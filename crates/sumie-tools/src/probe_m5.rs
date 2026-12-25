@@ -15,7 +15,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::chrome_dom::{DomDoc, doc_json, in_parallel, measure};
+use crate::chrome_dom::{DomDoc, doc_json, in_turn, measure};
 use crate::image::{Rgba, write_png};
 use crate::inject::{Inject, Shot, faces_from};
 use crate::json::quote;
@@ -152,6 +152,8 @@ fn resvg_starts(g: &[Vec<PlacedGlyph>]) -> String {
 /// `cases` を描いて測る。SVG は `<dir>/<名前>.svg` に書く。
 fn draw(set: &Set, cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>, String), String> {
     let chrome = Chrome::find()?;
+    // 絵と DOM の測りで、1 つに 2 回か 3 回
+    chrome.guard.check(cases.iter().map(|c| 2 + usize::from(matches!(c.rec, Rec::Body(_)))).sum())?;
     let mut fonts: Vec<FontFile> = Vec::new();
     for name in set.faces {
         let file = crate::corpus::workspace_root().join("tests/fonts/resvg").join(name);
@@ -201,10 +203,10 @@ fn draw(set: &Set, cases: &[Case], dir: &Path, work: &Path) -> Result<(Vec<Seen>
                 cases.iter().map(one).collect::<Vec<Result<_, String>>>()
             })
             .map_err(|e| e.to_string())?;
-        let images = in_parallel(shots.len(), &work.join("shots"), |i, work| {
+        let images = in_turn(shots.len(), &work.join("shots"), |i, work| {
             chrome.render_injected(&shots[i], &inject, work).map(|x| x.0)
         })?;
-        let doms = in_parallel(files.len(), &work.join("dom"), |i, work| measure(&chrome, &files[i], &[], work))?;
+        let doms = in_turn(files.len(), &work.join("dom"), |i, work| measure(&chrome, &files[i], &[], work))?;
         let resvg = resvg.join().map_err(|_| "働き手が落ちた".to_string())?;
         let mut images = images.into_iter();
         let mut next = || images.next().ok_or("絵の数が合わない");
@@ -309,6 +311,7 @@ pub fn run_dir(dir: &Path) -> Result<(), String> {
         .collect();
     files.sort();
     let chrome = Chrome::find()?;
+    chrome.guard.check(files.len() * 2)?;
     let work = std::env::temp_dir().join(format!("sumie-m5-{}", std::process::id()));
     let resvg = Resvg::new(&Fonts::System);
     let inject = Inject { antialiased: true, ..Inject::default() };
@@ -340,7 +343,7 @@ pub fn run_dir(dir: &Path) -> Result<(), String> {
             .collect();
         resvg_json.push(placed.join(","));
     }
-    let lines = in_parallel(files.len(), &work, |i, work| {
+    let lines = in_turn(files.len(), &work, |i, work| {
         let (f, name) = (&files[i], files[i].file_stem().unwrap_or_default().to_string_lossy());
         let (img, _) = chrome.render_injected(&shots[i], &inject, work)?;
         write_png(&f.with_extension("chrome.png"), &img)?;

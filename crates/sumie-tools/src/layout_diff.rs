@@ -31,7 +31,7 @@ use sumie::fuzzing::{TextCell, font_face_info, font_names, unicode_clusters, uni
 use sumie::{FontKey, FontLimits, FontSet, FontSource, GenericFamilies, StyleDefaults};
 use sumie_testkit::chacha::ChaCha;
 
-use crate::chrome_dom::{DomChar, DomFont, DomText, FRESH, in_parallel, measure};
+use crate::chrome_dom::{DomChar, DomFont, DomText, FRESH, in_turn, measure};
 use crate::corpus::{arg, check_args, num_arg, workspace_root};
 use crate::inject::WebFace;
 use crate::layout_flow::{Span, Walked, lay_text, read_texts};
@@ -2116,7 +2116,7 @@ fn measure_all(
         files.push(f);
     }
     let work = std::env::temp_dir().join(format!("sumie-layout-chrome-{}", std::process::id()));
-    let found = in_parallel(files.len(), &work, |i, work| measure(chrome, &files[i], &[FRESH], work));
+    let found = in_turn(files.len(), &work, |i, work| measure(chrome, &files[i], &[FRESH], work));
     let _ = std::fs::remove_dir_all(&work);
     let mut texts = Vec::new();
     for d in found? {
@@ -2296,8 +2296,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let work = std::env::temp_dir().join(format!("sumie-layout-{}", std::process::id()));
     let put = arg(args, "--keep").map_or_else(|| work.join("docs"), PathBuf::from);
     let chrome = Chrome::find()?;
+    chrome.guard.check(samples.len().div_ceil(PER))?;
     let all: Vec<&Sample> = samples.iter().collect();
-    let texts = measure_all(&chrome, &all, PER, &fonts, &put)?;
+    let texts = measure_all(&chrome, &all, PER, &fonts, &put).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&work);
+    })?;
     // 理由ごとの、文の数・いちばん大きい差（画面の px）・その文
     let mut known: BTreeMap<Reason, (usize, f64, String)> = BTreeMap::new();
     // 書体の違い（sumie と Chrome の名前）ごとの、文の数と初めの文

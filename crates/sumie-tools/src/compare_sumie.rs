@@ -1233,12 +1233,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
     let (items, partial) = load_items(&ws, args, min_side)?;
+    let chrome = Chrome::find()?;
+    crate::compare::keep_shots(&out_dir.join("img"), "-b.png")?;
     for f in ["report.jsonl", "summary.txt", "index.html"] {
         let _ = std::fs::remove_file(out_dir.join(f));
     }
     let _ = std::fs::remove_dir_all(out_dir.join("img"));
     std::fs::create_dir_all(out_dir.join("img")).map_err(|e| e.to_string())?;
-    let chrome = Chrome::find()?;
     let no_fonts = Resvg::new(&Fonts::None);
     let resvg = fonts.map_or(&no_fonts, |f| &f.resvg);
     eprintln!("{} 件（絵の写し {} 件）を {jobs} 並びで比べる（{}）", items.len(), cache.len(), chrome.version);
@@ -1619,14 +1620,13 @@ fn write_outputs(
         chrome_set.iter().filter(|o| o.refusal == Refusal::SumieOnly || o.chrome_error.is_empty()).collect();
     let pass_c = with_chrome.iter().filter(|o| o.sc_pass()).count();
     let rc_pass = with_chrome.iter().filter(|o| o.rc_pass()).count();
-    let retried = with_chrome.iter().filter(|o| o.chrome_attempts > 1).count();
     let fractional = with_chrome.iter().filter(|o| o.fractional).count();
     let legacy = with_chrome.iter().filter(|o| o.legacy_chrome).count();
     let _ = writeln!(s, "\n## Chrome との差（{} 件。sumie だけが断るものは外れ）", with_chrome.len());
     let _ = writeln!(s, "sumie と Chrome が同じ基準で通る {pass_c}・resvg と Chrome が通る {rc_pass}");
     let _ = writeln!(
         s,
-        "Chrome を撮れなかった {} 件・やり直して撮れた {retried} 件・大きさが整数でない（Chrome が引き伸ばす）{fractional} 件・版の分からない写しを使った {legacy} 件",
+        "Chrome を撮れなかった {} 件・大きさが整数でない（Chrome が引き伸ばす）{fractional} 件・版の分からない写しを使った {legacy} 件",
         no_chrome.len()
     );
     // 書体を渡す関門：Chrome と resvg の書体が違うもの（絵の差のもとが書体の選び方にあるとわかるように）
@@ -1915,6 +1915,43 @@ mod tests {
         let bare = BTreeMap::from([("a.svg".to_string(), vec![Cached { sr_pass: None, sc_pass: None, ..c.clone() }])]);
         assert!(!has_full_cache(&bare));
         assert_eq!(Basis::parse("plain"), None);
+    }
+
+    /// 撮影済みの絵がある文書は、Chrome を 1 度も起こさずに比べる（鍵か版の文字列を壊すと、全部を撮りに行ってしまう）。
+    #[test]
+    fn shots_already_taken_are_compared_without_starting_chrome() {
+        let dir = crate::launch::fake::Dir::new("cached");
+        let version = format!("Google Chrome for Testing {}", crate::oracle::CHROME_VERSION);
+        let exe = crate::launch::fake::chrome(&dir.0, ":");
+        let chrome = Chrome::fake(exe, &version, crate::launch::Guard::test(&dir.0, 3));
+        let svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"6\"><rect width=\"8\" height=\"6\"/></svg>";
+        let (file, old, out) = (dir.0.join("a.svg"), dir.0.join("old"), dir.0.join("out"));
+        std::fs::write(&file, svg).unwrap();
+        for d in [&old, &out] {
+            std::fs::create_dir_all(d.join("img")).unwrap();
+        }
+        let shot = Rgba { w: 8, h: 6, px: [0, 0, 0, 255].repeat(8 * 6) };
+        image::write_png(&old.join("img/5-b.png"), &shot).unwrap();
+        let item = Item { path: "a.svg".into(), file, features: String::new(), min_side: 0 };
+        let compare = |version: &str| {
+            let line = format!(
+                "{{\"id\":5,\"path\":\"a.svg\",\"scale\":1,\"input\":\"{}\",\"chrome\":\"{version}\",\"sc_pass\":true}}\n",
+                blake3::hash(svg.as_bytes()).to_hex()
+            );
+            std::fs::write(old.join("report.jsonl"), line).unwrap();
+            let cache = load_cache(std::slice::from_ref(&old), None).unwrap();
+            one(0, &item, &out, &dir.0.join("work"), &Resvg::new(&Fonts::None), &chrome, &cache, None)
+        };
+        let o = compare(&chrome.version);
+        assert_eq!((dir.starts(), o.chrome_error.as_str(), o.error.as_str()), (0, "", ""));
+        assert!(o.sc.is_some() && o.sc_pass());
+        // 撮った絵のあるフォルダを出力にすると、消す前に断る
+        assert!(crate::compare::keep_shots(&old.join("img"), "-b.png").unwrap_err().contains("新しい名前"));
+        crate::compare::keep_shots(&dir.0.join("none"), "-b.png").unwrap();
+        // 版の違う絵は使わない（撮りに行くので、上の 0 回は、にせものが動かないからではない）
+        assert!(!compare("Google Chrome for Testing 1.0").chrome_error.is_empty());
+        assert_eq!(dir.starts(), 1);
     }
 
     /// 基準の違う写しは、写しの絵（sumie・resvg・Chrome）から今の基準で測り直す。8/255 を超える画素 3%・16/255 を超える

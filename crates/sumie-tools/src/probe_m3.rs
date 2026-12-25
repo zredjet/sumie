@@ -764,14 +764,16 @@ pub(crate) fn run_set(
     let keep = |name: &str| filter.is_none_or(|f| name.contains(f));
     let shots: Vec<Shot> = shots.into_iter().filter(|s| keep(s.name)).collect();
     let points: Vec<_> = points.into_iter().filter(|p| keep(p.name)).collect();
+    let chrome = Chrome::find()?;
+    // 起こせないなら、git に入っている結果を「誤り」で上書きしない
+    chrome.guard.check(shots.len() + shots.iter().filter(|s| s.reference.is_some()).count() + points.len())?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let imgdir = root.join(format!("local/decide/{key}"));
     std::fs::create_dir_all(&imgdir).map_err(|e| e.to_string())?;
     let work = root.join(format!("local/probe/work-{key}-{}", std::process::id()));
-    let chrome = Chrome::find()?;
     let version = chrome.version.clone();
 
-    // 絵の試しを並べて描く（Chrome は 1 枚ずつ起動するので 8 並び）
+    // 絵の試しを並べて描く（Chrome は同時に 1 つ。並ぶのは resvg だけ）
     for s in &shots {
         std::fs::write(out.join(format!("{}.svg", s.name)), &s.body).map_err(|e| e.to_string())?;
     }

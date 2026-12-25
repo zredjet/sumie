@@ -759,9 +759,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         other => return Err(format!("知らない組：{other}（m1・m2・m3・m4・m5・m6）")),
     };
     let out = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| root.join(default_out));
+    let chrome = Chrome::find()?;
+    // 起こせないなら、git に入っている結果を「誤り」で上書きしない
+    chrome.guard.check(list.len())?;
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let resvg = Resvg::new(&Fonts::None);
-    let chrome = Chrome::find()?;
     let work = root.join(format!("local/probe/work-{}", std::process::id()));
     let mut lines = String::new();
     let mut md = format!(

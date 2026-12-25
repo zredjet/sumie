@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use crate::compare_sumie::{Drawn, render_sumie};
 use crate::corpus::{arg, workspace_root};
 use crate::image::{Rgba, premultiply, write_png};
-use crate::oracle::{Chrome, chrome_slot, output};
+use crate::oracle::Chrome;
 
 /// 絵の 1 辺（CSS の画素）。
 const SIDE: u32 = 64;
@@ -507,10 +507,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ws = workspace_root();
     let out_dir = arg(args, "--out").map(PathBuf::from).unwrap_or_else(|| ws.join("local/css-sweep"));
     let work = out_dir.join("work");
+    let chrome = Chrome::find()?;
+    // 起こせないなら、前の回の出力を消さない
+    chrome.guard.check(1)?;
+    crate::compare::keep_shots(&out_dir.join("svg"), "-chrome.png")?;
     let _ = std::fs::remove_dir_all(out_dir.join("svg"));
     std::fs::create_dir_all(out_dir.join("svg")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let chrome = Chrome::find()?;
     // 頁を書いて Chrome で走らせる
     let mut pool = String::from("[");
     for v in POOL {
@@ -521,9 +524,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let html = work.canonicalize().map_err(|e| e.to_string())?.join("page.html");
     std::fs::write(&html, page).map_err(|e| e.to_string())?;
     eprintln!("Chrome（{}）で洗い出す…", chrome.version);
-    let slot = chrome_slot()?;
-    let mut c = chrome.command(None);
-    c.args([
+    let mut p = chrome.program(None);
+    p.args([
         "--headless",
         "--disable-gpu",
         "--no-first-run",
@@ -538,8 +540,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     .arg(format!("--user-data-dir={}", work.join("profile").display()))
     .arg(format!("file://{}", html.display()));
     // 1 回の起動で全部の組を試すので長い（混んだ機械で 8 分ほど）
-    let o = output(c, std::time::Duration::from_secs(3600))?;
-    drop(slot);
+    let o = chrome.guard.launch(&p, std::process::Stdio::piped)?.output(std::time::Duration::from_secs(3600))?;
     let dom = String::from_utf8_lossy(&o.stdout);
     let start = dom.find("<pre id=\"out\">").ok_or("結果の pre がない")? + "<pre id=\"out\">".len();
     let end = dom[start..].find("</pre>").ok_or("結果の pre が閉じない")? + start;

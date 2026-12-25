@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use resvg::usvg::roxmltree::Document;
 use sumie::fuzzing::{TextBox, text_boxes};
 
-use crate::chrome_dom::{DomDoc, in_parallel, measure};
+use crate::chrome_dom::{DomDoc, in_turn, measure};
 use crate::corpus::{arg, check_args, num_arg};
 use crate::gate_fonts::GateFonts;
 use crate::oracle::Chrome;
@@ -113,6 +113,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if cases.is_empty() {
         return Err("照らす文書がない（ファイルか --axes か --random）".into());
     }
+    let chrome = Chrome::find()?;
+    chrome.guard.check(cases.len())?;
     if let Some(dir) = arg(args, "--keep").map(PathBuf::from) {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         for c in &cases {
@@ -121,10 +123,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let list = num_arg(args, "--list", 20usize)?;
-    let chrome = Chrome::find()?;
     println!("{}・文書 {}", fonts.about, cases.len());
     let work = std::env::temp_dir().join(format!("sumie-box-{}", std::process::id()));
-    let got = in_parallel(cases.len(), &work, |i, work| compare(&chrome, &fonts, &cases[i], work));
+    let got = in_turn(cases.len(), &work, |i, work| compare(&chrome, &fonts, &cases[i], work));
     let _ = std::fs::remove_dir_all(&work);
     let mut far: Vec<(f64, &Case, Pair)> = Vec::new();
     let (mut texts, mut refused) = (0usize, 0usize);

@@ -31,6 +31,7 @@ mod inject;
 mod json;
 mod kura_compat;
 mod latency;
+mod launch;
 mod layout_diff;
 mod layout_flow;
 mod layout_voices;
@@ -220,14 +221,14 @@ fn oracle_cmd(args: &[String]) -> Result<(), String> {
             let chrome = oracle::Chrome::find()?;
             let work = std::env::temp_dir().join(format!("sumie-chrome-{}", std::process::id()));
             let shot = match &given {
-                Some(g) => g.shoot(&chrome, &svg, (w, h), css, &work).map(|(img, n, used)| (img, n, Some(used))),
-                None => chrome.render(&input, w, h, css, &work).map(|(img, n)| (img, n, None)),
+                Some(g) => g.shoot(&chrome, &svg, (w, h), css, &work).map(|(img, _, used)| (img, Some(used))),
+                None => chrome.render(&input, w, h, css, &work).map(|(img, _)| (img, None)),
             };
             // 失敗しても作業のフォルダを残さない
             let _ = std::fs::remove_dir_all(&work);
-            let (img, attempts, used) = shot?;
+            let (img, used) = shot?;
             image::write_png(&output, &img)?;
-            println!("{w}×{h}（{}・{attempts} 回）", chrome.version);
+            println!("{w}×{h}（{}）", chrome.version);
             if let Some(u) = used {
                 println!("使った書体：{}・渡していない書体：{}", u.given.join("・"), u.other.join("・"));
             }

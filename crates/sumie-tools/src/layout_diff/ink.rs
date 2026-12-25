@@ -305,13 +305,15 @@ pub fn run(fonts: &Fonts, args: &[String], system: bool) -> Result<(), String> {
         }
     }
     let chrome = Chrome::find()?;
+    // 1 つに 2 枚（違ったものの測りは、これに足される）
+    chrome.guard.check(all.len() * 2)?;
     let work = std::env::temp_dir().join(format!("sumie-ink-{}", std::process::id()));
     let keep = arg(args, "--keep").map(PathBuf::from);
     if let Some(k) = &keep {
         std::fs::create_dir_all(k).map_err(|e| e.to_string())?;
     }
     let shoot = |all: &[Picture]| {
-        let shots = in_parallel(all.len(), &work, |i, work| shoot(&chrome, fonts, &all[i], work, keep.as_deref()));
+        let shots = in_turn(all.len(), &work, |i, work| shoot(&chrome, fonts, &all[i], work, keep.as_deref()));
         let _ = std::fs::remove_dir_all(&work);
         shots
     };

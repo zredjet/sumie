@@ -170,6 +170,18 @@ fn load_items(root: &Path, args: &[String]) -> Result<Vec<Item>, String> {
 /// 比べるときの長い辺の下限（ADR-61 (1)。resvg の試験の 200 × 200 は倍率 1 のまま）。
 pub const DEFAULT_MIN_SIDE: u32 = 200;
 
+/// 初めに消すフォルダに、撮影済みの Chrome の絵（名前の終わりが `end`）があれば断る（撮り直せない絵を失う）。
+pub(crate) fn keep_shots(dir: &Path, end: &str) -> Result<(), String> {
+    let taken = |e: std::fs::DirEntry| e.file_name().to_string_lossy().ends_with(end);
+    if std::fs::read_dir(dir).into_iter().flatten().flatten().any(taken) {
+        return Err(format!(
+            "{} に撮影済みの Chrome の絵がある（始めに消してしまう）。--out に新しい名前を渡す",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 /// 照合の働き手のスタック（深い入れ子の SVG で resvg がスタックを使い切って、全体ごと落ちないように）。
 const WORKER_STACK: usize = 256 << 20;
 
@@ -187,13 +199,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let min_side = crate::corpus::num_arg::<u32>(args, "--min-side", DEFAULT_MIN_SIDE)?;
     let fonts = Fonts::parse(arg(args, "--fonts").unwrap_or("system"))?;
     let items = load_items(&root, args)?;
+    let chrome = Chrome::find()?;
+    chrome.guard.check(items.len())?;
+    keep_shots(&out_dir.join("img"), "-b.png")?;
     // 前の回の出力を残さない（新しい結果と見誤らない）
     for f in ["report.jsonl", "summary.txt", "index.html"] {
         let _ = std::fs::remove_file(out_dir.join(f));
     }
     let _ = std::fs::remove_dir_all(out_dir.join("img"));
     std::fs::create_dir_all(out_dir.join("img")).map_err(|e| e.to_string())?;
-    let chrome = Chrome::find()?;
     eprintln!("フォントを読む…");
     let resvg = Resvg::new(&fonts);
     let faces = resvg.faces();
@@ -437,12 +451,8 @@ fn write_outputs(out_dir: &Path, results: &[Outcome], header: &str) -> Result<()
     // 群ごとの分布と、候補の基準で通る数
     let mut summary = String::new();
     let _ = writeln!(summary, "{header}");
-    let retried = results.iter().filter(|o| o.chrome_attempts > 1).count();
     let fractional = results.iter().filter(|o| o.fractional).count();
-    let _ = writeln!(
-        summary,
-        "Chrome をやり直して撮れたもの：{retried} 件・大きさが整数でないもの（Chrome が引き伸ばす）：{fractional} 件\n"
-    );
+    let _ = writeln!(summary, "大きさが整数でないもの（Chrome が引き伸ばす）：{fractional} 件\n");
     for g in Group::ALL {
         let ms: Vec<&Metrics> =
             results.iter().filter(|o| group(&o.item) == g).filter_map(|o| o.metrics.as_ref()).collect();

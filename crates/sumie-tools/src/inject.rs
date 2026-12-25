@@ -597,7 +597,7 @@ mod tests {
         files.sort();
         let inject = Inject { system: vec!["Times".into()], ..Inject::default() };
         let work = std::env::temp_dir().join(format!("sumie-canary-{}", std::process::id()));
-        let same = crate::chrome_dom::in_parallel(files.len(), &work, |i, work| {
+        let same = crate::chrome_dom::in_turn(files.len(), &work, |i, work| {
             let svg = std::fs::read(&files[i]).map_err(|e| e.to_string())?;
             let Ok(tree) = resvg.tree(&svg) else { return Ok(true) };
             let (px, css) = (crate::oracle::Resvg::size(&tree), crate::oracle::Resvg::css_size(&tree));

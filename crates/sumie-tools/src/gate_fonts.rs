@@ -212,9 +212,12 @@ impl GateFonts {
         work: &Path,
     ) -> Result<(Rgba, u32, Used), String> {
         let (svg, inject) = self.inject.document(svg)?;
+        // 絵だけを撮って、測りで断られるのを避ける。並んだ働き手が、残りの回数を取り合わないように 1 つずつ
+        static TWICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _twice = TWICE.lock().unwrap_or_else(|e| e.into_inner());
+        chrome.guard.check(2)?;
         let (img, attempts) = chrome.render_injected(&Shot { svg, px, css }, &inject, work)?;
-        let dom = || measure(chrome, &work.join("shot.svg"), &["-webkit-font-smoothing"], &work.join("dom"));
-        let dom = dom().or_else(|_| dom())?;
+        let dom = measure(chrome, &work.join("shot.svg"), &["-webkit-font-smoothing"], &work.join("dom"))?;
         Ok((img, attempts, used(&dom, &inject)?))
     }
 }
@@ -530,7 +533,7 @@ mod tests {
             .collect();
         assert!(files.len() > 300, "{}", files.len());
         let work = std::env::temp_dir().join(format!("sumie-gate-text-{}", std::process::id()));
-        let lines = crate::chrome_dom::in_parallel(files.len(), &work, |i, work| {
+        let lines = crate::chrome_dom::in_turn(files.len(), &work, |i, work| {
             let svg = std::fs::read(root.join(&files[i])).map_err(|e| e.to_string())?;
             let Ok(tree) = fonts.resvg.tree(&svg) else {
                 return Ok((false, format!("resvg が断る：{}", files[i])));
