@@ -355,6 +355,7 @@ impl<'b> Expander<'_, 'b> {
         let budget = self.budget;
         budget.spend(cost::OP_STEP)?;
         if !m.plan.is_hot(l.target) {
+            // 展開を待つ値のない中身：写さず、描かない所で使わなかった長すぎる値の警告も溜めたまま（出さない）
             return Ok((base, false));
         }
         if self.busy.get(l.target as usize).is_some_and(|&x| x > 0) {

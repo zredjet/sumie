@@ -1,11 +1,13 @@
 //! `var()` の端の形の試験：1 か所の壊し込みで結果が変わる形（M7 の `var()` の実装の 3 回目のレビュー）。答えは Chrome 159 と同じ。
 
-use super::{budget, fill, of, same, with};
-use crate::cancel::Never;
+use super::{budget, fill, of, same, text, with};
+use crate::cancel::{Cancel, Never};
+use crate::doc::parse;
 use crate::report::WarningKind;
 use crate::style::ParseOptions;
 use crate::xml::NONE;
 use crate::xml::lex::{CALL_VAR, value_calls};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 壊れた値の警告の数と、はじめのものの位置の後ろの字。
 fn bad(body: &str) -> (usize, String) {
@@ -56,6 +58,17 @@ fn marks_in_long_values() {
         assert_eq!(value_calls(v.as_bytes(), &b).unwrap(), CALL_VAR, "{v:?}");
     }
     assert_eq!(value_calls(b"\\76\r\n\nar(--n)", &b).unwrap(), 0);
+    // 長い値の途中でも中止の印を見る（3 つ目の塊の頭で止まる）
+    struct After(AtomicU32);
+    impl Cancel for After {
+        fn cancelled(&self) -> bool {
+            self.0.fetch_sub(1, Ordering::Relaxed) == 0
+        }
+    }
+    let after = After(AtomicU32::new(2));
+    let b = crate::budget::Budget::new(crate::error::Stage::Parse, u64::MAX, u64::MAX, &after);
+    assert_eq!(value_calls(&[b' '; 130_000], &b), Ok(0));
+    assert_eq!(value_calls(&[b' '; 1 << 18], &b), Err(crate::error::Error::Cancelled));
     assert_eq!(of("<path id='a' fill='\\76&#13;&#10;ar(--n,lime)'/>", "a", "fill"), "lime");
 }
 
@@ -93,11 +106,22 @@ fn geometry_attributes_do_not_take_important() {
         ("image", &["x", "y", "width", "height"]),
         ("use", &["x", "y"]),
         ("svg", &["x", "y"]),
+        ("symbol", &["x", "y"]),
     ] {
         for name in names {
             assert_eq!(get(tag, name, ""), "-", "{tag} {name}");
             assert_eq!(get(tag, name, &format!("{name}:3px")), "3px", "{tag} {name}");
         }
+    }
+    for name in ["width", "height"] {
+        let get = |css: &str| {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' {name}='var(--n,7px) !important'><style>{css}</style></svg>"
+            );
+            let d = parse(svg.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+            text(&d, d.styles.of(0), name)
+        };
+        assert_eq!((get(""), get(&format!("svg{{{name}:3px}}"))), ("-".into(), "3px".into()), "{name}");
     }
     for name in ["stroke-width", "stroke-dashoffset"] {
         assert_eq!(get("rect", name, &format!("{name}:3px")), "7px", "{name}");
@@ -115,6 +139,22 @@ fn property_takes_one_name() {
     assert!(refused("--q", "--q"));
     for name in ["--q", "--r"] {
         assert!(!refused("--q --r", name), "{name}");
+    }
+}
+
+/// `var()` のない文書でも、表の行はプロパティの番号の順（`with` が照らす）。
+#[test]
+fn rows_stay_in_order_without_references() {
+    let css =
+        "g{stroke:red;fill:lime;opacity:.5}.a{x:1px;clip-rule:evenodd;fill:red!important;all:unset}#a{y:2px;color:red}";
+    let own =
+        "stroke='blue' y='3' fill='navy' transform='scale(2)' style='width:4px;fill:tan;stroke-width:2;--b:1;cx:3px'";
+    let body = format!("<g id='p' class='a' {own}><rect id='a' class='a' {own}/><svg id='s' {own}/></g>");
+    for uses in ["", "<use href='#p' fill='red'/>", "<use href='#p'/><use href='#a' style='y:5px'/>"] {
+        for flip in [false, true] {
+            let body = if flip { format!("{uses}{body}") } else { format!("{body}{uses}") };
+            assert_eq!(of(&format!("<style>{css}</style>{body}"), "a", "y"), "4px".replace('4', "2"), "{uses}");
+        }
     }
 }
 
