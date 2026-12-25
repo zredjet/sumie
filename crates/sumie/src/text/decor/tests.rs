@@ -71,7 +71,17 @@ fn weights() {
         assert_eq!(line_weight(Thickness::Length(v), 27.0), want);
         assert_eq!(line_weight(Thickness::Percent(v * 5.0), 20.0), want);
     }
+    // 先に大きさを掛ける（先に 100 で割ると 14.499… で 14。Chrome は 15）
+    assert_eq!(line_weight(Thickness::Percent(58.0), 25.0), w(15.0, false));
     assert_eq!((px(0.0), px(-3.0)), (w(0.0, true), w(0.0, true)));
+    // 小数の %：f32 で掛けて割った答えのちょうど .5 で決まる
+    for size in 6..80 {
+        for k in 0..9 {
+            let percent = f64::from((100.0 * (f64::from(k) + 0.5) / f64::from(size)) as f32);
+            let want = half_up(f64::from(percent as f32 * size as f32 / 100.0f32));
+            assert_eq!(line_weight(Thickness::Percent(percent), f64::from(size)).t, want, "{percent}% {size}");
+        }
+    }
 }
 
 /// `from-font`：`post` の値（Chrome 159。40 px・1 em ＝ 1000）。0 は下の高さを切り上げた px から（Savoye LET・Hei・AppleMyungjo の実測）、負は
@@ -125,6 +135,9 @@ fn heights_by_rule() {
     // 下線を字の上に出すときの、箱の端の半端は切り上げる（字の大きさの奇数・端数）
     assert_eq!(of(under, 1.9, up, &Extents::new(15.0, 4.0, 9.0, 20.0)).0, -16.0 - 1.0 - 1.0);
     assert_eq!(of(under, 1.9, up, &Extents::new(15.0, 4.0, 9.0, 19.5)).0, -16.0 - 1.0 - 1.0);
+    // Arial の 12.5 px × 1.2：主な書体の大きさは 15 px ちょうど（f32 の積の 15.000001 だと 1 px 上がる。`m6-d1/refute1-size/fine.py`）
+    assert_eq!(of(under, 1.5, up, &Extents::new(14.0, 3.0, 8.0, 15.0)).0, -15.0);
+    assert_eq!(of(under, 1.5, up, &Extents::new(14.0, 3.0, 8.0, f64::from(12.5f32 * 1.2f32))).0, -16.0);
     // 下の方が高い書体でも、奇数は奇数
     let deep = Extents::new(4.0, 15.0, 9.0, 19.0);
     assert_eq!(of(over, 1.9, down, &deep).0, -4.0 - 1.0 - 1.0);
@@ -544,7 +557,7 @@ fn bands() {
     assert_eq!(band(LineKind::Under, Solid, px(3.0), 40.3), (2.5, 4.5));
     let steady = |style| band(LineKind::Under, style, line_weight(Thickness::Auto, 27.0), 0.0);
     for y in [0.1, 40.3, 77.7, 1234.56, -9.9] {
-        for style in [Solid, Double] {
+        for style in [Solid, Double, Wavy] {
             let b = band(LineKind::Under, style, line_weight(Thickness::Auto, 27.0), y);
             assert_eq!([b.0.to_bits(), b.1.to_bits()], [steady(style).0.to_bits(), steady(style).1.to_bits()], "{y}");
         }
@@ -639,12 +652,17 @@ fn ink_at_the_edges_of_the_band() {
     assert_eq!(of("M20 3H30V4H20Z"), Some((20.0, 30.0)));
     assert_eq!(of("M20 2.5H30V5.5H20Z"), Some((20.0, 30.0)));
     assert_eq!(of("M20 2.5H30V3H20Z"), Some((20.0, 30.0)));
-    // 外から触れるだけ
+    // 外から触れるだけの 1 つの形：始めの点で触れる所は 1 つなので、幅がない
     for d in ["M20 5.5H30V13H20Z", "M20 -5H30V2.5H20Z", "M25 5.5L30 13H20Z", "M25 2.5L20 -5H30Z"] {
         assert_eq!(of(d), None, "{d}");
         assert_eq!(ink_of(d, 5.5, 5.5), None);
         assert_eq!(ink_of(d, 2.5, 2.5), None);
     }
+    // 足が 2 本触れれば、触れるだけでも切る（Courier New の太字 16 px の「#」）
+    assert_eq!(of("M20 -5H22V2.5H20Z M28 -5H30V2.5H28Z"), Some((20.0, 28.0)));
+    // 帯の上と下に分かれた字の、帯の中に落ちた点 1 つ（Palatino 24 px の「ș」の、曲線の外の制御点）
+    assert_eq!(of("M20 -5H30V2H20Z M22 13L25 3L28 13Z"), Some((24.25, 25.75)));
+    assert_eq!(of("M20 -5H30V2H20Z M22 13Q25 3 28 13Z"), None);
     assert_eq!(of("M20 5.375H30V13H20Z"), Some((20.0, 30.0)));
     // 帯の上と下に分かれた字（間を何も通らない）
     assert_eq!(of("M20 -5H30V2H20Z M22 6H28V9H22Z"), None);
@@ -670,14 +688,41 @@ fn ink_of_curves_at_the_edges() {
     // 帯の上の端 (9, 2.5) から外へ出る 3 次曲線：始めの点を数える（前の線は、終わりの点を数えない）
     assert_eq!(ink_of("M20 4H12V3L9 2.5C8 1 7 -3 20 -5Z", 2.5, 5.5), Some((9.0, 20.0)));
     assert_eq!(ink_of("M20 4H12V3L9 2.5Q8 -3 20 -5Z", 2.5, 5.5), Some((9.0, 20.0)));
+    // 帯の下の端で終わる曲線は、終わりの点も数える（続きが縁に沿う線なら、そこを始めの点に持つ線がない）。直線は始めの点だけ
+    for d in ["M20 9Q22 8 24 5.5H30V9Z", "M20 9C21 8 22 7 24 5.5H30V9Z"] {
+        assert_eq!(ink_of(d, 2.5, 5.5), Some((24.0, 30.0)), "{d}");
+    }
+    assert_eq!(ink_of("M20 9L24 5.5H30V9Z", 2.5, 5.5), None);
+    // 3 次曲線の頂点がちょうど触れる（1 つなら幅がない）
+    let bowl = |x: i32| format!("M{x} 9C{x} 4 {0} 4 {0} 9Z", x + 8);
+    assert_eq!(ink_of(&bowl(0), 5.25, 5.25), None);
+    assert_eq!(ink_of(&format!("{}{}", bowl(0), bowl(20)), 5.25, 5.25), Some((4.0, 24.0)));
+    // 終わりの点で触れるだけの曲線：式で解いた交わりが同じ点からわずかにずれても、幅とみない
+    let mut rng = ChaCha::from_u64(77);
+    for _ in 0..2000 {
+        let mut n = || rng.below(9000) as f64 / 700.0;
+        let (x0, x1, x2, x3) = (n(), n(), n(), n());
+        let (y0, y1, y2) = (5.6 + n(), 5.6 + n(), 5.6 + n());
+        for d in [
+            format!("M{x0} {y0}Q{x1} {y1} {x2} 5.5L{x3} 20Z"),
+            format!("M{x0} {y0}C{x1} {y1} {x3} {y2} {x2} 5.5L{x3} 20Z"),
+        ] {
+            assert_eq!(ink_of(&d, 2.5, 5.5), None, "{d}");
+        }
+    }
+    // 縁に沿ってまっすぐ横に走る曲線は数えない
+    assert_eq!(ink_of("M20 9L24 5.5Q27 5.5 30 5.5L35 9Z", 2.5, 5.5), None);
+    assert_eq!(ink_of("M20 9L24 5.5C26 5.5 28 5.5 30 5.5L35 9Z", 2.5, 5.5), None);
 }
 
-/// 帯の中の制御点は、曲線の上になくても数える。ただし、曲線が帯に入らない字は通らない。
+/// 帯の中の制御点は、曲線の上になくても数える。ただし、当たった点が 1 つだけなら幅がないので切らない。
 #[test]
 fn ink_counts_control_points() {
     // 頂点は −0.75 で帯の外、制御点は帯の中
     let arch = "M15 -5Q25 3.5 35 -5Z";
     assert_eq!(ink_of(arch, 2.5, 5.5), None);
+    // 制御点が 2 つなら、曲線が帯に入らなくても切る
+    assert_eq!(ink_of(&format!("{arch}M45 -5Q55 3.5 65 -5Z"), 2.5, 5.5), Some((25.0, 55.0)));
     // 通り抜ける棒があれば、制御点の x まで広がる
     assert_eq!(ink_of(&format!("M10 -5V13H15V-5Z {arch}"), 2.5, 5.5), Some((10.0, 25.0)));
     // 頂点が帯の中で、制御点は外：帯の端を横切る 2 点だけ（いちばん左の極の x は数えない）
@@ -724,7 +769,7 @@ fn ink_matches_a_fine_walk() {
         // 上が正の 1 em の座標から、縮めて裏返す
         let t = Transform { a: 0.5, b: 0.0, c: 0.125, d: -0.25, e: 1.0, f: 2.0 };
         let got = ink(path, &t, Band { lo, hi }, &b).unwrap();
-        let (mut left, mut right, mut through) = (f64::INFINITY, f64::NEG_INFINITY, false);
+        let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
         let mut hit = |x: f64| {
             left = left.min(x);
             right = right.max(x);
@@ -757,20 +802,18 @@ fn ink_matches_a_fine_walk() {
                         hit(last.x + (q.x - last.x) * (y - last.y) / (q.y - last.y));
                     }
                 }
-                // 帯に入る：中の点がある・帯をまたぐ
-                through |= (q.y > lo && q.y < hi) || (last.y <= lo && q.y >= hi) || (last.y >= hi && q.y <= lo);
                 last = q;
             }
         }
         match got {
             Some(i) => {
                 some += 1;
-                assert!(through, "{case} {i:?}");
+                assert!(i.left < i.right, "{case} {i:?}");
                 assert!((i.left - left).abs() < 2e-2 && (i.right - right).abs() < 2e-2, "{case} {i:?} {left} {right}");
             }
             None => {
                 none += 1;
-                assert!(!through || left > right, "{case} {lo} {hi} {left} {right}");
+                assert!(right - left < 2e-2, "{case} {lo} {hi} {left} {right}");
             }
         }
     }
@@ -840,6 +883,69 @@ fn keep_matches_a_grid() {
         let order = |r: &Rect| (r.y0, r.x0);
         assert!(out.as_slice().windows(2).all(|w| order(&w[0]) < order(&w[1])), "{case}");
     }
+}
+
+/// 外の線の行が 1 つずつ狭まる入れ子では、行の組が `2 × 組 ＋ 1` まで増え、手間が [`keep_cost`] に近づく。
+#[test]
+fn keep_cost_of_nested_rows() {
+    for n in [1u64, 4, 16, 60] {
+        let area = Rect { x0: -1.0, y0: 0.0, x1: 10.0 * n as f64, y1: 200.0 };
+        let cuts: Vec<Cut> = (0..n)
+            .map(|k| {
+                let from = 10.0 * k as f64;
+                Cut::new(Gap { from, to: from + 5.0 }, Some((1.0 + k as f64, 199.0 - k as f64)))
+            })
+            .collect();
+        let b = free();
+        let mut out = MVec::new(&b);
+        keep_rects(area, &cuts, &mut out, &b).unwrap();
+        // 切れ目が 1 つずつ増えて減る行の組：1 ＋ 2 ＋ … ＋ (n ＋ 1) ＋ … ＋ 2 ＋ 1 個
+        assert_eq!(out.len() as u64, (n + 1) * (n + 1), "{n}");
+        let (work, bytes) = keep_cost(n, n);
+        assert!(b.work() <= work && b.peak() <= bytes, "{n}：{} ≤ {work}、{} ≤ {bytes}", b.work(), b.peak());
+    }
+}
+
+/// 払いの値そのもの：払い忘れた所があれば、ここで減る（見積もりとの大小だけでは見つからない）。
+#[test]
+fn work_is_paid_everywhere() {
+    let b = free();
+    let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+    let mut w = PathWriter::new(&mut verbs, &mut coords);
+    w.move_to(Point::new(0.0, 0.0)).unwrap();
+    w.line_to(Point::new(9.0, 8.0)).unwrap();
+    w.quad_to(Point::new(4.0, 12.0), Point::new(3.0, 1.0)).unwrap();
+    w.cubic_to(Point::new(2.0, 9.0), Point::new(1.0, -9.0), Point::new(-1.0, 6.0)).unwrap();
+    w.close().unwrap();
+    let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+    let before = b.work();
+    ink(path, &Transform::IDENTITY, Band { lo: 2.0, hi: 4.0 }, &b).unwrap();
+    assert_eq!(b.work() - before, 1504, "墨");
+    let cut = |from: f64, rows| Cut::new(Gap { from, to: from + 2.0 }, rows);
+    let cuts = [cut(1.0, None), cut(5.0, Some((2.0, 4.0))), cut(9.0, Some((3.0, 6.0))), cut(4.0, Some((50.0, 60.0)))];
+    let mut out = MVec::new(&b);
+    let before = b.work();
+    keep_rects(Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }, &cuts, &mut out, &b).unwrap();
+    assert_eq!(b.work() - before, 800, "残す矩形");
+    // 全部が覆われて、矩形を 1 つも書かない
+    let cuts: Vec<Cut> = (0..8).map(|_| Cut::new(Gap { from: -1.0, to: 30.0 }, None)).collect();
+    let before = b.work();
+    keep_rects(Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }, &cuts, &mut out, &b).unwrap();
+    assert!(out.is_empty());
+    assert_eq!(b.work() - before, 546, "書かない");
+}
+
+/// 桁の大きな位置でも、点の数は長さに見合う（足し算の丸めで、長さが伸びない）。半分にすると 0 になる太さは 0 とみる。
+#[test]
+fn counts_do_not_grow_with_the_position() {
+    let two = |n: i32| f64::from_bits(((1023 + n) as u64) << 52);
+    let l = drawn(LineKind::Under, LineStyle::Dotted, px(1.0));
+    for (x, lead, len) in [(two(60), 0.0, 129.0), (0.0, -two(60), 129.0), (two(70), 0.0, 131_073.0), (0.0, 0.0, 129.0)]
+    {
+        let shape = l.form(&Run { lead, ..run(x, 40.0, len) });
+        assert!(shape.count() as f64 <= len / 2.0 + 1.0, "{x} {lead} {len}：{}", shape.count());
+    }
+    assert_eq!(line_weight(Thickness::FromFont(5e-324), 20.0), Weight { t: 0.0, zero: false });
 }
 
 /// 途切れない文字の表は昇順で重ならず、C が先に測った字と合う。
@@ -987,15 +1093,22 @@ fn digest_is_the_same_everywhere() {
     for _ in 0..4000 {
         let size = screen_px(4.0 + r.unit_f64() * 60.0, [1.0, 0.75, 1.5, 2.0][r.below(4) as usize]);
         let (up, down) = (half_up(size * 0.9), half_up(size * 0.22));
-        let e = Extents::new(up, down, x_height(None, r.unit_f64(), 0.9, size), size);
+        let e = Extents::new(up, down, x_height(None, r.unit_f64(), 0.9, 1.0, size), size);
         let mut pick = || baselines[r.below(7) as usize];
         let (text, own, align) = (pick(), pick(), pick());
         let shifts = Shifts::NONE
             .with(e.shift_of(Shift::Length(r.unit_f64() * 9.0 - 4.0)))
-            .with(e.shift_of(Shift::Percent(r.unit_f64() * 90.0)));
+            .with(e.shift_of(Shift::Percent { percent: r.unit_f64() * 90.0, px: size, scale: 1.0 }));
         let own = (r.below(2) == 0).then_some(own);
-        let placed = Placing { text, own, align: (r.below(2) == 0).then_some(align), shifts, snapped: r.below(3) > 0 }
-            .settle(&e);
+        let placed = Placing {
+            text,
+            own,
+            align: (r.below(2) == 0).then_some(align),
+            usual: Baseline::Alphabetic,
+            shifts,
+            snapped: r.below(3) > 0,
+        }
+        .settle(&e);
         let y = placed.line_y(40.0 + r.unit_f64() * 50.0);
         [placed.at, placed.nudge, y].into_iter().for_each(&mut put);
         let thick = match r.below(4) {
@@ -1050,7 +1163,7 @@ fn digest_is_the_same_everywhere() {
         keep_rects(shape.clip_area(), &cuts, &mut out, &b).unwrap();
         out.as_slice().iter().for_each(|q| [q.x0, q.y0, q.x1, q.y1].into_iter().for_each(&mut put));
     }
-    assert_eq!(format!("{h:016x}"), "65298b3650b603b5");
+    assert_eq!(format!("{h:016x}"), "107ee91e26b7f70d");
 }
 
 /// 途切れの切り抜きの範囲：実線は矩形そのもの、点線・破線・二重は、丸い端も入れて 1 px 広い。波は、左右と升の上下の端ちょうど。

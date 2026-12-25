@@ -2802,15 +2802,18 @@ impl Plain for DecorGlyph {}
 
 fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome) -> Result<Check, Error> {
     use crate::geom::{PathRef, PathWriter, Point, Transform};
-    use crate::text::baseline::{Extents, Placing, Shift, Shifts, screen_px, x_height};
+    use crate::text::baseline::{Baseline, Extents, Placing, Shift, Shifts, bounded, screen_px, x_height};
     use crate::text::decor::{
         Cut, Gap, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, above, from_font, ink, ink_cost,
         keep_cost, keep_rects, line, line_weight, noskip::uncut,
     };
     let mut d = DecorBytes { data };
     // 書体の高さと、字の基準線
-    let px = screen_px(d.number(), d.number());
-    let x = x_height((d.byte().is_multiple_of(2)).then(|| d.number()), d.number(), d.number(), px);
+    let (size, zoom) = (d.number(), d.number());
+    let px = screen_px(size, zoom);
+    // 書いた大きさ（`font-size-adjust` の調整の前）は、別の数にする
+    let written = screen_px(size / 2.0, zoom);
+    let x = x_height((d.byte().is_multiple_of(2)).then(|| d.number()), d.number(), d.number(), 1.0, px);
     let e = Extents::new(d.number(), d.number(), x, px);
     let mut shifts = Shifts::NONE;
     for _ in 0..d.byte() % 4 {
@@ -2818,15 +2821,17 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
             0 => Shift::Sub,
             1 => Shift::Super,
             2 => Shift::Length(d.number()),
-            _ => Shift::Percent(d.number()),
+            _ => Shift::Percent { percent: d.number(), px: written, scale: zoom },
         }));
     }
     let own = d.maybe_baseline();
-    let placing =
-        Placing { text: d.baseline(), own, align: d.maybe_baseline(), shifts, snapped: d.byte().is_multiple_of(2) };
+    let (text, align, across) = (d.baseline(), d.maybe_baseline(), !d.byte().is_multiple_of(2));
+    // 縦書きは、既定が `central` で、丸めない
+    let usual = if across { Baseline::Central } else { Baseline::Alphabetic };
+    let placing = Placing { text, own, align, usual, shifts, snapped: !across };
     let placed = placing.settle(&e);
     let y = placed.line_y(d.number());
-    if ![px, x, placed.at, placed.nudge, y].iter().all(|v| v.is_finite()) {
+    if ![px, x, placed.at, placed.nudge, y, placed.line_x(y)].iter().all(|v| v.is_finite()) {
         return Ok(Check::Violation("基準線の答えが有限でない"));
     }
     let run = Run {
@@ -2847,7 +2852,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
     let side = above(budget, if tag == [0, 0] { &[] } else { &tag })?;
     let _ = uncut(char::from_u32(u32::from_le_bytes([d.byte(), d.byte(), d.byte() % 4, 0])).unwrap_or(' '));
     // 線は、字より先に読む（字は入力の終わりまで）
-    let mut lines: [Option<crate::text::decor::Line>; 4] = [None; 4];
+    let mut lines: [Option<(LineStyle, crate::text::decor::Line)>; 4] = [None; 4];
     let wanted = usize::from(d.byte() % 4).saturating_add(1);
     for slot in lines.iter_mut().take(wanted) {
         let kind = match d.byte() % 5 {
@@ -2872,7 +2877,8 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
             3 => Thickness::Length(d.number()),
             _ => Thickness::Percent(d.number()),
         };
-        *slot = line(kind, style, line_weight(thickness, px), LineRule::of(own, placing.text, side), &e);
+        let rule = LineRule::of(own, usual, side);
+        *slot = line(kind, style, line_weight(thickness, written), rule, &e).map(|l| (style, l));
         out.lines = out.lines.saturating_add(usize::from(slot.is_some()));
     }
     // 字：先に全部を読む
@@ -2902,14 +2908,14 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
         let (verbs_to, coords_to) = (verbs.len() as u64, coords.len() as u64);
         glyphs.push(DecorGlyph { verbs_from, verbs_to, coords_from, coords_to, cubics, at, scale })?;
     }
-    // 線を外から順に：前の線の切れ目は、後の線にも残る
+    // 線を外から順に：前の線の切れ目は、後の線にも残る（使う側は同じ種類の線だけに渡す。ここでは、行の組を増やすために全部渡す）
     let mut carried: MVec<'_, Cut> = MVec::new(budget);
     let mut cuts: MVec<'_, Cut> = MVec::new(budget);
     let mut gaps: MVec<'_, DecorGap> = MVec::new(budget);
     let mut left = MVec::new(budget);
-    for (n, line) in (0u64..).zip(lines.iter().flatten()) {
+    for (n, (style, line)) in (0u64..).zip(lines.iter().flatten()) {
         let shape = line.form(&run);
-        let area = shape.clip_area();
+        let mut area = shape.clip_area();
         if shape != LineShape::Empty {
             if ![area.x0, area.y0, area.x1, area.y1].iter().all(|v| v.is_finite())
                 || area.x0 > area.x1
@@ -2921,9 +2927,12 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
             if shape.count() as f64 > math::max(run.len, 0.0) / 2.0 * 1.001 + 4.0 {
                 return Ok(Check::Violation("点・棒・波の数が、長さに見合わない"));
             }
-            if !sound_shape(&shape) {
+            if !sound_shape(&shape, *style) {
                 return Ok(Check::Violation("点・棒・波の端が壊れている"));
             }
+            // 切れ目は横に伸ばした後の座標なので、範囲も線の頭のまわりに伸ばす
+            let [a, b] = [area.x0, area.x1].map(|v| bounded(run.x + (v - run.x) * stretch));
+            (area.x0, area.x1) = (math::min(a, b), math::max(a, b));
         }
         cuts.clear();
         for c in carried.as_slice() {
@@ -2967,7 +2976,11 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
             return Ok(Check::Violation("残した矩形が、切れ目を 1 点ずつ見た答えと違う"));
         }
         // 前の中身のある入れ物に書いても同じ
+        let before = Before::of(budget);
         keep_rects(area, cuts.as_slice(), &mut left, budget)?;
+        if !before.within(budget, keep_cost(cuts.len() as u64, n)) {
+            return Ok(Check::Violation("使い回す入れ物で、手間か確保が見積もりを超えた"));
+        }
         if left.as_slice() != fresh.as_slice() {
             return Ok(Check::Violation("入れ物の前の中身で、残した矩形が変わった"));
         }
@@ -2991,10 +3004,12 @@ struct DecorGap {
 
 impl Plain for DecorGap {}
 
-/// 点・棒・波の、始めと終わりの 1 つが有限で、線の端の内にあるか。
-fn sound_shape(shape: &crate::text::decor::LineShape) -> bool {
-    use crate::text::decor::LineShape;
+/// 点・棒・波の、始めと終わりの 1 つが有限で、線の端の内にあるか。破線の終わりの棒は線の端で終わり、波は線の端から端までを覆うか（桁の大きな位置では
+/// 見ない）。
+fn sound_shape(shape: &crate::text::decor::LineShape, style: crate::text::decor::LineStyle) -> bool {
+    use crate::text::decor::{LineShape, LineStyle};
     let last = shape.count().saturating_sub(1);
+    let plain = |from: f64, to: f64| from.abs() < 1e6 && to.abs() < 1e6;
     match shape {
         LineShape::Empty => true,
         LineShape::Bars(b) => b.from <= b.to && b.t > 0.0 && b.second.is_none_or(f64::is_finite),
@@ -3005,17 +3020,28 @@ fn sound_shape(shape: &crate::text::decor::LineShape) -> bool {
                     let (from, to) = d.dash(k);
                     from.is_finite() && to.is_finite() && d.from <= from && from <= to && to <= d.to
                 })
+                && (!plain(d.from, d.to)
+                    || d.from == d.dash(0).0
+                        && match style {
+                            // 四角い点の終わりは、間でもよい
+                            LineStyle::Dotted if !d.round => d.to - d.dash(last).1 <= d.on + 1e-6,
+                            _ => d.to - d.dash(last).1 <= 1e-6,
+                        })
         }
         LineShape::Wave(w) => {
             w.t > 0.0
                 && w.amp > 0.0
                 && [0, last].iter().all(|&k| w.cubic(k).iter().all(|p| p.x.is_finite() && p.y.is_finite()))
+                && (!plain(w.from, w.to) || {
+                    let ([head, ..], [.., tail]) = (w.cubic(0), w.cubic(last));
+                    head.x <= w.from + 1e-6 && w.from < head.x + 2.0 * w.half + w.t + 1e-6 && w.to <= tail.x + 1e-6
+                })
         }
     }
 }
 
 /// 輪郭を 16 歩ずつ歩いて見る：帯の中（端から少し内）にある線の端の点と、帯の上下の端をまたぐ 1 歩が、どれも `found` の範囲に掛かり、`found` は
-/// 輪郭の左右の端を出ない。帯の中の曲線のふくらみは、墨の端に数えない（Chrome と同じ）ので見ない。桁の大きな数は照らさない。
+/// 輪郭の左右の端を出ない。`found` がなければ、どれも同じ x に掛かる（幅がない）。帯の中の曲線のふくらみは、墨の端に数えない（Chrome と同じ）ので見ない。桁の大きな数は照らさない。
 fn ink_holds(
     budget: &Budget<'_>,
     path: crate::geom::PathRef<'_>,
@@ -3024,7 +3050,7 @@ fn ink_holds(
     found: Option<(f64, f64)>,
 ) -> Result<bool, Error> {
     use crate::geom::{PathSeg, Point, cubic_at, quad_at};
-    if found.is_some_and(|(left, right)| !(left.is_finite() && right.is_finite() && left <= right)) {
+    if found.is_some_and(|(left, right)| !(left.is_finite() && right.is_finite() && left < right)) {
         return Ok(false);
     }
     let coarse = |v: f64| !(v * t.a).is_finite() || !(v * t.d).is_finite() || (v * t.a).abs() + (v * t.d).abs() > 1e6;
@@ -3033,6 +3059,15 @@ fn ink_holds(
     }
     let slack = 1e-4;
     let (mut least, mut most) = (f64::INFINITY, f64::NEG_INFINITY);
+    // `found` がないときの、当たった所の全部に共通の範囲
+    let mut common = (f64::NEG_INFINITY, f64::INFINITY);
+    let mut holds = |lo: f64, hi: f64| match found {
+        Some((left, right)) => left <= hi && right >= lo,
+        None => {
+            common = (math::max(common.0, lo), math::min(common.1, hi));
+            common.0 <= common.1
+        }
+    };
     for seg in path.segments() {
         budget.spend(cost::OP_STEP.saturating_mul(17))?;
         let (points, used) = match seg {
@@ -3054,7 +3089,6 @@ fn ink_holds(
         }
         // 1 歩の間の曲がりの分
         let sag = if used == 2 { slack } else { (hi - lo) / 32.0 + slack };
-        let holds = |lo: f64, hi: f64| found.is_some_and(|(left, right)| lo >= left - slack && hi <= right + slack);
         let mut before: Option<Point> = None;
         for k in 0..=16u32 {
             let u = f64::from(k) / 16.0;
@@ -3064,14 +3098,14 @@ fn ink_holds(
                 _ => cubic_at(a, b, c, end, u),
             };
             let ends = used == 2 || k == 0 || k == 16;
-            if ends && p.y > band.0 + slack && p.y < band.1 - slack && !holds(p.x, p.x) {
+            if ends && p.y > band.0 + slack && p.y < band.1 - slack && !holds(p.x - slack, p.x + slack) {
                 return Ok(false);
             }
             if let Some(q) = before {
                 for y in [band.0, band.1] {
                     let across = (q.y < y - slack && p.y > y + slack) || (q.y > y + slack && p.y < y - slack);
                     let (lo, hi) = (math::min(p.x, q.x) - sag, math::max(p.x, q.x) + sag);
-                    if across && !found.is_some_and(|(left, right)| left <= hi && right >= lo) {
+                    if across && !holds(lo, hi) {
                         return Ok(false);
                     }
                 }

@@ -7,6 +7,8 @@
 //! - 位置の答え（[`Placed::at`]。DOM の口が返す値）は丸めない。描くときだけ、`tspan`・`a`・`textPath` の中の横書きの字を、[`Placed::nudge`] だけ
 //!   縦に動かす（飾りの線も同じだけ動く）。丸めるのは箱のずれの和で、字の要素自身の `dominant-baseline` の分は入らない。和は、部分ごとに 1/64 px
 //!   の升に載せてから足す（基準線の高さは四捨五入、`baseline-shift` は 1 つずつ 0 の側へ切り捨て）
+//! - 飾りの線の高さは、字の箱の角（横書きは上の端、縦書きは左の端）を 1/64 px の升へ 0 の側に切り捨てた所から数える（[`Placed::line_y`]・
+//!   [`Placed::line_x`]）。`y` そのものを切り捨てるのとは、箱が座標の負の側に出る字（平行移動した `g` の中の小さい `y`）で違う
 //!
 //! どの値も Chrome 159 を測って決めた（ADR-242・ADR-253）。答えは、どんな入力でも有限（±2⁹⁶ の内）。
 
@@ -30,13 +32,21 @@ pub(crate) fn cut64(v: f64) -> f64 {
     (v * 64.0).trunc() / 64.0
 }
 
-/// 1/64 px に四捨五入する。
+/// 1/64 px に四捨五入する（ちょうど .5 は小さい方へ。[`half_up`] と逆）。
 fn near64(v: f64) -> f64 {
-    half_up(v * 64.0) / 64.0
+    (v * 64.0 - 0.5).ceil() / 64.0
 }
 
 /// 画面の px の、文字の大きさ。Chrome は大きさも倍率も f32 で持つので、f32 に丸めてから掛ける（積も f32）。`size` と `scale` は、文字の大きさ
-/// （ユーザー単位。書体の大きさの調整を含む）と、画面への倍率。
+/// （ユーザー単位）と、画面への倍率。
+///
+/// 大きさは 2 つを使い分ける（`font-size-adjust` のある字で違う。Chrome 159 の実測）：
+/// - **書いた大きさ**（`font-size`。調整の前）の [`screen_px`]：`baseline-shift` の %（[`Shift::Percent`]）と、自動と % の太さ（`decor::line_weight`）。
+///   `em` の長さも、調整の前の大きさで解いておく
+/// - **主な書体の大きさ**（`text::layout::main_px` の答え。調整の後で、0.01 px に切り捨てたもの）：上下の高さ・`x` の高さ・`central` の線の式
+///   （[`Extents`]）と、`from-font` の太さ（`decor::from_font`）
+///
+/// 縮めた小文字（`small-caps`）と代わりの書体の字でも、この 2 つのまま（区切りごとの `text::layout::RunLook::px` は使わない）。
 #[allow(dead_code, reason = "D をつなぐ単位が使う")]
 pub(crate) fn screen_px(size: f64, scale: f64) -> f64 {
     let (size, scale) = (bounded(size) as f32, bounded(scale) as f32);
@@ -71,7 +81,8 @@ pub(crate) struct Extents {
 }
 
 impl Extents {
-    /// `up`・`down` は、画面の px で別々に四捨五入した上と下の高さ（下も正）。`x_height` は [`x_height`] の答え、`px` は [`screen_px`] の答え。
+    /// `up`・`down` は、画面の px で別々に四捨五入した上と下の高さ（下も正）。`x_height` は [`x_height`] の答え。`px` は、主な書体の大きさ
+    /// （`text::layout::main_px` の答え。[`screen_px`] だと、12.5 px × 1.2 が f32 で 15 をわずかに超え、`central` の線が 1 px ずれる）。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn new(up: f64, down: f64, x_height: f64, px: f64) -> Extents {
         Extents { up: bounded(up), down: bounded(down), x_height: bounded(x_height), px: math::max(bounded(px), 0.0) }
@@ -112,8 +123,15 @@ impl Extents {
             Shift::Sub => (self.up + self.down) / 2.0,
             Shift::Super => -(self.up + self.down) / 2.0,
             Shift::Length(v) => -bounded(v),
-            // % は、四捨五入した文字の大きさに対する割合
-            Shift::Percent(p) => bounded(-(bounded(p) / 100.0 * half_up(self.px))),
+            // % は、四捨五入した文字の大きさに対する割合。Chrome は大きさをユーザー単位に戻してから割合を取り、1 回ごとに f32 に丸める（58% × 25 が
+            // 14.5 に届くか、−50% × 15 px × 1.5 倍が 11.5 に届かないかは、この順で決まる）
+            Shift::Percent { percent, px, scale } => {
+                let scale = f64::from(bounded(scale) as f32);
+                let user = f64::from((half_up(bounded(px)) / scale) as f32);
+                let part = f64::from((bounded(user) * bounded(percent)) as f32);
+                let part = f64::from((bounded(part) / 100.0) as f32);
+                bounded(-f64::from((part * scale) as f32))
+            }
         }
     }
 }
@@ -125,8 +143,13 @@ pub(crate) enum Shift {
     Super,
     /// 画面の px の長さ（書いた長さ × 倍率。丸めない）。正は上へ
     Length(f64),
-    /// 書いた数のまま（50% は 50）
-    Percent(f64),
+    /// `percent` は書いた数のまま（50% は 50）、`px` は、書いた要素の文字の大きさ（調整の**前**の [`screen_px`]）、`scale` は
+    /// 画面への倍率
+    Percent {
+        percent: f64,
+        px: f64,
+        scale: f64,
+    },
 }
 
 /// `baseline-shift` の積もり（画面の px。下が正）。
@@ -160,6 +183,8 @@ pub(crate) struct Placing {
     pub(crate) own: Option<Baseline>,
     /// 字の直下の要素の `alignment-baseline`（`auto`・効かない値・`text` に書いたものは None）
     pub(crate) align: Option<Baseline>,
+    /// 書字方向の既定（`text` の `auto` を直した値）
+    pub(crate) usual: Baseline,
     pub(crate) shifts: Shifts,
     /// 描くときに丸めるか：横書きで、字が `tspan`・`a`・`textPath` の中にある（`text` の直下でない）
     pub(crate) snapped: bool,
@@ -172,15 +197,27 @@ pub(crate) struct Placed {
     pub(crate) at: f64,
     /// 字を描くときだけ足す量。およそ ±0.5 の内（升に載せる分だけ、部分 1 つにつき 1/64 まで広がる）。`tspan` などの中でなければ 0
     pub(crate) nudge: f64,
-    /// 飾りの線の位置：部分ごとに 1/64 px の升に載せて足したもの（丸める字なら `at` ＋ `nudge` と同じ）
-    line: f64,
+    /// 部分ごとに 1/64 px の升に載せて足した位置（丸める前）
+    shift: f64,
+    /// `shift` から、丸めて動く量（丸めなければ 0）
+    snap: f64,
+    /// 字の箱の上下の高さ
+    up: f64,
+    down: f64,
 }
 
 impl Placed {
-    /// 飾りの線が乗るベースライン（`decor::Run::y`）。`y` は、`y`・`dy` で決まる点の画面の px で、これも 1/64 px へ切り捨てる。
+    /// 横書きの、飾りの線が乗るベースライン（`decor::Run::y`）。`y` は、`y`・`dy` で決まる点の画面の px（文字の座標）。
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn line_y(&self, y: f64) -> f64 {
-        bounded(cut64(bounded(y)) + self.line)
+        bounded(cut64(bounded(y) + self.shift - self.up) + self.up + self.snap)
+    }
+
+    /// 縦書きの、アルファベットのベースラインの x（`decor::Run::x`。このとき `decor::Run::lead` は下の高さ）。`x` は、`x`・`dx` で決まる点の画面の
+    /// px（文字の座標）。ずれは字の上の向き ＝ 右へ動く。字の上が左を向く `sideways-lr` には使えない（測っていない）。
+    #[allow(dead_code, reason = "D をつなぐ単位が使う")]
+    pub(crate) fn line_x(&self, x: f64) -> f64 {
+        bounded(cut64(bounded(x) - self.shift - self.down) + self.down)
     }
 }
 
@@ -189,34 +226,40 @@ impl Placing {
     #[allow(dead_code, reason = "D をつなぐ単位が使う")]
     pub(crate) fn settle(&self, extents: &Extents) -> Placed {
         // 位置と、丸める箱のずれの和（どちらも `baseline-shift` の前）。`alignment-baseline` は、字の要素の箱を `text` の基準線から外して合わせる。
-        // そのとき、要素自身の `dominant-baseline` の分は箱のずれから引かれる（ふつうは `text` の値と同じで消える）
+        // そのとき、要素自身の `dominant-baseline`（`auto` なら書字方向の既定）の分は箱のずれから引かれる（ふつうは `text` の値と同じで消える）
         let on_grid = |grid: fn(f64) -> f64| {
             let text = grid(extents.drop(self.text));
             let own = self.own.map(|k| grid(extents.drop(k)));
             match self.align.map(|k| grid(extents.drop(k))) {
-                Some(align) => (align + if own.is_none() { text } else { 0.0 }, align + (text - own.unwrap_or(0.0))),
+                Some(align) => {
+                    let boxes = align + (text - own.unwrap_or_else(|| grid(extents.drop(self.usual))));
+                    (if own.is_none() { boxes } else { align }, boxes)
+                }
                 None => (own.unwrap_or(text), text),
             }
         };
         let at = bounded(on_grid(|v| v).0 + self.shifts.sum);
         let (on, boxes) = on_grid(near64);
         let moved = boxes + self.shifts.cut;
-        let line = bounded(on - boxes + if self.snapped { half_up(moved) } else { moved });
-        Placed { at, nudge: if self.snapped { line - at } else { 0.0 }, line }
+        let shift = bounded(on + self.shifts.cut);
+        let snap = if self.snapped { half_up(moved) - moved } else { 0.0 };
+        let nudge = if self.snapped { shift + snap - at } else { 0.0 };
+        Placed { at, nudge, shift, snap, up: extents.up, down: extents.down }
     }
 }
 
-/// `x` の高さ（画面の px。丸めない）。`glyph` は「x」の字形の上の端（1 em に対する比。字形はあるが輪郭がなければ 0、字形がなければ None）、`written`
-/// は `OS/2` の `sxHeight`（1 em に対する比。書いていなければ 0）、`ascent` は丸める前の上の高さ（1 em に対する比）、`px` は字を描く大きさ
-/// （`text::layout::RunLook::px`。0.01 px に切り捨てたもの）。
+/// `x` の高さ（画面の px。丸めない）。`glyph`・`written`・`ascent` は書体の単位で、`upem` は 1 em の単位の数：`glyph` は「x」の字形の上の端（字形は
+/// あるが輪郭がなければ 0、字形がなければ None）、`written` は `OS/2` の `sxHeight`（`font::metrics::Metrics::x_height`。版 1 までの表と 0 以下の値は、
+/// 読む側が落としているので 0）、`ascent` は上の高さ。`px` は主な書体の大きさ（`text::layout::main_px` の答え）。
 #[allow(dead_code, reason = "D をつなぐ単位が使う")]
-pub(crate) fn x_height(glyph: Option<f64>, written: f64, ascent: f64, px: f64) -> f64 {
-    let em = match glyph {
+pub(crate) fn x_height(glyph: Option<f64>, written: f64, ascent: f64, upem: f64, px: f64) -> f64 {
+    let top = match glyph {
         Some(top) => bounded(top),
         None if written > 0.0 => bounded(written),
         None => bounded(ascent) * 2.0 / 3.0,
     };
-    bounded(em * bounded(px))
+    // 先に掛ける（先に割ると、1 em が 2 のべきでない書体の半分が、1/64 px のちょうど .5 を外れる）
+    bounded(top * bounded(px) / bounded(upem))
 }
 
 #[cfg(test)]

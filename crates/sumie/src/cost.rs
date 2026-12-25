@@ -840,11 +840,11 @@ pub(crate) const fn decor_ink(verbs: u64, cubics: u64) -> u64 {
     verbs.saturating_mul(INK_SEGMENT).saturating_add(cubics.saturating_mul(INK_CUBIC.saturating_add(6 * INK_ROOT)))
 }
 
-/// 線の矩形から切れ目 `cuts` 個（そのうち、後の線に残る外の線の切れ目の行が、違うもので `lines` 組）を抜く手間と確保の上限
+/// 線の矩形から切れ目 `cuts` 個（そのうち、後の線に残る外の線の切れ目の行が、違うもので `row_sets` 組）を抜く手間と確保の上限
 /// （`text::decor::keep_rects`。書く並びを使い回しても同じ。`cut`・`rect` は、切れ目と矩形のバイト数）。
-pub(crate) const fn decor_keep(cuts: u64, lines: u64, cut: u64, rect: u64) -> (u64, u64) {
+pub(crate) const fn decor_keep(cuts: u64, row_sets: u64, cut: u64, rect: u64) -> (u64, u64) {
     // 行の組は、外の線の上下の端で分かれる
-    let strips = lines.saturating_mul(2).saturating_add(1);
+    let strips = row_sets.saturating_mul(2).saturating_add(1);
     let edges = cuts.saturating_mul(2).saturating_add(2);
     let (rect_work, rect_bytes) = pushes(strips.saturating_mul(cuts.saturating_add(1)), rect);
     let work = (2 * ALLOC_STEP)

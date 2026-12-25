@@ -22,8 +22,14 @@ const KINDS: [Baseline; 7] = [
     Baseline::Bottom,
 ];
 
+/// 横書きの線の高さを升の数で：字の箱の上の端（`y` ＋ ずれ − 上の高さ）を 0 の側へ切り捨て、上の高さと、丸めて動く量を足し戻す。
+fn naive_line(e: &Extents, shift: i64, snap: i64, y: f64) -> f64 {
+    let top = (y * 64.0 + shift as f64 - e.up() * 64.0) as i64;
+    (top + snap) as f64 / 64.0 + e.up()
+}
+
 fn placing(text: Baseline, own: Option<Baseline>, align: Option<Baseline>, shifts: f64, snapped: bool) -> Placing {
-    Placing { text, own, align, shifts: Shifts::NONE.with(shifts), snapped }
+    Placing { text, own, align, usual: Baseline::Alphabetic, shifts: Shifts::NONE.with(shifts), snapped }
 }
 
 /// Helvetica 40 px（上 31・下 9）の形：高さの 7 つの式。
@@ -40,9 +46,11 @@ fn drops_by_kind() {
 #[test]
 fn percent_uses_the_rounded_size() {
     for (size, scale, want) in [(7.3, 1.0, 3.5), (7.3, 2.0, 7.5), (7.5, 1.0, 4.0), (7.49, 1.0, 3.5)] {
-        let e = Extents::new(6.0, 2.0, 4.0, screen_px(size, scale));
-        assert_eq!(e.shift_of(Shift::Percent(50.0)), -want, "{size} × {scale}");
-        assert_eq!(e.shift_of(Shift::Percent(-100.0)), 2.0 * want);
+        // 上下の高さと `central` の大きさ（`font-size-adjust` の調整の後）には依らない
+        let e = Extents::new(6.0, 2.0, 4.0, 99.0);
+        let px = screen_px(size, scale);
+        assert_eq!(e.shift_of(Shift::Percent { percent: 50.0, px, scale }), -want, "{size} × {scale}");
+        assert_eq!(e.shift_of(Shift::Percent { percent: -100.0, px, scale }), 2.0 * want);
     }
 }
 
@@ -57,16 +65,54 @@ fn screen_px_is_single_precision() {
     }
 }
 
+/// % のずれは、全部を f32 で計算したものと同じ（ユーザー単位の大きさ → 割合 → 画面の px）。x の高さは、先に掛けたものと同じ。
+#[test]
+fn percent_is_single_precision_all_the_way() {
+    let e = Extents::new(6.0, 2.0, 4.0, 99.0);
+    let mut rng = ChaCha::from_u64(0x9e7c);
+    for _ in 0..5000 {
+        let percent = rng.below(1600) as f64 / 8.0 - 100.0;
+        let scale = [1.0, 1.5, 0.75, 1.1, 1.25, 3.0][rng.below(6) as usize];
+        let px = 6.0 + rng.below(4000) as f64 / 40.0;
+        let want = (half_up(px) as f32 / scale as f32) * percent as f32 / 100.0f32 * scale as f32;
+        assert_eq!(e.shift_of(Shift::Percent { percent, px, scale }), -f64::from(want), "{percent}% {px} {scale}");
+        let top = rng.below(2000) as f64;
+        assert_eq!(x_height(Some(top), 0.0, 0.0, 2000.0, px), top * px / 2000.0);
+    }
+}
+
+/// 縦書きの `alignment-baseline`：`dominant-baseline` をどこにも書いていなければ、既定の `central` の高さは消えて、書いた値の高さだけ動く
+/// （`refute1-value/last.py`）。
+#[test]
+fn alignment_replaces_the_usual_baseline() {
+    let e = Extents::new(18.0, 4.0, 10.0, 20.0);
+    let of =
+        |text, own, usual| Placing { usual, ..placing(text, own, Some(Baseline::Middle), 0.0, false) }.settle(&e).at;
+    let (plain, central) = (Baseline::Alphabetic, Baseline::Central);
+    assert_eq!(of(central, None, central), 5.0);
+    assert_eq!(of(plain, None, central), 5.0 - 7.0);
+    assert_eq!(of(central, Some(plain), central), 5.0);
+    // 横書きの既定は高さ 0
+    assert_eq!(of(central, None, plain), 12.0);
+}
+
+/// `font-size-adjust`（Arial 24 px・0.8 ＝ 37.02 px）の 100% のずれは、調整の前の 24 px（`m6-d1/refute1-size/`）。
+#[test]
+fn percent_ignores_the_adjusted_size() {
+    let e = Extents::new(34.0, 8.0, 19.2, 37.02);
+    assert_eq!(e.shift_of(Shift::Percent { percent: 100.0, px: screen_px(24.0, 1.0), scale: 1.0 }), -24.0);
+}
+
 /// `x` の高さの取り方の順（字形 → `OS/2` → 上の高さの 2/3）。
 #[test]
 fn x_height_order() {
-    assert_eq!(x_height(Some(0.432), 0.5, 0.8, 200.0), 86.4);
+    assert_eq!(x_height(Some(0.432), 0.5, 0.8, 1.0, 200.0), 86.4);
     // 空の字形は 0（`OS/2` へ進まない）
-    assert_eq!(x_height(Some(0.0), 0.5, 0.8, 200.0), 0.0);
-    assert_eq!(x_height(None, 0.3, 0.8, 200.0), 60.0);
+    assert_eq!(x_height(Some(0.0), 0.5, 0.8, 1.0, 200.0), 0.0);
+    assert_eq!(x_height(None, 0.3, 0.8, 1.0, 200.0), 60.0);
     // 丸める前の上の高さ：0.6 × 200 ＝ 120 の 2/3
-    assert!((x_height(None, 0.0, 0.6, 200.0) - 80.0).abs() < 1e-12);
-    assert!((x_height(None, 0.0, 0.933_625, 12.0) - 7.469).abs() < 1e-12);
+    assert!((x_height(None, 0.0, 0.6, 1.0, 200.0) - 80.0).abs() < 1e-12);
+    assert!((x_height(None, 0.0, 0.933_625, 1.0, 12.0) - 7.469).abs() < 1e-12);
 }
 
 /// 丸めは `tspan` の中だけ、ちょうど .5 は下へ。A − D が奇数の `central` の字は、半 px 下がる。
@@ -74,14 +120,16 @@ fn x_height_order() {
 fn nudge_rounds_down_and_only_inside() {
     let e = Extents::new(10.0, 3.0, 7.0, 13.0);
     let at = |shifts, snapped| placing(Baseline::Central, None, None, shifts, snapped).settle(&e);
-    assert_eq!(at(0.0, false), Placed { at: 3.5, nudge: 0.0, line: 3.5 });
-    assert_eq!(at(0.0, true), Placed { at: 3.5, nudge: 0.5, line: 4.0 });
+    // 線の高さは `y` ＝ 40 で見る（箱の上の端が正の側にある）
+    let look = |p: Placed| (p.at, p.nudge, p.line_y(40.0) - 40.0);
+    assert_eq!(look(at(0.0, false)), (3.5, 0.0, 3.5));
+    assert_eq!(look(at(0.0, true)), (3.5, 0.5, 4.0));
     // 上へ 2.3 px：1.2 → 1
     let up = at(-2.3, true);
-    assert_eq!((up.at, up.line), (1.2000000000000002, 1.0));
+    assert_eq!((up.at, up.line_y(40.0)), (1.2000000000000002, 41.0));
     assert!((up.at + up.nudge - 1.0).abs() < 1e-15);
     // `text` の直下の字の線は、丸めずに升に載るだけ（2.3 は 147/64 へ切り捨て）
-    assert_eq!((at(-2.3, false).nudge, at(-2.3, false).line), (0.0, 3.5 - 147.0 / 64.0));
+    assert_eq!((at(-2.3, false).nudge, at(-2.3, false).line_y(40.0)), (0.0, 43.5 - 147.0 / 64.0));
     // 負の .5 も下へ（−3.5 → −3）
     let e = Extents::new(3.0, 10.0, 7.0, 13.0);
     let p = placing(Baseline::Central, None, None, 0.0, true).settle(&e);
@@ -106,14 +154,52 @@ fn lines_sit_on_the_grid() {
     assert!((p.at - 10.4).abs() < 1e-12 && (p.at + p.nudge - p.line_y(0.0)).abs() < 1e-12);
 }
 
+/// 字の箱が座標の負の側に出る字では、切り捨ての向きが逆になる（Arial の下線を平行移動した `g` の中で測った、点線の行。
+/// `m6-d1/review1-value/row1.py`・`grid4.py`）。
+#[test]
+fn the_box_corner_is_cut_toward_zero() {
+    let plain = |up, y: f64| {
+        let e = Extents::new(up, 3.0, 6.0, 12.0);
+        placing(Baseline::Alphabetic, None, None, 0.0, false).settle(&e).line_y(y)
+    };
+    // 12 px（上 11）の y ＝ 8.4：−2.6 → −2.59375
+    assert_eq!(plain(11.0, 8.4), 11.0 - 166.0 / 64.0);
+    assert_eq!(plain(11.0, 2.4), 11.0 - 550.0 / 64.0);
+    assert_eq!(plain(9.0, 3.49), 9.0 - 352.0 / 64.0);
+    // 箱が正の側なら、`y` を切り捨てるのと同じ
+    assert_eq!(plain(11.0, 20.4), 20.0 + 25.0 / 64.0);
+    // 縦書きは、箱の左の端（x − ずれ − 下の高さ）
+    let e = Extents::new(16.0, 4.0, 10.0, 20.0);
+    let p = placing(Baseline::Central, None, None, 0.0, false).settle(&e);
+    assert_eq!(p.line_x(30.4), 24.0 + 25.0 / 64.0);
+    assert_eq!(p.line_x(3.3), 4.0 - 428.0 / 64.0);
+}
+
+/// 基準線の高さのちょうど .5 は小さい方へ（Gill Sans 20 px の `middle` は 287.5/64。字も線も 4 px だけ動く。`m6-d1/review1-value/tie3.py`）。
+/// % は、先に大きさを掛ける（`pct.py`）。
+#[test]
+fn ties_of_the_drop_go_up() {
+    let e = Extents::new(18.0, 5.0, 2.0 * 287.5 / 64.0, 20.0);
+    let p = placing(Baseline::Middle, None, None, 0.0, true).settle(&e);
+    assert_eq!((p.at + p.nudge, p.line_y(60.0)), (4.0, 64.0));
+    for (percent, px, want) in [(58.0, 25.0, -14.5), (70.0, 45.0, -31.5), (29.0, 50.0, -14.5), (53.0, 50.0, -26.5)] {
+        assert_eq!(e.shift_of(Shift::Percent { percent, px, scale: 1.0 }), want);
+    }
+    // 倍率のある字は、ユーザー単位に戻して f32 で割合を取るので、11.5 に届かない（15 px × 1.5 倍の −50%。Chrome は 11 px。`refute1-value/c4d.py`）
+    let shift = e.shift_of(Shift::Percent { percent: -50.0, px: screen_px(15.0, 1.5), scale: 1.5 });
+    assert!(shift < 11.5 && shift > 11.499, "{shift}");
+    // 1 em が 2 のべきでない書体の x の高さは、先に掛ける
+    assert_eq!(x_height(Some(1062.0), 0.0, 0.0, 2000.0, 25.0), 1062.0 * 25.0 / 2000.0);
+}
+
 /// 丸める和は、部分ごとに 1/64 px の升に載せて足す：基準線の高さは四捨五入、`baseline-shift` は 1 つずつ 0 の側へ切り捨て（Chrome の境は
 /// `m6-d1/unit64.py`・`unit64b.py`）。
 #[test]
 fn nudge_adds_the_parts_on_the_grid() {
     let moved = |text, align, x_height: f64, up: f64, shifts: &[f64]| {
         let shifts = shifts.iter().fold(Shifts::NONE, |sum, v| sum.with(*v));
-        let p =
-            Placing { text, own: None, align, shifts, snapped: true }.settle(&Extents::new(up, 4.0, x_height, 20.0));
+        let p = Placing { text, own: None, align, usual: Baseline::Alphabetic, shifts, snapped: true }
+            .settle(&Extents::new(up, 4.0, x_height, 20.0));
         p.at + p.nudge
     };
     let plain = |shifts: &[f64]| moved(Baseline::Alphabetic, None, 10.0, 16.0, shifts);
@@ -135,7 +221,7 @@ fn nudge_adds_the_parts_on_the_grid() {
 
 /// 位置と丸める和（`m6-c1/check5/i5.py` で、Helvetica などの 37 px と 25 px・3 つの `text` の値・5 つの要素の値・4 つの `alignment-baseline`・
 /// 2 つのずれの 240 組を、Chrome の画素と照らして外れ 0 だった式）を、場合分けのまま書き下したもの。
-fn naive(e: &Extents, p: &Placing, shift: f64) -> (f64, f64) {
+fn naive(e: &Extents, p: &Placing, shift: f64) -> (f64, i64, i64) {
     let h = |k: Baseline| match k {
         Baseline::Alphabetic => 0.0,
         Baseline::Middle => e.x_height() * 0.5,
@@ -146,22 +232,22 @@ fn naive(e: &Extents, p: &Placing, shift: f64) -> (f64, f64) {
         Baseline::Bottom => 0.0 - e.down(),
     };
     let place = match (p.align, p.own) {
-        (Some(a), None) => h(a) + h(p.text),
+        (Some(a), None) => h(a) + h(p.text) - h(p.usual),
         (Some(a), Some(_)) => h(a),
         (None, None) => h(p.text),
         (None, Some(own)) => h(own),
     };
     // 描く位置は 1/64 px の升の数（整数）で
-    let near = |k: Baseline| (h(k) * 64.0 + 0.5).floor() as i64;
+    let near = |k: Baseline| (h(k) * 64.0 - 0.5).ceil() as i64;
     let cut = (shift * 64.0) as i64;
     let (on, grid) = match (p.align, p.own) {
-        (Some(a), None) => (near(a) + near(p.text), near(a) + near(p.text)),
+        (Some(a), None) => (near(a) + near(p.text) - near(p.usual), near(a) + near(p.text) - near(p.usual)),
         (Some(a), Some(own)) => (near(a), near(a) + near(p.text) - near(own)),
         (None, None) => (near(p.text), near(p.text)),
         (None, Some(own)) => (near(own), near(p.text)),
     };
-    let line = if p.snapped { (grid + cut + 32).div_euclid(64) * 64 + on - grid } else { on + cut };
-    (place + shift, line as f64 / 64.0)
+    let snap = if p.snapped { (grid + cut + 32).div_euclid(64) * 64 - grid - cut } else { 0 };
+    (place + shift, on + cut, snap)
 }
 
 #[test]
@@ -181,10 +267,18 @@ fn placing_matches_the_case_by_case_form() {
         let own = (rng.below(3) > 0).then(|| kind(&mut rng));
         let align = (rng.below(2) > 0).then(|| kind(&mut rng));
         let e = Extents::new(up, down, x_height, 20.0);
-        let p = placing(text, own, align, shifts, rng.below(4) > 0);
+        let snapped = rng.below(4) > 0;
+        // 縦書きは、既定が `central` で、丸めない
+        let usual = if snapped || rng.below(2) == 0 { Baseline::Alphabetic } else { Baseline::Central };
+        let p = Placing { usual, ..placing(text, own, align, shifts, snapped) };
         let (got, want) = (p.settle(&e), naive(&e, &p, shifts));
-        assert!((got.at - want.0).abs() < 1e-9 && got.line == want.1, "{p:?} {e:?} {got:?} {want:?}");
-        assert_eq!(got.nudge, if p.snapped { got.line - got.at } else { 0.0 });
+        assert!((got.at - want.0).abs() < 1e-9, "{p:?} {e:?} {got:?} {want:?}");
+        assert_eq!((got.shift * 64.0, got.snap * 64.0), (want.1 as f64, want.2 as f64), "{p:?} {e:?}");
+        assert_eq!(got.nudge, if p.snapped { got.shift + got.snap - got.at } else { 0.0 });
+        let y = rng.below(1 << 20) as f64 / 8000.0 - 60.0;
+        assert_eq!(got.line_y(y), naive_line(&e, want.1, want.2, y), "{p:?} {e:?} {y}");
+        let left = ((y - e.down()) * 64.0 - want.1 as f64) as i64;
+        assert_eq!(got.line_x(y), left as f64 / 64.0 + e.down(), "{p:?} {e:?} {y}");
         assert!(got.nudge.abs() < 0.5 + 4.0 / 64.0);
         halves += u32::from(got.nudge == 0.5);
     }
@@ -203,17 +297,20 @@ fn everything_stays_finite() {
                 for shifts in wild {
                     let p = placing(k, Some(Baseline::Top), Some(Baseline::Central), shifts, true).settle(&e);
                     assert!(
-                        p.at.abs() <= FAR && p.nudge.is_finite() && p.line_y(a).abs() <= FAR,
+                        p.at.abs() <= FAR
+                            && p.nudge.is_finite()
+                            && p.line_y(a).abs() <= FAR
+                            && p.line_x(a).abs() <= FAR,
                         "{a} {b} {k:?} {shifts} {p:?}"
                     );
                 }
             }
-            for s in [Shift::Sub, Shift::Super, Shift::Length(a), Shift::Percent(a)] {
+            for s in [Shift::Sub, Shift::Super, Shift::Length(a), Shift::Percent { percent: a, px: b, scale: a }] {
                 assert!(e.shift_of(s).abs() <= FAR);
             }
             let sum = Shifts::NONE.with(a).with(b);
-            assert!(sum.sum.abs() <= FAR && sum.cut.abs() <= FAR && x_height(Some(a), b, a, b).is_finite());
-            assert!(x_height(None, a, b, a).is_finite());
+            assert!(sum.sum.abs() <= FAR && sum.cut.abs() <= FAR && x_height(Some(a), b, a, 1.0, b).is_finite());
+            assert!(x_height(None, a, b, 1.0, a).is_finite());
         }
     }
     assert_eq!(Shifts::NONE.with(FAR).with(FAR), Shifts { sum: FAR, cut: FAR });
