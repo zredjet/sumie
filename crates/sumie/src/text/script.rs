@@ -279,17 +279,18 @@ impl Current {
 /// `chars`（字は `letter` で読む）を文字の種類で区切り、`out` の後ろに足す（番号は `chars` の頭から）。手間は字の数に比例する（[`cost::SCRIPT_CHAR`]・
 /// 種類がいくつかある字の [`cost::SCRIPT_SET`]・閉じ括弧の [`cost::SCRIPT_CLOSE`]）。
 ///
-/// 全部がラテンとみなす字（数字・ASCII の記号など）なら、全体をラテン文字とする。ただし、2 字目からに `moved`（`x`・`y` を書いた字）があれば、
-/// ふつうの道で決める：数字と記号だけの文は、種類の決まらない並び（書体の札は `DFLT`）になる（Chrome 159）。
+/// 全部がラテンとみなす字（数字・ASCII の記号など）なら、全体をラテン文字とする。ただし、2 字目からに `moved`（`x`・`y` を書いた字）があるか、
+/// `directed`（[`TextInput::directed`](super::input::TextInput::directed)）なら、ふつうの道で決める：数字と記号だけの文は、種類の決まらない並び（書体の札は `DFLT`）に
+/// なる（Chrome 159）。
 pub(crate) fn script_runs<T>(
     budget: &Budget<'_>,
     chars: &[T],
     letter: impl Fn(&T) -> char,
-    moved: impl Fn(&T) -> bool,
+    (moved, directed): (impl Fn(&T) -> bool, bool),
     out: &mut MVec<'_, ScriptRun>,
 ) -> Result<(), Error> {
     let base = out.len();
-    let mut latin = true;
+    let mut latin = !directed;
     let mut n = 0u32;
     for c in chars {
         budget.spend(cost::OP_STEP)?;

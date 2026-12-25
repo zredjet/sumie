@@ -45,7 +45,7 @@ main が古い版に追記したときも）、どう合わせても通らない
 | `name` | 例の名前（ファイルの中で重ならない） |
 | `fonts` | 書体のファイルの BLAKE3 を、集まりに入れる順に `,` でつないだもの |
 | `fallback` | いつもの代わりの並び（家の名前を `,` でつないだもの。なければ空。言語ごとの並びは空） |
-| `spans` | `text` の中身。値の組 1 つを `鍵=値` の `;` つなぎにし、組と組は `/` でつなぐ。鍵は `font`（家の名前を `,` で）・`size`・`weight`・`stretch`・`italic`・`lang`・`caps`・`trim`・`features`・`axes`（どちらも `名前 値` を `,` で）・`proportional`・`letter-spacing`・`no-synthesis`（合成を止めるものの番号を空白で）・`placed`・`apart`（字の番号を空白で）・`variants`・`kerning`・`rendering`・`adjust`（寸法と値）・`text`（字の 16 進を空白で）。書いていない鍵は初めの値。`whole`（文字の種類と `ltr`・`rtl`）があれば、文を 1 つの区切りとして、その向きで組む照らしの口（`fuzzing::shape_run`）で組み、ほかの鍵は `features`・`before`・`after`（前と後ろの字。`text` と同じ書き方）・`text` だけを読む（右から左は、まだ `text` の中では組まない）。番号の意味は `sumie::fuzzing` の `ItemSpan`・`ItemValues` |
+| `spans` | `text` の中身。値の組 1 つを `鍵=値` の `;` つなぎにし、組と組は `/` でつなぐ。鍵は `font`（家の名前を `,` で）・`size`・`weight`・`stretch`・`italic`・`lang`・`caps`・`trim`・`features`・`axes`（どちらも `名前 値` を `,` で）・`proportional`・`letter-spacing`・`no-synthesis`（合成を止めるものの番号を空白で）・`placed`・`apart`・`turned`（段の偶奇が前の字と替わる字。どれも字の番号を空白で）・`seams`（`unicode-bidi` の付いた要素の境の字の番号を空白で。後ろに `x` を付けたものは、つながりの形も切れる）・`variants`・`kerning`・`rendering`・`adjust`（寸法と値）・`text`（字の 16 進を空白で）。書いていない鍵は初めの値。`whole`（文字の種類と `ltr`・`rtl`）があれば、文を 1 つの区切りとして、その向きで組む照らしの口（`fuzzing::shape_run`）で組み、ほかの鍵は `features`・`before`・`after`（前と後ろの字。`text` と同じ書き方）・`text` だけを読む。番号の意味は `sumie::fuzzing` の `ItemSpan`・`ItemValues` |
 | `runs`・`glyphs` | 続けて描く並びの数と、字形の数 |
 | `shape` | 並びと字形の BLAKE3。どれもリトルエンディアンで、並びの数（u32）、並びごとに始まり・終わりの字・書体・座標・値の組・印・1 em（u32）・倍率・`trak` の量（f64 のビット）、字形の数（u32）、字形ごとに並び・番号・旗・まとまり・もとの字・`trak` を足す回数・送り x・y・ずれ x・y（i64）。`whole` の行は、並びの数が 1 で並びの欄がなく、字形の欄は番号・まとまり・送り・ずれのほかが 0 |
 

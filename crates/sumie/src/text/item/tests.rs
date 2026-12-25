@@ -112,6 +112,13 @@ fn boundaries_in_one_style() {
         ("a¦a", "0:a|0:a"),
         ("e¦\u{301}a", "0:e|0:\u{301}a"),
         ("\u{1f1ef}¦\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
+        // `unicode-bidi` の付いた要素の境と、段の偶奇の変わり目も、同じ
+        ("a┊a", "0:a|0:a"),
+        ("a┃a", "0:a|0:a"),
+        ("a⇄a", "0:a|0:a"),
+        ("e┊\u{301}a", "0:e|0:\u{301}a"),
+        ("e⇄\u{301}⇄a", "0:e|0:\u{301}|0:a"),
+        ("\u{1f1ef}⇄\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
         // タイ文字の組（区切りの切り方で、AAT の書体の字の形が変わる）
         ("ก่ ป่", "0:ก่ ป่"),
         ("ก่aป่", "0:ก่|0:a|0:ป่"),
@@ -119,6 +126,38 @@ fn boundaries_in_one_style() {
     ] {
         assert_eq!(plain(text), want, "{text:?}");
     }
+}
+
+/// 偶奇の同じ段は続けて組む。
+#[test]
+fn levels_of_the_same_side_go_on() {
+    let mut doc = Doc::default();
+    let s = doc.style(&["Main"], "", |_| {});
+    doc.text(s, "aaaa");
+    for (levels, want) in [([0, 2, 2, 0], 1), ([1, 1, 3, 1], 1), ([0, 1, 2, 3], 4), ([2, 2, 1, 1], 2)] {
+        for (c, level) in doc.chars.iter_mut().zip(levels) {
+            c.level = level;
+        }
+        assert_eq!(with(&doc, &fonts(), false, |i, _| i.items.len()), want, "{levels:?}");
+    }
+}
+
+/// 数字と記号だけの文は、全体がラテン文字。`x` の字か、双方向の値があれば、種類は決まらない（Chrome 159）。
+#[test]
+fn digits_alone_are_latin_only_without_directions() {
+    let script = |text: &str, directed: bool| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |_| {});
+        doc.text(s, text);
+        doc.directed |= directed;
+        with(&doc, &fonts(), false, |i, _| i.items.as_slice().iter().map(|i| i.script).collect::<Vec<_>>())
+    };
+    assert_eq!(script("12.1", false), [Script::LATN]);
+    assert_eq!(script("1¦2", false), [Script::LATN; 2]);
+    assert_eq!(script("1|2", false), [Script::COMMON; 2]);
+    assert_eq!(script("12.1", true), [Script::COMMON]);
+    assert_eq!(script("1┊2", false), [Script::COMMON; 2]);
+    assert_eq!(script("a1", true), [Script::LATN]);
 }
 
 /// 値の組の境：組版に効く値が 1 つでも違えば切れ、番号が違うだけなら切れない。まとまりも、そこで切れる。

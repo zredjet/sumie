@@ -26,7 +26,7 @@ use super::arabic::{JoinForm, copies_form, join_forms, takes_joins, turned_forms
 use super::book::{StyleBook, StyleNumbers};
 use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, WIDE, ZWJ, ZWNJ, reversed};
 use super::caps::CapsWay;
-use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextChar, TextInput, TextRange, TextStyle, single};
+use super::input::{CapsVariant, FeatureValue, Seam, SpacingTrim, TextChar, TextInput, TextRange, TextStyle, single};
 use super::item::{CapsQuery, TextItem, TextItems, WholeItem, synth_marks};
 use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
@@ -212,6 +212,11 @@ struct ItemRun<'x> {
     rtl: bool,
 }
 
+/// 区切りの向きが右から左か（区切りの中の段の偶奇は、どの字も同じ。[`TextChar::begins`]）。
+fn runs_backward(input: &TextInput<'_>, item: &TextItem) -> bool {
+    item.chars.of(input.chars).first().is_some_and(TextChar::backward)
+}
+
 /// 組む字の範囲と、出力に残すもとの字の範囲。
 #[derive(Clone, Copy)]
 struct RunPart {
@@ -310,8 +315,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let keeps = self.settle_borders(docs, input, &mut items, coords.as_slice())?;
         let trims = self.trims(docs, input, &items, coords.as_slice())?;
         for ((item, &at), &keep) in items.items.as_slice().iter().zip(coords.as_slice()).zip(keeps.as_slice()) {
-            // 右から左の区切りは、まだ来ない（単位 Y）
-            let run = ItemRun { item, coords: at, keep, rtl: false };
+            let run = ItemRun { item, coords: at, keep, rtl: runs_backward(input, item) };
             self.shape_item(docs, input, &items, run, trims.as_slice(), &mut out)?;
         }
         Ok(out)
@@ -527,7 +531,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         if joins && range.from < range.to {
             let selectors = item.script.tag() == *b"Mong";
-            let read = |c: &TextChar| (c.c, c.placed);
+            let read = |c: &TextChar| (c.c, c.placed || c.seam == Seam::Joining);
             if turned {
                 turned_forms(budget, input.chars, range, read, selectors, &mut room.joined)?;
             } else {
@@ -667,8 +671,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let each = if item.single { 1 } else { len.max(1) };
         let mut done = 0usize;
         let mut tracks = 0u32;
-        // 右から左の字のある区切りは、描かずに断る（M6）
-        while done < len && found & marks::LATER_BIDI == 0 {
+        while done < len {
             let next = done.saturating_add(each).min(len);
             // 右から左では、終わりの字から（見える順）
             let (from, to) =

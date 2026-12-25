@@ -1,7 +1,7 @@
 //! 組版の入力：`text` 要素 1 つ分の字の並びと、字ごとの値。木も計算した値（`style`）も知らない抽象の並びで、T が S の値を写して作る。
 //!
 //! - 並びは `text` 要素の全体を 1 度に渡す。約物の詰めと続けて組む範囲は、`tspan` の境をまたぐ（Chrome と同じ）。続けて組む範囲は、
-//!   [`TextChar::placed`] か [`TextChar::apart`] か [`TextChar::seam`] の字の前で切れる（約物の詰めは、`apart` ではまたぐ）
+//!   [`TextChar::begins`] の字の前で切れる（約物の詰めが切れるのは、`placed` と `seam` だけ）
 //! - 値の組（[`TextStyle`]）は平らな表に置き、字は番号で指す。長さの決まらない値（書体の名前・言語の札・軸・feature）は、共有の
 //!   置き場（[`TextInput`] の並び）の範囲で持つ（借りた並びは `mem` の入れ物に入らない）
 //! - 組版を分けるかは、値の組の番号でなく中身で決める（[`StyleNumbers::alike`](super::book::StyleNumbers::alike)）。色だけが違う `tspan` の
@@ -66,6 +66,18 @@ impl TextChar {
     /// 印のない、左から右の字。
     pub(crate) fn new(c: char, style: u32) -> TextChar {
         TextChar { c, style, placed: false, apart: false, level: 0, seam: Seam::None }
+    }
+
+    /// 段が右から左か。
+    pub(crate) fn backward(&self) -> bool {
+        self.level & 1 != 0
+    }
+
+    /// 前の字 `before` と続けて組まないか（値の組と文字の種類の違いは、ここでは見ない）：[`TextChar::placed`]・[`TextChar::apart`]・
+    /// [`TextChar::seam`] の字の前と、段の偶奇の変わり目。どれでも、まとまりも切れる。偶奇の同じ段（0 と 2）は続けて組む（Chrome 159）。
+    pub(crate) fn begins(&self, before: Option<&TextChar>) -> bool {
+        let turns = before.is_some_and(|b| b.backward() != self.backward());
+        self.placed || self.apart || self.seam != Seam::None || turns
     }
 }
 
@@ -290,6 +302,9 @@ pub(crate) struct TextInput<'a> {
     pub(crate) langs: &'a [u8],
     pub(crate) axes: &'a [AxisValue],
     pub(crate) features: &'a [FeatureValue],
+    /// 双方向の値がある：`text` が `direction: rtl` か上書き（`bidi-override`・`isolate-override`）か、`unicode-bidi` が `normal` でない、箱のある要素が
+    /// 1 つでもある（空でも、文の終わりでも）。数字と記号だけの文を、ラテン文字とみなさない（[`script_runs`](super::script::script_runs)）
+    pub(crate) directed: bool,
 }
 
 impl<'a> TextInput<'a> {

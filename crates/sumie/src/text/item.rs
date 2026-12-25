@@ -180,7 +180,7 @@ impl<'b> TextItems<'b> {
         caps_way: impl FnMut(CapsQuery) -> Result<CapsWay, Error>,
     ) -> Result<TextItems<'b>, Error> {
         let mut scripts: MVec<'b, ScriptRun> = MVec::new(budget);
-        script_runs(budget, input.chars, |c| c.c, |c| c.placed, &mut scripts)?;
+        script_runs(budget, input.chars, |c| c.c, (|c| c.placed, input.directed), &mut scripts)?;
         let out =
             TextItems { items: MVec::new(budget), clusters: MVec::new(budget), cased: CasedText::new(budget, input)? };
         let now = Entered { no: 0, found: None };
@@ -196,14 +196,15 @@ impl<'b> TextItems<'b> {
         let kind_of = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
         // 今のまとまりの始まり
         let mut start = ClusterStart { at: 0, cut: true };
+        let mut before = None;
         for (i, c) in input.chars.iter().enumerate() {
             budget.spend(cost::ITEM_CHAR)?;
             let entered = if i > 0 && work.now.no == c.style { work.now } else { work.enter(c.style)? };
-            let fresh = c.placed || c.apart || i > 0 && !work.now.goes_on(&entered);
+            let fresh = c.begins(before.replace(c)) || i > 0 && !work.now.goes_on(&entered);
             if fresh {
                 breaker = Breaker::new();
             }
-            // 種類の境がまとまりの途中に来たら（国旗の 2 字の組が、値の組か `placed`・`apart` の境でずれたとき）、次のまとまりの頭で切る
+            // 種類の境がまとまりの途中に来たら（国旗の 2 字の組が、値の組か [`TextChar::begins`] の境でずれたとき）、次のまとまりの頭で切る
             let splits = splits(&mut breaker, c.c);
             let next_script = splits && i >= edge(run);
             if splits && i > 0 {
@@ -897,9 +898,10 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         let mut to = at;
         let all = TextRange { from: at, to: u32::try_from(input.chars.len()).unwrap_or(at) };
         self.other.iter_mut().for_each(MVec::clear);
+        let mut before = None;
         for c in all.of(input.chars) {
             budget.spend(cost::ITEM_CHAR)?;
-            let fresh = c.placed || c.apart || c.style != now.no && !now.goes_on(&self.enter(c.style)?);
+            let fresh = c.begins(before.replace(c)) || c.style != now.no && !now.goes_on(&self.enter(c.style)?);
             if (splits(&mut breaker, c.c) || fresh) && to > at {
                 break;
             }

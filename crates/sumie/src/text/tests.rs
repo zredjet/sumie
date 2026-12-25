@@ -6,8 +6,8 @@ use std::sync::Arc;
 use sumie_testkit::font_gen::FontBuilder;
 
 use super::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
-    TextRendering, TextStyle,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, Seam, SpacingTrim, Stance, TextChar, TextInput,
+    TextRange, TextRendering, TextStyle,
 };
 use crate::budget::Budget;
 use crate::cancel::Never;
@@ -79,6 +79,9 @@ pub(crate) struct Doc {
     langs: Vec<u8>,
     pub(crate) axes: Vec<AxisValue>,
     pub(crate) features: Vec<FeatureValue>,
+    pub(crate) directed: bool,
+    /// 足す字の段が右から左か
+    backward: bool,
 }
 
 impl Doc {
@@ -102,16 +105,23 @@ impl Doc {
         at(self.styles.len()) - 1
     }
 
-    /// 字を足す。`|` の次の字には `x` を付け、`¦` の次の字は、倍率が 1 でない文字の節の頭にする（どちらも入らない）。
+    /// 字を足す。`|` の次の字には `x` を付け、`¦` の次の字は、倍率が 1 でない文字の節の頭にする。`┊`・`┃` の次の字は `unicode-bidi` の付いた
+    /// 要素の境（`embed`・`isolate`）で、`⇄` からの字は、段の偶奇が替わる。どれも、字としては入らない。
     pub(crate) fn text(&mut self, style: u32, text: &str) {
-        let (mut placed, mut apart) = (false, false);
+        let (mut placed, mut apart, mut seam) = (false, false, Seam::None);
         for c in text.chars() {
-            if matches!(c, '|' | '¦') {
-                (placed, apart) = (placed || c == '|', apart || c == '¦');
-                continue;
+            match c {
+                '|' => placed = true,
+                '¦' => apart = true,
+                '┊' => (seam, self.directed) = (Seam::Shaping, true),
+                '┃' => (seam, self.directed) = (Seam::Joining, true),
+                '⇄' => self.backward = !self.backward,
+                _ => {
+                    let level = self.backward.into();
+                    self.chars.push(TextChar { placed, apart, seam, level, ..TextChar::new(c, style) });
+                    (placed, apart, seam) = (false, false, Seam::None);
+                }
             }
-            self.chars.push(TextChar { placed, apart, ..TextChar::new(c, style) });
-            (placed, apart) = (false, false);
         }
     }
 
@@ -124,6 +134,7 @@ impl Doc {
             langs: &self.langs,
             axes: &self.axes,
             features: &self.features,
+            directed: self.directed,
         }
     }
 }

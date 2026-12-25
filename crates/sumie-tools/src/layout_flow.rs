@@ -295,6 +295,8 @@ fn with_case(
             synthesis: set.synthesis,
             placed: &[],
             apart: &[],
+            turned: &[],
+            seams: &[],
             values: set.values,
         })
         .collect();

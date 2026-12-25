@@ -252,6 +252,7 @@ fn lay(c: &Case) -> Laid {
         langs: &[],
         axes: &[],
         features: &[],
+        directed: false,
     };
     let (work, bytes) = (budget.work(), budget.bytes());
     let out = arrange_text(&budget, &input, &shaped, &place, places.as_slice()).unwrap();

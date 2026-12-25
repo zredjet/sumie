@@ -497,6 +497,8 @@ fn items_are_built_as_they_say(inputs: &[Input]) {
         synthesis: [true; 3],
         placed: &[],
         apart: &[],
+        turned: &[],
+        seams: &[],
         values: ItemValues::default(),
     };
     let mut marks = Vec::new();

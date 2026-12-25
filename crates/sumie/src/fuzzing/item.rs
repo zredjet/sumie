@@ -17,8 +17,8 @@ use crate::mem::{MVec, Plain, stable_sort};
 use crate::text::book::StyleBook;
 use crate::text::caps::{CapsWay, CasedText};
 use crate::text::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
-    TextRendering, TextStyle, single, variants,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, Seam, SpacingTrim, Stance, TextChar, TextInput,
+    TextRange, TextRendering, TextStyle, single, variants,
 };
 use crate::text::item::{Beside, COMPLEX, CURSIVE, CapsQuery, TextItem, TextItems, WholeItem, in_color};
 use crate::text::normalize::{NormChar, Normalizer, ThaiForm, Ways, norm_flags, thai_form};
@@ -54,6 +54,10 @@ pub struct ItemSpan<'a> {
     pub placed: &'a [u32],
     /// 倍率が 1 でない文字の節の頭の字（同じ）
     pub apart: &'a [u32],
+    /// 段の偶奇が、前の字と替わる字（同じ。偶奇は続きをまたいで受け継ぎ、文の頭は左から右）
+    pub turned: &'a [u32],
+    /// `unicode-bidi` の付いた要素の境の字（同じ）と、つながりの形も切れるか
+    pub seams: &'a [(u32, bool)],
     /// 組みにだけ効くほかの値
     pub values: ItemValues,
 }
@@ -150,6 +154,8 @@ pub(super) struct Text<'b> {
     langs: MVec<'b, u8>,
     axes: MVec<'b, AxisValue>,
     features: MVec<'b, FeatureValue>,
+    /// [`TextInput::directed`]：要素の境が 1 つでもあれば
+    directed: bool,
 }
 
 impl<'b> Text<'b> {
@@ -166,7 +172,9 @@ impl<'b> Text<'b> {
             langs: MVec::new(budget),
             axes: MVec::new(budget),
             features: MVec::new(budget),
+            directed: false,
         };
+        let mut level = 0u8;
         let at = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let mut before: Option<(&ItemSpan<'_>, [TextRange; 5])> = None;
         for (no, s) in (0u32..).zip(spans) {
@@ -284,6 +292,18 @@ impl<'b> Text<'b> {
             };
             mark(s.placed, |c| c.placed = true);
             mark(s.apart, |c| c.apart = true);
+            mark(s.turned, |c| c.level = 1);
+            for &(k, joining) in s.seams {
+                let at = usize::try_from(k).ok().and_then(|k| from.checked_add(k));
+                if let Some(c) = at.and_then(|at| t.chars.get_mut(at)) {
+                    c.seam = if joining { Seam::Joining } else { Seam::Shaping };
+                    t.directed = true;
+                }
+            }
+            for c in t.chars.as_mut_slice().get_mut(from..).unwrap_or(&mut []) {
+                level ^= c.level;
+                c.level = level;
+            }
         }
         Ok(t)
     }
@@ -297,6 +317,7 @@ impl<'b> Text<'b> {
             langs: self.langs.as_slice(),
             axes: self.axes.as_slice(),
             features: self.features.as_slice(),
+            directed: self.directed,
         }
     }
 }
@@ -426,6 +447,7 @@ pub(super) fn shape_auto(
         langs: ask.lang.as_bytes(),
         axes: settings.as_slice(),
         features: features.as_slice(),
+        directed: false,
     };
     let shaped = whole_text(budget, fonts, &input, whole)?;
     show_glyphs(budget, &own, ask.point_size, &shaped, &mut |g| {
@@ -692,9 +714,9 @@ fn run_shape_items<'b>(
     if let Some(what) = wrong {
         return Ok(Check::Violation(what));
     }
-    let scripts = naive_scripts(again, input.chars)?;
+    let scripts = naive_scripts(again, input.chars, input.directed)?;
     let mut real: MVec<'b, ScriptRun> = MVec::new(again);
-    script_runs(again, input.chars, |c| c.c, |c| c.placed, &mut real)?;
+    script_runs(again, input.chars, |c| c.c, (|c| c.placed, input.directed), &mut real)?;
     if real.as_slice() != scripts.as_slice() {
         return Ok(Check::Violation("文字の種類の区切りが、候補を並べて持つ別の書き方と違う"));
     }
@@ -705,11 +727,11 @@ fn run_shape_items<'b>(
 }
 
 /// 文字の種類の区切りの別の書き方：候補を並びのまま持ち、開き括弧は全部を並べて後ろから探す。
-fn naive_scripts<'b>(budget: &'b Budget<'b>, chars: &[TextChar]) -> Result<MVec<'b, ScriptRun>, Error> {
+fn naive_scripts<'b>(budget: &'b Budget<'b>, chars: &[TextChar], directed: bool) -> Result<MVec<'b, ScriptRun>, Error> {
     let mut out: MVec<'b, ScriptRun> = MVec::new(budget);
     let end = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
     let latin = |c: char| u32::from(c) < 0x100 || (0x2010..0x2028).contains(&u32::from(c)) || c == '\u{fffc}';
-    if chars.iter().enumerate().all(|(i, c)| latin(c.c) && (i == 0 || !c.placed)) {
+    if !directed && chars.iter().enumerate().all(|(i, c)| latin(c.c) && (i == 0 || !c.placed)) {
         if !chars.is_empty() {
             out.push(ScriptRun { end: end(chars.len())?, script: Script::LATN, pad: [0; 3] })?;
         }
@@ -867,9 +889,9 @@ fn check_trims<'b>(
     let later = input.chars.iter().skip(1).any(|c| c.placed);
     for (i, (&mark, c)) in marks.as_slice().iter().zip(input.chars).enumerate() {
         let shapes = pretend_shapes(i)?;
-        // 隣の字の、この字の書体での分類（`x`・`y` の境の向こうは見ない）
+        // 隣の字の、この字の書体での分類（`x`・`y` の境と、`unicode-bidi` の付いた要素の境の向こうは見ない）
         let seen = |k: Option<usize>, edge: Option<usize>| {
-            let edge = edge.and_then(|e| input.chars.get(e)).is_none_or(|e| e.placed);
+            let edge = edge.and_then(|e| input.chars.get(e)).is_none_or(|e| e.placed || e.seam != Seam::None);
             let c = k.and_then(|k| input.chars.get(k)).filter(|_| !edge);
             c.map_or(Punct::None, |c| shapes.classify(c.c))
         };
@@ -1230,13 +1252,17 @@ fn check_items<'b>(
         Some((a, b)) => a == b || input.style(a).zip(input.style(b)).is_some_and(|(a, b)| same_content(input, a, b)),
         None => false,
     };
-    let split = |c: &TextChar| c.placed || c.apart;
-    // 値の組の中身が同じ続きを、`placed` と `apart` の字の前でも切ってから、まとまりに分ける
+    let swerves = |i: usize| {
+        let odd = |i: usize| input.chars.get(i).map(|c| c.level % 2);
+        i.checked_sub(1).is_some_and(|before| odd(before) != odd(i))
+    };
+    let split = |i: usize| input.chars.get(i).is_none_or(|c| c.placed || c.apart || c.seam != Seam::None) || swerves(i);
+    // 値の組の中身が同じ続きを、`placed`・`apart`・`seam` の字と、段の偶奇の替わる字の前でも切ってから、まとまりに分ける
     let mut want: MVec<'b, u32> = MVec::new(budget);
     let mut from = 0usize;
     while from < input.chars.len() {
         let mut to = from.saturating_add(1);
-        while input.chars.get(to).is_some_and(|c| !split(c)) && same_style(from, to) {
+        while !split(to) && same_style(from, to) {
             to = to.saturating_add(1);
         }
         let mut found = MVec::new(budget);
@@ -1265,7 +1291,7 @@ fn check_items<'b>(
     // 続けて組まない字か（全体の頭も）
     let is_cut = |i: usize| {
         i.checked_sub(1).is_none_or(|before| !same_style(before, i))
-            || input.chars.get(i).is_none_or(split)
+            || split(i)
             || edges.as_slice().iter().any(|&e| usize::try_from(e) == Ok(i))
     };
     // 区切りごとの、まとまりの印を合わせたものと、隣のまとまりも組む端

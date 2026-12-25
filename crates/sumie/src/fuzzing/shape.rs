@@ -12,7 +12,7 @@ use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::mem::MVec;
 use crate::text::book::StyleBook;
 use crate::text::buffer::GlyphPos;
-use crate::text::input::{FeatureValue, TextChar, TextInput, TextRange, TextStyle};
+use crate::text::input::{FeatureValue, Seam, TextChar, TextInput, TextRange, TextStyle};
 use crate::text::item::WholeItem;
 use crate::text::script::{rightward, turns};
 use crate::text::shape::{Shaper, TextDocs};
@@ -66,9 +66,9 @@ pub struct ShapeOutcome {
     pub chars: usize,
     pub runs: usize,
     pub glyphs: usize,
-    /// 頭打ちに当たった並び・M6 で描く並び・足りない字の字形・ほかの字形からずらした字形の数
+    /// 頭打ちに当たった並び・右から左の並び・足りない字の字形・ほかの字形からずらした字形の数
     pub capped: usize,
-    pub later: usize,
+    pub backward: usize,
     pub missing: usize,
     pub shifted: usize,
     /// ほかの字形からずらしていないのに、前の字形の数より多く `trak` の量を足した字形の数（後ろの字形にちょうど重なって付いた字形だけにあるはず）
@@ -92,7 +92,7 @@ impl ShapeOutcome {
         runs: 0,
         glyphs: 0,
         capped: 0,
-        later: 0,
+        backward: 0,
         missing: 0,
         shifted: 0,
         ahead: 0,
@@ -167,7 +167,7 @@ pub fn shape_spans(
 ///
 /// - 並びは、字の順に隙間も重なりもなく、字の全部を覆う（書体が 1 つもなければ、並びはない）。まとまりは小さい順で、自分の並びの字を指し、
 ///   初めの字形は並びの初めの字から始まる。もとの字は、全体の字の中
-/// - M6 で描く並びには、字形がない。書体の持たない字の印は、.notdef にだけ付く
+/// - 並びの中では、段の偶奇がそろう。右から左の並びでは、まとまりは大きい順。書体の持たない字の印は、.notdef にだけ付く
 /// - 字形の数は頭打ちの内。1 em・倍率・量も決まった範囲。主な書体で描く並びの座標と倍率は、[`Shaper::main_font`] の答えと同じ
 /// - 並びの字の値の組は、番号が違っても中身が同じ
 /// - 覚えがあってもなくても、答えは同じ。文の後ろ半分だけを組んだ答えは、全体を先に組んだ組み手と、新しい組み手とで同じ
@@ -221,8 +221,8 @@ fn run_shape_texts<'b>(
         let before = budget.work();
         let shaped = shaper.shape_text(docs, &input)?;
         out.work = budget.work().saturating_sub(before);
-        let seen =
-            SeenItem { chars: TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) }, rtl: false };
+        let chars = TextRange { from: 0, to: u32::try_from(input.chars.len()).unwrap_or(0) };
+        let seen = SeenItem { chars, rtl: None };
         if let Some(what) = broken(set, &input, seen, &shaped, out) {
             return Ok(Check::Violation(what));
         }
@@ -357,6 +357,7 @@ fn run_shape_joined<'b>(
         langs: langs.as_slice(),
         axes: &[],
         features: features.as_slice(),
+        directed: false,
     };
     let script = Script::all().find(|s| s.tag() == text.script).unwrap_or(Script::UNKNOWN);
     let [from, to, _] = ends;
@@ -366,7 +367,7 @@ fn run_shape_joined<'b>(
         let before = budget.work();
         let shaped = shaper.shape_whole(docs, &input, whole)?;
         out.work = budget.work().saturating_sub(before);
-        if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: whole.rtl }, &shaped, out) {
+        if let Some(what) = broken(set, &input, SeenItem { chars: whole.chars, rtl: Some(whole.rtl) }, &shaped, out) {
             return Ok(Check::Violation(what));
         }
         let own = whole.chars.of(input.chars);
@@ -447,18 +448,25 @@ fn longest_cluster(input: &TextInput<'_>) -> u64 {
     longest
 }
 
-/// 組んだ字の範囲と、向き。
+/// 組んだ字の範囲と、向き（`text` なら、並びごとに段で決まる）。
 #[derive(Clone, Copy)]
 struct SeenItem {
     chars: TextRange,
-    rtl: bool,
+    rtl: Option<bool>,
 }
 
 impl SeenItem {
     /// 字 `at` の前の字と、`at` の字を、一緒に組みうるか。
     fn joins(self, input: &TextInput<'_>, at: u32) -> bool {
-        let cut = || usize::try_from(at).ok().and_then(|at| input.chars.get(at)).is_none_or(|c| c.placed || c.apart);
-        self.chars.from < at && at < self.chars.to && !cut()
+        let char_at = |at: u32| usize::try_from(at).ok().and_then(|at| input.chars.get(at));
+        let cut = match (char_at(at.saturating_sub(1)), char_at(at)) {
+            (Some(before), Some(c)) => {
+                let turned = self.rtl.is_none() && before.level % 2 != c.level % 2;
+                turned || c.placed || c.apart || c.seam != Seam::None
+            }
+            _ => true,
+        };
+        self.chars.from < at && at < self.chars.to && !cut
     }
 }
 
@@ -480,9 +488,14 @@ fn broken(
         (chars, glyphs) = (r.chars.to, r.glyphs.to);
         // 続けて組むのは、位置の付いた字と、組みを切る字の手前まで
         let own = r.chars.of(input.chars);
-        if own.iter().skip(1).any(|c| c.placed || c.apart) {
+        if own.iter().skip(1).any(|c| c.placed || c.apart || c.seam != Seam::None) {
             return Some("組みを切る字が、並びの途中にある");
         }
+        let odd = own.first().is_some_and(|c| c.level % 2 == 1);
+        if seen.rtl.is_none() && own.iter().any(|c| (c.level % 2 == 1) != odd) {
+            return Some("段の偶奇の違う字が、並びの中にある");
+        }
+        let rtl = seen.rtl.unwrap_or(odd);
         if own.first().is_some_and(|c| c.style != r.style) {
             return Some("並びの値の組が、初めの字のものでない");
         }
@@ -498,11 +511,7 @@ fn broken(
             return Some("可変でない書体に、座標が付いている");
         }
         out.capped = out.capped.saturating_add(usize::from(r.marks & marks::CAPPED != 0));
-        let later = r.marks & marks::LATER_BIDI != 0;
-        out.later = out.later.saturating_add(usize::from(later));
-        if later && r.glyphs.from != r.glyphs.to {
-            return Some("M6 で描く並びに、字形がある");
-        }
+        out.backward = out.backward.saturating_add(usize::from(rtl));
         for x in [r.chars.from, r.chars.to, r.glyphs.to, r.face.0, r.coords.0, r.style, r.marks, r.em] {
             stir(&mut out.digest, x.into());
         }
@@ -510,13 +519,13 @@ fn broken(
         stir(&mut out.digest, r.track.to_bits());
         let own = r.glyphs.of(shaped.glyphs.as_slice());
         // 右から左では、初めの字の字形は終わりにある
-        let (head, mut cluster) = if seen.rtl { (own.last(), r.chars.to) } else { (own.first(), r.chars.from) };
+        let (head, mut cluster) = if rtl { (own.last(), r.chars.to) } else { (own.first(), r.chars.from) };
         if head.is_some_and(|g| g.cluster != r.chars.from) {
             return Some("初めの字の字形が、並びの初めの字から始まらない");
         }
         let mut count = 0usize;
         for g in own {
-            let ordered = if seen.rtl { g.cluster <= cluster } else { g.cluster >= cluster };
+            let ordered = if rtl { g.cluster <= cluster } else { g.cluster >= cluster };
             if !ordered || g.cluster < r.chars.from || g.cluster >= r.chars.to {
                 return Some("字形のまとまりが、字の順（右から左なら逆の順）でないか、並びの外");
             }
@@ -564,7 +573,7 @@ fn broken(
         // 記号が、一緒に組んだ後ろの字（ほかの書体で描き、この並びに出ない）の字形に付くと、その前までの字形も数える。右から左では、見える順で
         // 後ろに来るのは前の字。区切りの終わりと、組みを切る字の境では、一緒に組む字がない（終わりの字形が、消した後ろの字形に
         // 付くことはある）
-        let behind = seen.joins(input, if seen.rtl { r.chars.from } else { r.chars.to });
+        let behind = seen.joins(input, if rtl { r.chars.from } else { r.chars.to });
         let sum = own.iter().filter(tracked).count();
         let most = sum.saturating_add(if behind { glyph_limit(beside) } else { 0 });
         let over = |g: &RunGlyph, most: usize| usize::try_from(g.tracks).is_ok_and(|n| n > most);

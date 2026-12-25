@@ -250,6 +250,8 @@ fn lay(data: &[u8], cancel: &dyn Cancel) -> (TextLayoutOutcome, Heap) {
             synthesis: s.synthesis,
             placed: &[],
             apart: &[],
+            turned: &[],
+            seams: &[],
             values: ItemValues {
                 size: v.size,
                 word_spacing: v.word_spacing,
@@ -286,7 +288,7 @@ fn shaped_texts_are_laid_out_like_the_naive_way() {
         many += usize::from(out.compared && out.pieces > 4 && out.pieces < out.chars);
         all = (all ^ out.digest).wrapping_mul(0x100_0000_01b3);
     }
-    assert_eq!(format!("{all:016x}"), "b301f161827c46ea");
+    assert_eq!(format!("{all:016x}"), "1_679f19db6eeffaa");
     assert!(compared > count / 4 && fitted > count / 6 && many > count / 5, "{count}・{compared}・{fitted}・{many}");
 }
 
@@ -405,6 +407,8 @@ fn through(fonts: &FontSet, unit: &str, caps: u8, placed: Placed, n: usize) -> (
         synthesis: [true; 3],
         placed: &[],
         apart: &[],
+        turned: &[],
+        seams: &[],
         values: ItemValues::default(),
     };
     let looks = vec![look; spans.len()];

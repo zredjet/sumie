@@ -103,6 +103,9 @@ pub struct ItemCaseSpan {
     /// `x` か `y` の付いた字と、倍率が 1 でない文字の節の頭の字
     pub placed: Vec<u32>,
     pub apart: Vec<u32>,
+    /// 段の偶奇が前の字と替わる字と、`unicode-bidi` の付いた要素の境の字（つながりの形も切れるか）
+    pub turned: Vec<u32>,
+    pub seams: Vec<(u32, bool)>,
 }
 
 impl ItemCaseSpan {
@@ -262,6 +265,8 @@ pub(super) fn item_case_with<'x>(
             text: vec![],
             placed: vec![],
             apart: vec![],
+            turned: vec![],
+            seams: vec![],
         });
         let all = change == 0 || case.spans.is_empty();
         if all || change == 1 {
@@ -293,7 +298,7 @@ pub(super) fn item_case_with<'x>(
             s.synthesis = [bits & 1 == 0, bits & 2 == 0, bits & 12 != 12];
         }
         // 字は、今いる所のまわりから選ぶ（ときどき跳ぶ）
-        (s.text, s.placed, s.apart) = (vec![], vec![], vec![]);
+        (s.text, s.placed, s.apart, s.turned, s.seams) = (vec![], vec![], vec![], vec![], vec![]);
         let mut at = d.below(ITEM_CHARS.len());
         for k in 0..u32::try_from(d.below(24)).expect("少ない") {
             let b = usize::from(d.byte());
@@ -302,6 +307,8 @@ pub(super) fn item_case_with<'x>(
             match b {
                 0xf4.. => s.placed.push(k),
                 0xec..=0xf3 => s.apart.push(k),
+                0xe4..=0xeb => s.seams.push((k, b & 1 != 0)),
+                0xd8..=0xe3 => s.turned.push(k),
                 _ => {}
             }
         }

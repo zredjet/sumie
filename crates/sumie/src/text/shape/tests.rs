@@ -41,7 +41,12 @@ fn with<T>(doc: &Doc, set: &FontSet, f: impl FnOnce(&ShapedText<'_>) -> T) -> T 
         (chars, glyphs) = (r.chars.to, r.glyphs.to);
         let own = r.glyphs.of(out.glyphs.as_slice());
         assert!(own.iter().all(|g| (r.chars.from..r.chars.to).contains(&g.cluster)));
-        assert!(own.windows(2).all(|w| w[0].cluster <= w[1].cluster));
+        let backward = doc.chars[r.chars.from as usize].backward();
+        assert!(own.windows(2).all(|w| if backward {
+            w[0].cluster >= w[1].cluster
+        } else {
+            w[0].cluster <= w[1].cluster
+        }));
     }
     assert_eq!((chars as usize, glyphs as usize), (doc.chars.len(), out.glyphs.len()));
     // 覚えのある組み手で、もう 1 度組んでも同じ
@@ -101,6 +106,43 @@ fn one_shaper_keeps_the_plans_of_both_directions() {
         out.glyphs.as_slice().iter().map(|g| (g.id.0, g.cluster)).collect::<Vec<_>>()
     };
     assert_eq!([ids(false), ids(true), ids(false)], [[(3, 0), (2, 1)], [(2, 1), (4, 0)], [(3, 0), (2, 1)]]);
+}
+
+/// つながりの形は、`embed`・`bidi-override` の要素の境と、倍率が 1 でない節の頭と、段の偶奇の変わり目を越える。`isolate` などの要素の境と、`x` の字の
+/// 前では切れる（Chrome 159。Arial）。続け書きのほかの組み（カーニング）は、どれでも切れる。
+#[test]
+fn joining_forms_across_the_edges() {
+    let spec = Spec {
+        gsub: layout(
+            &[(b"fina", 0), (b"init", 1), (b"isol", 2)],
+            vec![singles(&[(1, 2)]), singles(&[(1, 3)]), singles(&[(1, 4)])],
+        ),
+        ..Spec::default()
+    };
+    let set = font_set(&[spec.tables(main("\u{628}xyz"))]);
+    let forms = |text: &str| {
+        let text = text.replace('b', "\u{628}");
+        with(&one(&text, |_| {}), &set, |out| {
+            let mut ids: Vec<_> = out.glyphs.as_slice().iter().map(|g| (g.cluster, g.id.0)).collect();
+            ids.sort_unstable();
+            ids.iter().map(|g| ["", "素", "終", "頭", "単"][usize::from(g.1)]).collect::<String>()
+        })
+    };
+    for (text, want) in [
+        ("⇄bb", "頭終"),
+        ("⇄b┊b", "頭終"),
+        ("⇄b¦b", "頭終"),
+        ("⇄b┃b", "単単"),
+        ("⇄b|b", "単単"),
+        ("⇄b⇄b", "頭終"),
+        ("b⇄b", "頭終"),
+        // 左から右の区切りの中では、裏返した並びでつながる
+        ("bb", "終頭"),
+        ("b┊b", "頭終"),
+        ("b┃b", "単単"),
+    ] {
+        assert_eq!(forms(text), want, "{text}");
+    }
 }
 
 /// 値の組 1 つの文。

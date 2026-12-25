@@ -45,6 +45,8 @@ fuzz_target!(|data: &[u8]| {
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            turned: &s.turned,
+            seams: &s.seams,
             values: ItemValues {
                 size: v.size,
                 word_spacing: v.word_spacing,

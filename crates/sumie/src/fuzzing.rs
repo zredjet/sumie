@@ -7270,6 +7270,7 @@ fn run_text_layout<'b>(
         langs: &[],
         axes: &[],
         features: &[],
+        directed: false,
     };
     let before = Before::of(budget);
     let laid = arrange_text(budget, &input, &shaped, &place, places)?;

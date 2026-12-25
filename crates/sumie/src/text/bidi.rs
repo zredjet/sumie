@@ -112,6 +112,18 @@ pub(crate) struct BidiInput<'a> {
     pub(crate) way: BidiWay,
 }
 
+impl BidiInput<'_> {
+    /// `text` 自身の上書き。
+    fn forced(&self) -> bool {
+        matches!(self.way, BidiWay::Override | BidiWay::IsolateOverride)
+    }
+
+    /// 双方向の値があるか（[`TextInput::directed`](super::input::TextInput::directed)。`text` に書いた `embed`・`isolate`・`plaintext` は数えない）。
+    pub(crate) fn directed(&self) -> bool {
+        self.rtl || self.forced() || !self.spans.is_empty()
+    }
+}
+
 /// 差し込んだ囲みの字（LRI・RLI・FSI・PDI）の、前に置く字の番号（文の終わりなら字の数）と段。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,8 +145,7 @@ pub(crate) fn settle_levels<'b>(
     if chars.len() >= INSERTED as usize {
         return Err(budget.too_large());
     }
-    let forced = matches!(input.way, BidiWay::Override | BidiWay::IsolateOverride);
-    let (mut plain, mut chunked) = (!input.rtl && !forced && input.spans.is_empty(), false);
+    let (mut plain, mut chunked) = (!input.directed(), false);
     for (i, c) in chars.iter().enumerate() {
         budget.spend(cost::BIDI_CLASS)?;
         plain = plain && !turns_levels(props(c.c).bidi());
@@ -144,7 +155,7 @@ pub(crate) fn settle_levels<'b>(
         budget,
         input,
         chunked,
-        forced,
+        forced: input.forced(),
         open: MVec::new(budget),
         next: 0,
         text: MVec::new(budget),

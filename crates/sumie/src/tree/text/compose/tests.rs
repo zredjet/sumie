@@ -119,6 +119,45 @@ fn bidi_values_have_their_own_blocks() {
     }
 }
 
+/// 数字だけの `text` の、双方向の値があるか（あれば、文字の種類がラテンに決まらない。Chrome 159 で、種類の札ごとに送りの違う書体で読んだ）。
+/// 組版の結果も使い回さない。
+#[test]
+fn digits_know_the_directions() {
+    let own = |v: &str| format!("<text>1<tspan {v}>1</tspan></text>");
+    let whole = |v: &str| format!("<text {v}>11</text>");
+    let rows = [
+        (whole(""), false),
+        (whole("direction='rtl'"), true),
+        (whole("unicode-bidi='bidi-override'"), true),
+        (whole("unicode-bidi='isolate-override'"), true),
+        (whole("unicode-bidi='isolate'"), false),
+        (whole("unicode-bidi='embed'"), false),
+        (whole("unicode-bidi='plaintext'"), false),
+        (own("direction='rtl'"), false),
+        (own("unicode-bidi='isolate'"), true),
+        (own("unicode-bidi='embed'"), true),
+        (own("unicode-bidi='bidi-override'"), true),
+        (own("unicode-bidi='plaintext'"), true),
+        (own("style='display:contents;unicode-bidi:isolate'"), false),
+        ("<text>11<tspan unicode-bidi='isolate'/></text>".into(), true),
+        ("<text>11<tspan display='none' unicode-bidi='isolate'>1</tspan></text>".into(), false),
+    ];
+    for (row, want) in rows {
+        let mut seen = vec![];
+        each_text(&row, &mut |b, flow, rows, m| {
+            settle_bidi(b, flow, rows)?;
+            m.write_shape_key(rows)?;
+            let own = m.key.as_slice().to_vec();
+            seen.push(m.values.input(rows).directed);
+            rows.directed = !rows.directed;
+            m.write_shape_key(rows)?;
+            assert_ne!(own, m.key.as_slice());
+            Ok(())
+        });
+        assert_eq!(seen, [want], "{row}");
+    }
+}
+
 /// 段の計算に渡す要素：`unicode-bidi` の付いた、箱のある要素だけ。親は、渡す中でいちばん近い祖先。
 #[test]
 fn bidi_spans_skip_the_boxless_and_the_plain() {

@@ -80,6 +80,7 @@ fn styles_are_compared_by_content() {
         langs: b"jajaen",
         axes: &[axis(400.0), axis(400.0), axis(401.0)],
         features: &[feature(1), feature(1), feature(0)],
+        directed: false,
     };
     let alike = compare(&input);
     assert!(alike(0, 0) && alike(0, 1) && alike(1, 0));
@@ -120,6 +121,7 @@ fn settings_are_compared_as_computed() {
             langs: b"",
             axes: &axes,
             features: &features,
+            directed: false,
         };
         assert_eq!(compare(&input)(0, 1), want, "軸 {x:?} {y:?}");
         if all().all(|(_, v)| v.fract() == 0.0) {
@@ -161,8 +163,16 @@ fn every_field_separates() {
     }
     // 負の 0 は 0 と同じ。f32 に丸めて同じ値も同じ
     styles.push(TextStyle { letter_spacing: -0.0, weight: plain().weight + 1e-9, ..plain() });
-    let input =
-        TextInput { chars: &[], styles: &styles, names: b"", name_ends: &[], langs: b"", axes: &[], features: &[] };
+    let input = TextInput {
+        chars: &[],
+        styles: &styles,
+        names: b"",
+        name_ends: &[],
+        langs: b"",
+        axes: &[],
+        features: &[],
+        directed: false,
+    };
     let (alike, last) = (compare(&input), styles.len() - 1);
     for no in 1..last {
         assert!(!alike(0, no), "{no}");
@@ -175,7 +185,16 @@ fn every_field_separates() {
 fn language_case_is_ignored() {
     let styles = [(0, 5), (5, 10), (10, 15), (10, 12)].map(|(a, b)| TextStyle { lang: range(a, b), ..plain() });
     let langs = b"en-USEN-uSen_US";
-    let input = TextInput { chars: &[], styles: &styles, names: b"", name_ends: &[], langs, axes: &[], features: &[] };
+    let input = TextInput {
+        chars: &[],
+        styles: &styles,
+        names: b"",
+        name_ends: &[],
+        langs,
+        axes: &[],
+        features: &[],
+        directed: false,
+    };
     let alike = compare(&input);
     assert!(alike(0, 1) && !alike(0, 2) && !alike(1, 2) && !alike(0, 3));
 }
@@ -190,8 +209,16 @@ fn language_rows_are_what_the_tag_says() {
         langs.extend(t.bytes());
         TextStyle { lang: range(from, u32::try_from(langs.len()).unwrap()), ..plain() }
     });
-    let input =
-        TextInput { chars: &[], styles: &styles, names: b"", name_ends: &[], langs: &langs, axes: &[], features: &[] };
+    let input = TextInput {
+        chars: &[],
+        styles: &styles,
+        names: b"",
+        name_ends: &[],
+        langs: &langs,
+        axes: &[],
+        features: &[],
+        directed: false,
+    };
     with(&font_set(&[]), |b, selector, book| {
         for (s, t) in styles.iter().zip(tags) {
             for _ in 0..2 {
@@ -254,6 +281,7 @@ fn long_pools_are_read_once() {
         langs: &langs,
         axes: &axes,
         features: &features,
+        directed: false,
     };
     with(&font_set(&[]), |b, selector, book| {
         let first = book.numbers(&input, selector, &styles[0]).unwrap();

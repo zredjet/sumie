@@ -57,6 +57,8 @@ fn run(set: &FontSet, case: &ShapeCase, cancel: &dyn Cancel) -> (ShapeOutcome, H
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            turned: &s.turned,
+            seams: &s.seams,
             values: ItemValues {
                 size: v.size,
                 word_spacing: v.word_spacing,
@@ -123,7 +125,7 @@ fn inputs_found_by_fuzzing_keep_the_rules() {
         let o = check_case("ファズの入力", &font_set(&case.item.files), &case);
         (o.runs, o.glyphs, o.capped)
     });
-    assert_eq!(seen, [(4, 18, 0), (15, 1_114, 1), (18, 23_239, 11), (2, 31, 0)]);
+    assert_eq!(seen, [(5, 18, 0), (17, 1_116, 1), (22, 24_247, 14), (2, 31, 0)]);
 }
 
 fn many(seed: u64) -> ([usize; 7], u64, u64) {
@@ -132,7 +134,7 @@ fn many(seed: u64) -> ([usize; 7], u64, u64) {
     for k in 0..1_000 {
         let case = shape_case(&bytes(&mut rng, 600));
         let o = check_case(&format!("{k} 件目"), &font_set(&case.item.files), &case);
-        for (sum, n) in all.iter_mut().zip([o.chars, o.runs, o.glyphs, o.capped, o.later, o.missing, o.shifted]) {
+        for (sum, n) in all.iter_mut().zip([o.chars, o.runs, o.glyphs, o.capped, o.backward, o.missing, o.shifted]) {
             *sum += n;
         }
         work += o.work;
@@ -141,13 +143,13 @@ fn many(seed: u64) -> ([usize; 7], u64, u64) {
     (all, digest, work)
 }
 
-/// 書体の集まりと文の種つきの組。答えの数を凍らせる：字・並び・字形・頭打ちの並び・M6 で描く並び・足りない字・ずらした字形、並びと字形の
+/// 書体の集まりと文の種つきの組。答えの数を凍らせる：字・並び・字形・頭打ちの並び・右から左の並び・足りない字・ずらした字形、並びと字形の
 /// すべての欄のダイジェスト（値が動いたら変わる）、手間（払いの抜けを見つける。`cost` の式を直したときだけ変わる）。
 #[test]
 fn texts_keep_the_rules_1() {
     assert_eq!(
         many(0x5eed_0a51),
-        ([38_270, 11_769, 67_999, 350, 356, 8_339, 12_963], 14_273_442_030_043_171_664, 145_000_592)
+        ([38_270, 12_832, 68_611, 388, 5_024, 8_572, 10_984], 4_450_584_457_724_967_765, 153_278_001)
     );
 }
 
@@ -155,7 +157,7 @@ fn texts_keep_the_rules_1() {
 fn texts_keep_the_rules_2() {
     assert_eq!(
         many(0x5eed_0a61),
-        ([40_253, 12_201, 57_232, 351, 426, 8_856, 8_720], 18_231_068_507_360_813_997, 146_598_755)
+        ([40_253, 13_345, 62_667, 400, 5_261, 9_115, 7_621], 7_255_727_868_325_473_861, 156_431_988)
     );
 }
 
@@ -175,7 +177,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (1_393, 14_920_258_388_548_096_444));
+    assert_eq!((glyphs, digest), (1_426, 959_226_962_346_808_894));
 }
 
 #[test]
@@ -204,6 +206,8 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ShapeCase) {
         text: unit.chars().cycle().take(n).collect(),
         placed: vec![],
         apart: vec![],
+        turned: vec![],
+        seams: vec![],
     };
     // f 1・i 2・記号 3・4、合字 `fi` と、`f` の対のカーニング
     let ligature = Lookup::new(4, vec![Sub::Ligatures(vec![(1, vec![(5, vec![2])])])]);

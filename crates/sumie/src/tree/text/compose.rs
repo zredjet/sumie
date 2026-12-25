@@ -461,7 +461,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
     /// 組版の結果を決めるもの（字・印・値の組）の全部を、語の並びにする。
     #[inline(never)]
     fn write_shape_key(&mut self, rows: &TextRows<'_>) -> Result<(), Error> {
-        let counts = [self.index(rows.chars.len())?, self.index(rows.styles().len())?];
+        // 字の数は 2³¹ に届かない（[`settle_levels`] が断る）
+        let directed = if rows.directed { TOP_BIT } else { 0 };
+        let counts = [self.index(rows.chars.len())? | directed, self.index(rows.styles().len())?];
         let key = &mut self.key;
         key.clear();
         key.append_slice(&counts)?;
@@ -802,8 +804,10 @@ fn settle_bidi<'b>(
     rows: &mut TextRows<'b>,
 ) -> Result<MVec<'b, BidiMark>, Error> {
     let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
-    let marks = settle_levels(budget, &rows.bidi_input(flow), chars.as_mut_slice());
-    rows.chars = chars;
+    let input = rows.bidi_input(flow);
+    let directed = input.directed();
+    let marks = settle_levels(budget, &input, chars.as_mut_slice());
+    (rows.chars, rows.directed) = (chars, directed);
     marks
 }
 

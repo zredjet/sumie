@@ -81,6 +81,8 @@ pub(super) struct TextRows<'b> {
     pub(super) mode: WritingMode,
     /// `unicode-bidi` の付いた要素
     pub(super) bidi: MVec<'b, BidiSpan>,
+    /// 双方向の値がある（[`TextInput::directed`]。段と一緒に決める）
+    pub(super) directed: bool,
 }
 
 /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
@@ -297,7 +299,17 @@ impl<'b> ValueStore<'b> {
             spans.push(place_span(e, flow.values.get(e.values as usize)))?;
         }
         let bidi = bidi_spans(budget, flow)?;
-        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode: WritingMode::Horizontal, bidi })
+        Ok(TextRows {
+            styles,
+            chars,
+            spans,
+            nodes,
+            style_nos,
+            borrowed,
+            mode: WritingMode::Horizontal,
+            bidi,
+            directed: false,
+        })
     }
 
     /// 組版の入力。
@@ -310,6 +322,7 @@ impl<'b> ValueStore<'b> {
             langs: self.langs.as_slice(),
             axes: self.axes.as_slice(),
             features: self.features.as_slice(),
+            directed: rows.directed,
         }
     }
 
