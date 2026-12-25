@@ -410,9 +410,12 @@ sumie は画像のデコーダを持たず、呼び手が渡す。以下は渡�
 - **`var()`（根の大きさ）**：根の `width` が %・`vw`・未定義などに展開される形。Chrome は、大きさを渡さない `<img>` で 0 × 0 にすることが
   あり、sumie は直に書いた値か、書いていないのと同じに `viewBox` から決めて描く。根の `--w` を `@media` の中で変えて根の `width` に使う
   形も違う（Chrome は読む時刻で大きさが変わる）
-- **`var()`（文書の大きさに依る値）**：`line` の端・`markerWidth`・入れ子の `svg` の `width`・`height` が `vw`・`vh` などに展開される形と、
-  `line` の端・`markerWidth` の変数か `font-size` を `@media (min-width: …)` などの中で決める形。Chrome は 0 × 0 の文書で決めた値を使う
-  （`vw` は 0、`@media` の中の宣言は効かない）。直に書いた `50vw`・`1em` と、`rect`・`use`・グラデーションなどでは正しく読む。sumie はどれも直に書いたのと同じ
+- **`var()`（文書の大きさに依る値）**：次の属性の `var()` が、`vw`・`vh` などか、`@media (min-width: …)` などの中で決めた変数か、その中で
+  決めた `font-size` の `em` に展開される形。Chrome は 0 × 0 の文書で決めた値を使う（`vw` は 0、`@media` の中の宣言は効かない）。直に書いた
+  `50vw`・`1em` と、`rect`・`use`・`symbol`・グラデーション・pattern・mask・filter の範囲などでは正しく読む。sumie はどれも直に書いたのと同じ
+  - `line` の端、`markerWidth`・`markerHeight`、filter の段（`feFlood` など）の `x`・`y`・`width`・`height`：3 つとも
+  - 入れ子の `svg` の `width`・`height`（`use` の大きさを受ける `svg` も）：`vw` などと変数（`font-size` は同じ）。中身の大きさが % だけなら違わない
+  - 文字の `x`・`y`・`dx`・`dy`：属性の中に書いた代わりの値（`x="var(--n, 10vw)"`・`x="var(--n, 2em)"`）だけ。変数に入れた値は同じ
 - **`var()`（書き方）**：閉じていないかっこの中の `!important` を認める。`{}` と `var()` が空白なしで隣り合う値（`fill: var(--a){}`）と、
   規則の中の `fill: {var(--a)}` を、Chrome は使うときに壊れた値とし、sumie は宣言ごと捨てる（`style` 属性の `fill: {var(--a)}` の後ろに
   空白か ` !important` がある形は逆）
