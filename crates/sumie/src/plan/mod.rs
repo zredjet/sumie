@@ -2161,8 +2161,8 @@ pub(crate) struct Totals {
     /// 見積もり自身が払った手間（計測と試験のため）
     #[allow(dead_code, reason = "試験と計測が読む")]
     pub(crate) self_work: u64,
-    /// 範囲の見積もり自身の手間のうち、項目ごとの分の和
-    region_self: u64,
+    /// 範囲の見積もり自身の手間のうち、項目ごとの分の和（返す合計では、どの範囲でも見積もり自身の手間がこれ以下になる値）
+    pub(crate) region_self: u64,
     /// 計画が要る一時の置き場の印
     buffers: u8,
     /// 層：描く手間・置き場の山（積み上げの最大）・積み上げの深さ・層の項目の数・層に描く群の数
@@ -2712,19 +2712,8 @@ impl Tree {
         Ok(est)
     }
 
-    /// [`Tree::estimate`] と同じに見積もり、段の本体の見積もり（`plan`・`render` が中で走らせる見積もりの手間を足す前の値）を返す。見積もりの段の
-    /// 勘定の見張りの値を `watch` に書く（確かめの関数が数えに入れる）。
-    pub(crate) fn estimate_watch(
-        &self,
-        opts: &RenderOptions,
-        cancel: &dyn Cancel,
-        watch: &mut crate::doc::Watch,
-    ) -> Result<RenderEstimate, Error> {
-        let (est, _, _) = self.estimate_with_watch(opts, Quality::DEFAULT, cancel, watch)?;
-        Ok(est)
-    }
-
-    /// 段の本体の見積もりと、キャンバスの大きさと、置き場の大きさ。見積もりの段の勘定の見張りの値を `watch` に書く（断った道でも）。
+    /// 段の本体の見積もり（`plan`・`render` が中で走らせる見積もりの手間を足す前の値）と、キャンバスの大きさと、置き場の大きさ。見積もりの段の
+    /// 勘定の見張りの値を `watch` に書く（断った道でも）。
     pub(crate) fn estimate_with_watch(
         &self,
         opts: &RenderOptions,

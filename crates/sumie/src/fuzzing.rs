@@ -1847,10 +1847,11 @@ pub fn render_ops_read(
     let Ok(px) = tree.pixel_size(scale) else { return none(&m, &b) };
     let big = u64::from(px.width).saturating_mul(u64::from(px.height)) > FUZZ_FULL_PIXELS;
     let mut ew = Watch::default();
-    let estimated = tree.estimate_watch(&ropts, &Never, &mut ew);
+    let estimated = tree.estimate_with_watch(&ropts, Quality::DEFAULT, &Never, &mut ew);
     m.stage(&ew, 0);
-    let est = match estimated {
-        Ok(e) => e,
+    // `most` は、どの範囲でも、範囲の見積もり自身の手間がこれ以下になる値
+    let (est, most) = match estimated {
+        Ok((e, _, tot)) => (e, tot.region_self),
         Err(e) => {
             let mut w = Watch::default();
             let r = tree.plan_watch(&ropts, Quality::DEFAULT, &Never, &mut w);
@@ -1907,7 +1908,7 @@ pub fn render_ops_read(
     let (w, h) = (plan.width, plan.height);
     let full_rect = PixelRect { x: 0, y: 0, width: w, height: h };
     // 範囲の見積もりは描く前に照らす（描く段の断りと理由を分ける）
-    let full_est = match region_est(&plan, full_rect, &mut m) {
+    let full_est = match region_est(&plan, full_rect, most, &mut m) {
         Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
         Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("全体の範囲の見積もりが描く見積もりを超える", &m, &b),
@@ -1934,7 +1935,7 @@ pub fn render_ops_read(
     };
     let cap = if big { 128 } else { u32::MAX };
     let rect = PixelRect { x, y, width: rw.min(room_w).min(cap), height: rh.min(room_h).min(cap) };
-    let region = match region_est(&plan, rect, &mut m) {
+    let region = match region_est(&plan, rect, most, &mut m) {
         Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
         Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
@@ -1956,7 +1957,7 @@ pub fn render_ops_read(
             width: rect.x.saturating_add(rect.width).saturating_add(7).min(w).saturating_sub(ox),
             height: rect.y.saturating_add(rect.height).saturating_add(7).min(h).saturating_sub(oy),
         };
-        let wide_est = match region_est(&plan, wide, &mut m) {
+        let wide_est = match region_est(&plan, wide, most, &mut m) {
             Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
             Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
             Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
@@ -2008,16 +2009,17 @@ pub fn render_ops_read(
 }
 
 /// 計画の範囲 `rect` の見積もり。見積もりの段の実際の山と確保の合計・回数を `m` に足し（filter の層の置き場。M4 の単位 D2）、
-/// 勘定が崩れたか（1 回の払い・返しすぎ）を添える。
+/// 勘定が崩れたか（1 回の払い・返しすぎ・範囲の見積もり自身の手間が、全体の見積もりの数えた分 `most` を超える）を添える。
 fn region_est(
     plan: &crate::plan::Plan,
     rect: crate::render::PixelRect,
+    most: u64,
     m: &mut Live,
 ) -> Result<(crate::budget::Estimate, bool), Error> {
     let mut w = crate::doc::Watch::default();
     let r = plan.estimate_region_watch(rect, &Never, &mut w);
     m.stage(&w, 0);
-    r.map(|e| (e, broken(&w)))
+    r.map(|e| (e, broken(&w) || w.work > most))
 }
 
 /// 背景（乗算済みの 1 画素）のほかの画素があるか。

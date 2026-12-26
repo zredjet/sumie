@@ -49,6 +49,16 @@ impl Tree {
     ) -> Result<(RenderEstimate, PixelSize, Totals), Error> {
         self.estimate_with_watch(opts, q, cancel, &mut crate::doc::Watch::default())
     }
+
+    /// [`Tree::estimate_with_watch`] の、段の本体の見積もりだけ。
+    pub(crate) fn estimate_watch(
+        &self,
+        opts: &RenderOptions,
+        cancel: &dyn Cancel,
+        watch: &mut crate::doc::Watch,
+    ) -> Result<RenderEstimate, Error> {
+        self.estimate_with_watch(opts, Quality::DEFAULT, cancel, watch).map(|(est, ..)| est)
+    }
 }
 
 /// 試しの木を組む口。

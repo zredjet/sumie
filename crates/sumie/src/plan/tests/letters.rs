@@ -188,7 +188,7 @@ fn letters_are_paid_from_the_plan_limits() {
 }
 
 /// 公開の見積もりの手間は、段を呼んだときの全体：計画と範囲の描画は、始めに見積もりをもう 1 度走らせるので、その分も足してある。上限と
-/// 比べるのは本体だけで、本体ちょうどの上限で計画できる。
+/// 比べるのは本体だけで、本体ちょうどの上限で計画でき、描ける。
 #[test]
 fn estimates_count_the_estimate_inside() {
     let f = noto();
@@ -210,6 +210,16 @@ fn estimates_count_the_estimate_inside() {
         };
         assert!(with(main.plan.work).is_ok());
         assert!(matches!(with(main.plan.work - 1), Err(Error::Limit(l)) if l.resource == Resource::Work));
+        // 描く手間の上限も、本体ちょうどでよい（見積もりの段が比べ、計画が写して、描く段がもう 1 度比べる）
+        let drawn = |render_work: u64| {
+            let limits = RenderLimits { render_work, ..RenderLimits::DEFAULT };
+            let plan = t.plan(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never)?;
+            let mut px = vec![0u8; 90 * 90 * 4];
+            let mut out = PixmapMut::new(&mut px, 90, 90, 90 * 4).unwrap();
+            plan.render(&mut out, &Never)
+        };
+        assert_eq!(drawn(main.render.work), Ok(()));
+        assert!(matches!(drawn(main.render.work - 1), Err(Error::Limit(l)) if l.resource == Resource::Work));
         // 範囲の描画も同じ
         for rect in [PixelRect { x: 0, y: 0, width: 90, height: 90 }, PixelRect { x: 30, y: 30, width: 9, height: 9 }] {
             let (mut own, mut paid) = (crate::doc::Watch::default(), crate::doc::Watch::default());
