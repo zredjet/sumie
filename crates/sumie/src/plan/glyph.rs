@@ -53,6 +53,9 @@ const TIE: f64 = 1.0 / 16_384.0;
 const MAX_SIZE: f32 = 256.0;
 /// 文字の並ぶ向きが軸に沿うとみなす傾き（倍率に対する比。版に入る定数。ADR-228 (1)）。
 const ALONG: f32 = 1.0 / 2048.0;
+/// 字の型を作る変形の刻み（組んだ大きさに対する比。版に入る定数。[`typed`]）と、刻みに乗っているとみなす差（刻みに対する比）。
+const STEPS: f64 = 1024.0;
+const ON_STEP: f64 = 1.0 / 1_048_576.0;
 /// 曲線を半分に割る深さの上限（版に入る定数）。256 px 以下の字で当たるのは、1 辺が 100 em を超える字形の曲線だけ（当たれば、弦からの
 /// ずれが [`TOL`] を超えたままになる）。
 const MAX_DEPTH: u32 = 10;
@@ -95,20 +98,37 @@ pub(crate) enum Grid {
     Both,
 }
 
+/// 寄せる字の型を作る線形の変形：`l`（文字の大きさを含む）の 4 つの成分を、組んだ大きさ `em`（[`Grid::of`]）で割って 1/1024 に四捨五入し、
+/// 掛け戻したもの（Chrome と同じ。寄せない字には掛けない）。回した字・縦横で違う倍率の字と、`geometricPrecision` の拡大・縮小で、字の形が
+/// わずかに変わる。はじめから刻みに乗っている成分は、元の値のまま（割って掛け戻す誤差を入れない）。ほとんど 0 の成分は、ちょうど 0 にする
+/// （90° 回した字に残る、余弦の計算の誤差を消す）。
+///
+/// 丸めるとつぶれる変形（`geometricPrecision` で 1/2048 倍より小さく描く字など）は丸めない（Chrome と照らしていない）。
+pub(crate) fn typed(l: &Transform, em: f64) -> Transform {
+    let near = |v: f64| {
+        let n = v / em * STEPS;
+        let whole = (n.abs() + 0.5).floor();
+        let whole = if n < 0.0 { -whole } else { whole };
+        if whole.abs() > 0.0 && (n - whole).abs() <= ON_STEP { v } else { whole / STEPS * em }
+    };
+    let m = Transform { a: near(l.a), b: near(l.b), c: near(l.c), d: near(l.d), ..*l };
+    if m.finite() && (m.a * m.d - m.b * m.c).abs() > 0.0 { m } else { *l }
+}
+
 impl Grid {
     /// 線形の変形 `l`（文字の大きさを含む）と合成の斜体の字を寄せる刻み。寄せない字（[`MAX_SIZE`] を超える・大きさがない・有限でない）は
-    /// `None`。大きさは、傾けたあとの変形で測る（Chrome の斜体は、塗りも線も 248.35 px で変わる）。
+    /// `None`。大きさは、傾けたあとの変形で測る（Chrome の斜体は、塗りも線も 248.35 px で変わる）。`em` は字を組んだ大きさ（描く座標の
+    /// px。`geometricPrecision` なら節の座標の大きさ。ADR-228 (1)(4)）で、並ぶ向きが軸に沿うかは、これに対する比で決める。
     ///
     /// 文字の大きさは、呼び手が描く大きさで 0.01 px に切り捨てておく（ADR-228 (4)。Chrome はその大きさで境を決める）。境は f32 に
     /// 丸めて比べる（大きさと倍率の積の f64 の丸めの差で、256 px ちょうどの字が外れない）。
-    pub(crate) fn of(l: &Transform, synth: Synth) -> Option<Grid> {
+    pub(crate) fn of(l: &Transform, em: f64, synth: Synth) -> Option<Grid> {
         let l = l.then(&Transform { c: slant_of(synth), ..Transform::IDENTITY });
         let size = math::max(math::hypot(l.a, l.b), math::hypot(l.c, l.d));
-        let scale = math::hypot(math::hypot(l.a, l.b), math::hypot(l.c, l.d)) / core::f64::consts::SQRT_2;
-        if !(size > 0.0 && scale > 0.0 && size as f32 <= MAX_SIZE) {
+        if !(size > 0.0 && em > 0.0 && size as f32 <= MAX_SIZE) {
             return None;
         }
-        let along = |off: f64| (off.abs() / scale) as f32 <= ALONG;
+        let along = |off: f64| (off.abs() / em) as f32 <= ALONG;
         Some(if along(l.b) {
             Grid::Across
         } else if along(l.a) {

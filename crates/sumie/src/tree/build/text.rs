@@ -512,7 +512,8 @@ fn add_text_part(
         owner: out.open.last().map_or(0, |o| o.owner),
         paints: p.marks,
         marks: crate::tree::NO_MARKS,
-        pad: u32::from(c.line.dash_vertical),
+        pad: (if c.line.dash_vertical != 0 { crate::tree::DASH_VERTICAL } else { 0 })
+            | (if part.exact != 0 { crate::tree::TEXT_EXACT } else { 0 }),
         ctx_opacity: p.ctx_opacity,
     })?;
     attach_marks(out, p.ctx_bits, [crate::xml::NONE; 3], None, c)?;

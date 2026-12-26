@@ -307,7 +307,8 @@ fn large_letters_keep_their_styles() {
     }
 }
 
-/// `textLength` と `lengthAdjust="spacingAndGlyphs"` で伸ばした字は、線も同じだけ横に伸びる：横に伸ばす変形の字と同じ絵。
+/// `textLength` と `lengthAdjust="spacingAndGlyphs"` で伸ばした字は、線も同じだけ横に伸びる：横に伸ばす変形の字と同じ絵
+/// （型の変形を丸める大きさの測り方がそろうよう、変形の側は `geometricPrecision` で組む）。
 #[test]
 fn stretched_letters_stretch_their_strokes() {
     let f = noto();
@@ -321,7 +322,10 @@ fn stretched_letters_stretch_their_strokes() {
         let set = format!(
             "<text x=\"10\" y=\"90\" font-size=\"80\" textLength=\"{long}\" lengthAdjust=\"spacingAndGlyphs\" {rest}>H</text>"
         );
-        let turned = format!("<text transform=\"translate(10 90) scale(2 1)\" font-size=\"80\" {rest}>H</text>");
+        let turned = format!(
+            "<text transform=\"translate(10 90) scale(2 1)\" font-size=\"80\" text-rendering=\"geometricPrecision\" \
+             {rest}>H</text>"
+        );
         let plain = format!("<text x=\"10\" y=\"90\" font-size=\"80\" {rest}>H</text>");
         let [set, turned, plain] = [set, turned, plain].map(|b| draw(&f, &b));
         assert!(most(&set, &turned) <= 2 && most(&set, &plain) > 200, "{rest}：{}", most(&set, &turned));
@@ -540,6 +544,59 @@ fn exact_letters_scale_their_strokes() {
         of(&format!("{fixed} text-rendering=\"geometricPrecision\"")) == of("text-rendering=\"geometricPrecision\"")
     );
     assert!(ink(&of(fixed)) * 2.0 < ink(&of("")));
+}
+
+/// 寄せる字の形は、組んだ大きさに対する 1/1024 の刻みに変形を丸めたもの（Chrome と同じ）：`geometricPrecision` の縮小と、回した字は、
+/// 丸めた成分を書いた変形の絵と同じになる。寄せない大きな字は丸めない。
+#[test]
+fn snapped_letters_round_their_transform() {
+    let f = noto();
+    let exact = "text-rendering=\"geometricPrecision\"";
+    let of = |m: [f64; 4], size: f64, rest: &str| {
+        let [a, b, c, d] = m;
+        draw(&f, &format!("<text transform=\"matrix({a} {b} {c} {d} 30 120)\" font-size=\"{size}\" {rest}>g</text>"))
+    };
+    let q = |v: f64| v / 1024.0;
+    let (sn, cs) = 24f64.to_radians().sin_cos();
+    let turned = [cs, -sn, sn, cs];
+    let turned_on = [q(935.0), -q(416.0), q(416.0), q(935.0)];
+    let small = [1.0 / 35.0, 0.0, 0.0, 1.0 / 35.0];
+    let small_on = [q(29.0), 0.0, 0.0, q(29.0)];
+    for (look, pen) in [
+        ("", 0.0),
+        ("font-weight=\"bold\"", 0.0),
+        ("fill=\"none\" stroke=\"#000\"", 3.0),
+        ("stroke=\"#000\" stroke-dasharray=\"300 200\"", 3.0),
+    ] {
+        let (thin, wide) =
+            (format!("{look} stroke-width=\"{pen}\""), format!("{look} stroke-width=\"{}\"", pen * 35.0));
+        let snapped = of(turned, 100.0, &thin);
+        assert!(ink(&snapped) > 100.0, "{look}");
+        assert!(snapped == of(turned_on, 100.0, &format!("{thin} {exact}")), "回した字：{look}");
+        let snapped = of(small, 3500.0, &format!("{wide} {exact}"));
+        assert!(snapped == of(small_on, 3500.0, &format!("{wide} {exact}")), "縮めた字：{look}");
+        assert!(snapped != of(small, 3500.0, &wide), "画面の大きさで組んだ字：{look}");
+    }
+    let large = |m: [f64; 4], size: f64| of(m, size, exact);
+    assert!(large(turned, 300.0) != large(turned_on, 300.0) && large(small, 10_500.0) != large(small_on, 10_500.0));
+}
+
+/// 変形も大きさも同じ字でも、`geometricPrecision` とほかの値では、型を使い回さない（丸め方が違う）。
+#[test]
+fn exact_letters_do_not_share_shapes() {
+    let f = noto();
+    // 117/4096 倍（29.25 刻み）の 2048 は 58.5 px。`geometricPrecision` なら、形は 58 px
+    let of = |y: f64, rest: &str| {
+        format!("<text x=\"350\" y=\"{}\" font-size=\"2048\" {rest}>Mk</text>", y * 4096.0 / 117.0)
+    };
+    let group = |body: &str| draw(&f, &format!("<g transform=\"scale(.028564453125)\">{body}</g>"));
+    for look in ["", "fill=\"none\" stroke=\"#000\" stroke-width=\"100\""] {
+        let (a, b) = (of(60.0, look), of(140.0, &format!("{look} text-rendering=\"geometricPrecision\"")));
+        let [both, a, b] = [format!("{a}{b}"), a, b].map(|body| group(&body));
+        let half = SIDE * SIDE * 2;
+        assert!(both[..half] == a[..half] && both[half..] == b[half..], "{look}");
+        assert!(ink(&a) > 50.0 && ink(&b) > 50.0 && a[..half] != b[half..], "{look}");
+    }
 }
 
 /// どこに置いた字も、じかに置いた字と同じ絵になる（許しは、色と面の丸めの分）。

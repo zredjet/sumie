@@ -35,7 +35,10 @@ use crate::mem::{Frozen, Interner, MVec, Plain, lower_bound, stable_sort};
 use crate::raster::{Edge, ONE, PixelBox, floor_div};
 use crate::text::GlyphItem;
 use crate::tree::text::{OutlineRec, PieceItem};
-use crate::tree::{HAS_FILL, HAS_STROKE, HAS_VP, OP_CLIP_PAINT, OP_PAINT, Op, PATH_LENGTH_ZERO, PathNode, Tree};
+use crate::tree::{
+    DASH_VERTICAL, HAS_FILL, HAS_STROKE, HAS_VP, OP_CLIP_PAINT, OP_PAINT, Op, PATH_LENGTH_ZERO, PathNode, TEXT_EXACT,
+    Tree,
+};
 
 /// 字の型 1 つ：原点に置いた字形（塗りか線）の辺。
 #[repr(C)]
@@ -257,8 +260,8 @@ fn halves(v: f64) -> [u32; 2] {
 }
 
 /// 節の見た目の鍵（語の並び。`dashes` は破線の並びの番号）。
-fn look_key(n: &PathNode, side: usize, dashes: u32) -> ([u32; 30], usize) {
-    let mut key = [0u32; 30];
+fn look_key(n: &PathNode, side: usize, dashes: u32) -> ([u32; 32], usize) {
+    let mut key = [0u32; 32];
     let mut at = key.iter_mut();
     let mut put = |v: [u32; 2]| {
         for x in v {
@@ -271,22 +274,24 @@ fn look_key(n: &PathNode, side: usize, dashes: u32) -> ([u32; 30], usize) {
     for v in [t.a, t.b, t.c, t.d] {
         put(halves(v));
     }
+    // 字の型の変形を丸める大きさの測り方
+    put([n.pad & TEXT_EXACT, 0]);
     if side == 0 {
-        return (key, 8);
+        return (key, 10);
     }
     put(halves(n.stroke_width));
     put(halves(n.miter_limit));
     put([u32::from(n.cap), u32::from(n.join)]);
     if n.dashes[1] == 0 {
-        return (key, 14);
+        return (key, 16);
     }
     // 破線の長さを解く文脈は、破線があるときだけ効く
-    put([dashes, n.pad]);
+    put([dashes, n.pad & DASH_VERTICAL]);
     for v in [n.dash_offset, n.path_length, n.font_size, n.line_height, n.viewport[0], n.viewport[1]] {
         put(halves(v));
     }
     put([u32::from(n.flags & (HAS_VP | PATH_LENGTH_ZERO)), 0]);
-    (key, 30)
+    (key, 32)
 }
 
 /// 破線の並びに番号を付ける表：同じ中身の並びは、置き場が違っても（要素ごとに書いた属性）同じ番号。
@@ -494,11 +499,14 @@ struct Cut<'a, 'b> {
     dash_scaled: &'a mut MVec<'b, f64>,
 }
 
-/// 字形 1 つと、その輪郭（`l` は em から描く座標への線形の変形）。
+/// 字形 1 つと、その輪郭（`l` は em から描く座標への線形の変形、`m` は型を作るために丸めたもの：[`glyph::typed`]）。
 struct Letter<'t> {
     rec: &'t OutlineRec,
     path: PathRef<'t>,
     l: Transform,
+    m: Transform,
+    /// 字を組んだ大きさ（描く座標の px。[`Grid::of`]）
+    em: f64,
     /// 線を引く座標（輪郭に文字の大きさを掛けたもの）の、1 em の長さ
     size: f64,
 }
@@ -530,12 +538,18 @@ fn em_ratio(v: i32) -> f64 {
 }
 
 impl Letter<'_> {
+    /// 輪郭を写す変形（`at` は寄せない字の原点。`None` は型）。
+    fn form(&self, at: Option<Point>) -> &Transform {
+        if at.is_some() { &self.l } else { &self.m }
+    }
+
     /// 字の線（`at` は寄せない字の原点。`None` は型：いつも外形を塗る）。型の、合成の太字の線は、太字の幅だけ太い 1 本。寄せない字は、
     /// 太らせた輪郭のそれぞれに、書いた太さで引く（[`GlyphShape::outline`]）。
     fn nib(&self, look: &TextLook<'_>, at: Option<Point>) -> Nib {
         let k = self.size;
         let o = at.unwrap_or(Point::new(0.0, 0.0));
-        let map = Transform { a: self.l.a / k, b: self.l.b / k, c: self.l.c / k, d: self.l.d / k, e: o.x, f: o.y };
+        let l = self.form(at);
+        let map = Transform { a: l.a / k, b: l.b / k, c: l.c / k, d: l.d / k, e: o.x, f: o.y };
         let bold = if at.is_some() { 0.0 } else { math::max(em_ratio(self.rec.synth.bold), 0.0) * k };
         let n = PathNode { stroke_width: look.n.stroke_width + bold, ..*look.n };
         let mode = match at {
@@ -578,7 +592,14 @@ impl<'b> Bench<'b> {
         if rec.bounds.is_empty() || !l.finite() || !p.finite() || size.is_nan() || size <= 0.0 {
             return Ok(Made::Nothing);
         }
-        let letter = Letter { rec, path, l, size };
+        // 画面の大きさで組んだ字は、組んだ倍率（変形の縦横の 2 乗平均）を掛けた大きさ
+        let scale = if look.n.pad & TEXT_EXACT != 0 {
+            1.0
+        } else {
+            math::hypot(math::hypot(t.a, t.b), math::hypot(t.c, t.d)) / core::f64::consts::SQRT_2
+        };
+        let em = scale * size;
+        let letter = Letter { rec, path, l, m: glyph::typed(&l, em), em, size };
         let start = entered.slots.get(side).copied().unwrap_or(0);
         let pair = self.slots.get(start.saturating_add(at)).map_or(usize::MAX, |&n| n as usize);
         let Some(case) = self.case_of(look, side, (pair, entered), &letter) else { return Ok(Made::Nothing) };
@@ -622,22 +643,26 @@ impl<'b> Bench<'b> {
         let epoch = *entered.epochs.get(side)?;
         let slot = self.cases.get_mut(pair)?.0.get_mut(entered.place)?;
         if slot.epoch != epoch {
-            let (l, bounds) = (&letter.l, &letter.rec.bounds);
+            let (l, m, bounds) = (&letter.l, &letter.m, &letter.rec.bounds);
             // 寄せるには大きすぎる輪郭の字は、型も作らない
-            let grid = Grid::of(l, letter.rec.synth)
-                .filter(|k| k.place_glyph(Point::new(0.0, 0.0), &glyph::frame_of(l, bounds, 0.0)).is_some());
+            let grid = Grid::of(l, letter.em, letter.rec.synth)
+                .filter(|k| k.place_glyph(Point::new(0.0, 0.0), &glyph::frame_of(m, bounds, 0.0)).is_some());
+            // 寄せる字は型の箱。型を作ってから寄せないと決まることもあるので、寄せない字の箱も入れる
+            let both = |of: &dyn Fn(&Transform) -> Rect| if grid.is_some() { of(l).union(&of(m)) } else { of(l) };
             let frame = if side == 0 {
-                glyph::fill_frame(l, bounds, letter.rec.synth)
+                both(&|t| glyph::fill_frame(t, bounds, letter.rec.synth))
             } else {
                 let nib = letter.nib(look, None);
                 let pen = pen_of(&nib.n, &nib.map, &nib.mode, look.q);
-                let far = pen.half * nib.mode.sigma * reach_factor(&pen);
+                // 型の変形と、丸めない変形の、伸びの大きい方
+                let sigma = math::max(nib.mode.sigma, l.max_scale() / letter.size);
+                let far = pen.half * sigma * reach_factor(&pen);
                 // 寄せない字の、合成の太字の縁に引く線
                 let edge = glyph::bold_reach(letter.rec.synth) * letter.size;
                 let line = look.n.stroke_width / 2.0 * reach_factor(&pen);
                 // 寄せない字の細い線は、太さの半分より外の画素にも届く
-                let by = math::max(math::max(far, (edge + line) * nib.mode.sigma), 1.0);
-                let f = glyph::frame_of(l, bounds, 0.0);
+                let by = math::max(math::max(far, (edge + line) * sigma), 1.0);
+                let f = both(&|t| glyph::frame_of(t, bounds, 0.0));
                 Rect { x0: f.x0 - by, y0: f.y0 - by, x1: f.x1 + by, y1: f.y1 + by }
             };
             *slot = Case { frame, epoch, shape: UNMADE, grid: grid_code(grid), pad: 0 };
@@ -655,7 +680,7 @@ impl<'b> Bench<'b> {
         cut: &mut Cut<'_, 'b>,
         b: &Budget<'_>,
     ) -> Result<Option<f64>, Error> {
-        let (rec, path, l) = (letter.rec, letter.path, &letter.l);
+        let (rec, path, l) = (letter.rec, letter.path, letter.form(at));
         if side == 0 {
             if let Some(p) = at.filter(|_| rec.synth.bold <= 0) {
                 // 図形と同じ道（傾きは、y 1 に対する横のずれ）

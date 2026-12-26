@@ -3058,7 +3058,7 @@ fn visit(
         owner: out.open.last().map_or(0, |o| o.owner),
         paints: later,
         marks: crate::tree::NO_MARKS,
-        pad: u32::from(c.line.dash_vertical),
+        pad: if c.line.dash_vertical != 0 { crate::tree::DASH_VERTICAL } else { 0 },
         ctx_opacity,
     })?;
     attach_marks(out, ctx_bits, mark_targets, mark_ctx.as_ref(), c)?;

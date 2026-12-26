@@ -8024,7 +8024,10 @@ pub fn glyph_shape(
     let bounds = if drawn.bounds.is_empty() { Rect::EMPTY } else { drawn.bounds.transformed(&lean) };
     let frame = fill_frame(&l, &bounds, synth);
     let [x, y] = input.origin;
-    let Some(place) = Grid::of(&l, synth).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else { return Ok(r) };
+    let em = crate::math::hypot(crate::math::hypot(a, b), crate::math::hypot(c, d)) / core::f64::consts::SQRT_2;
+    let Some(place) = Grid::of(&l, em, synth).and_then(|g| g.place_glyph(Point::new(x, y), &frame)) else {
+        return Ok(r);
+    };
     r.place = Some(place);
 
     struct Out<'a> {

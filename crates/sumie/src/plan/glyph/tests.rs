@@ -162,6 +162,11 @@ const PLAIN: Synth = Synth { slant: 0, bold: 0 };
 
 // ---- 寄せ
 
+/// 画面の大きさで組んだ字の、組んだ大きさ（変形の縦横の 2 乗平均）。
+fn em_of(l: &Transform) -> f64 {
+    ((l.a * l.a + l.b * l.b + l.c * l.c + l.d * l.d) / 2.0).sqrt()
+}
+
 #[test]
 fn grid_follows_the_line_of_text() {
     let s = 16.0;
@@ -199,7 +204,57 @@ fn grid_follows_the_line_of_text() {
         // b と a のどちらも小さい（つぶれた字）なら、横が先
         (t(0.0, 0.0, s, -s), Grid::Across),
     ] {
-        assert_eq!(Grid::of(&l, PLAIN), Some(want), "{l:?}");
+        assert_eq!(Grid::of(&l, em_of(&l), PLAIN), Some(want), "{l:?}");
+    }
+}
+
+/// 字の型の変形は、組んだ大きさに対する 1/1024 の刻みに四捨五入する（ちょうど半分は 0 から遠い側）。刻みに乗っている成分は、元の値のまま。
+#[test]
+fn shapes_round_their_transform() {
+    let t = |a: f64, b: f64, c: f64, d: f64| Transform { a, b, c, d, e: 0.0, f: 0.0 };
+    let q = |v: f64| v / 1024.0;
+    let near = |m: &Transform, want: [f64; 4]| {
+        [m.a, m.b, m.c, m.d].iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-9 * (1.0 + w.abs()))
+    };
+    // 24° 回した 100 px：余弦は 935.47、正弦は 416.50 刻み
+    let (sn, cs) = 24f64.to_radians().sin_cos();
+    let m = typed(&t(100.0 * cs, 100.0 * sn, 100.0 * sn, -100.0 * cs), 100.0);
+    assert!(near(&m, [q(93_500.0), q(41_600.0), q(41_600.0), -q(93_500.0)]), "{m:?}");
+    // 節の座標の大きさで組んだ字（geometricPrecision）は、拡大・縮小も丸める：1/35 倍は 29.257 刻み
+    let m = typed(&t(2520.0 / 35.0, 0.0, 0.0, -2520.0 / 35.0), 2520.0);
+    assert!(near(&m, [2520.0 * q(29.0), 0.0, 0.0, -2520.0 * q(29.0)]), "{m:?}");
+    // ちょうど半分は、縦も横も同じ向き（0 から遠い側）へ
+    let m = typed(&t(q(29.5), q(0.5), -q(0.5), -q(29.5)), 1.0);
+    assert!(near(&m, [q(30.0), q(1.0), -q(1.0), -q(30.0)]), "{m:?}");
+    // 90° 回した字に残る余弦の誤差は、ちょうど 0 になる
+    let (s90, c90) = std::f64::consts::FRAC_PI_2.sin_cos();
+    assert!(c90 != 0.0);
+    assert_eq!(typed(&t(20.0 * c90, 20.0 * s90, 20.0 * s90, -20.0 * c90), 20.0), t(0.0, 20.0, 20.0, 0.0));
+    // 刻みに乗っている変形は、1 ビットも変えない：まっすぐな字（倍率を掛けた大きさの丸めの差があっても）・刻みの傾き
+    for (l, em) in [
+        (upright(16.0), 16.0),
+        (upright(12.34 * 1.7), 12.34 * 1.7 * (1.0 + 4e-16)),
+        (t(20.0, 0.0, 20.0 * q(300.0), -20.0), 20.0),
+    ] {
+        assert_eq!(typed(&l, em), l);
+    }
+    // つぶれるなら丸めない
+    for l in [upright(1.0 / 3000.0), t(1.0, 0.0, 0.0, -1.0 / 5000.0)] {
+        assert_eq!(typed(&l, 1.0), l);
+    }
+}
+
+/// 並ぶ向きの傾きは、組んだ大きさに対する比で決める：節の座標の大きさで組んだ字を 1/35 に縮めれば、0.9° の傾きは軸に沿う。
+#[test]
+fn slopes_are_measured_by_the_set_size() {
+    let k = 100.0 / 35.0;
+    for (turn, want) in [(0.9f64, Grid::Across), (1.1, Grid::Both), (90.0, Grid::Down)] {
+        let (sn, cs) = turn.to_radians().sin_cos();
+        let l = Transform { a: k * cs, b: k * sn, c: k * sn, d: -k * cs, e: 0.0, f: 0.0 };
+        assert_eq!(Grid::of(&l, 100.0, PLAIN), Some(want), "{turn}");
+        if turn != 90.0 {
+            assert_eq!(Grid::of(&l, em_of(&l), PLAIN), Some(Grid::Both), "{turn}");
+        }
     }
 }
 
@@ -223,14 +278,14 @@ fn only_sizes_up_to_256_snap() {
         (upright(f64::NAN), false),
         (upright(f64::INFINITY), false),
     ] {
-        assert_eq!(Grid::of(&l, PLAIN).is_some(), want, "{l:?}");
+        assert_eq!(Grid::of(&l, em_of(&l), PLAIN).is_some(), want, "{l:?}");
     }
     // 合成の斜体は、傾けたあとの長さ：1/4 の傾きなら、上限は 256 ÷ √(1 + 1/16) ≈ 248.354
     for (size, want) in [(248.35, true), (248.36, false)] {
         let turned = Transform { a: 0.0, b: size, c: size, d: 0.0, e: 0.0, f: 0.0 };
         for l in [upright(size), turned] {
-            assert_eq!(Grid::of(&l, synth(0.25, 0.0)).is_some(), want, "{l:?}");
-            assert!(Grid::of(&l, synth(0.0, 0.04)).is_some(), "{l:?}");
+            assert_eq!(Grid::of(&l, em_of(&l), synth(0.25, 0.0)).is_some(), want, "{l:?}");
+            assert!(Grid::of(&l, em_of(&l), synth(0.0, 0.04)).is_some(), "{l:?}");
         }
     }
 }

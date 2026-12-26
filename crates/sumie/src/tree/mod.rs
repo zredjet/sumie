@@ -37,6 +37,12 @@ pub(crate) const HAS_VP: u8 = 64;
 /// `pathLength="0"`（倍が無限：破線は実線。ADR-95 (2)）
 pub(crate) const PATH_LENGTH_ZERO: u8 = 128;
 
+/// 余りの欄（[`PathNode::pad`]）の印：破線の長さの `vi`・`vb` を縦書きの向きで解く。
+pub(crate) const DASH_VERTICAL: u32 = 1;
+/// 余りの欄の印：字形の並びを、画面の大きさでなく節の座標の大きさで組んだ（`text-rendering: geometricPrecision`）。計画が字の型の変形を
+/// 丸めるときの、大きさの測り方が変わる（[`crate::plan::glyph::typed`]）。
+pub(crate) const TEXT_EXACT: u32 = 2;
+
 /// 端と継ぎ目の番号（`geom::stroke` の型に写す）。
 pub(crate) const CAP_BUTT: u8 = 0;
 pub(crate) const CAP_ROUND: u8 = 1;
@@ -94,7 +100,7 @@ pub(crate) struct PathNode {
     pub(crate) paints: [u32; 2],
     /// 付けた marker（[`Tree::marker_uses`] の番号。なければ [`NO_MARKS`]。型紙の写しも同じ番号を持つ。C5）
     pub(crate) marks: u32,
-    /// 余りの欄に置く印：破線の長さの `vi`・`vb` を縦書きの向きで解くか（1。ほかは 0）
+    /// 余りの欄に置く印（[`DASH_VERTICAL`]・[`TEXT_EXACT`]。ほかは 0）
     pub(crate) pad: u32,
     /// 文脈の塗り（[`CTX_FILL`]・[`CTX_STROKE`]）の自分の fill-opacity・stroke-opacity（`fill`・`stroke` は中身の color に
     /// これを掛けたもの：付けた要素の塗りが currentColor なら中身の color で描く。C5）
@@ -748,7 +754,8 @@ impl Tree {
             outermost: false,
             content_sized: false,
         };
-        let v = resolve(upright(l, u8::from(n.pad != 0)), n.font_size, n.line_height, &base, Axis::Diag)?;
+        let v =
+            resolve(upright(l, u8::from(n.pad & DASH_VERTICAL != 0)), n.font_size, n.line_height, &base, Axis::Diag)?;
         Some(if n.shape == SHAPE_GLYPHS && n.path_length > 0.0 { per_unit(v, n.path_length) } else { v })
     }
 }
