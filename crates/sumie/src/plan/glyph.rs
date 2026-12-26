@@ -140,13 +140,13 @@ impl Grid {
 
     /// 原点が描く座標の `p` に来る字の、型のずれ（辺の固定小数。1/4 画素の倍数）。`frame` は型の箱（[`fill_frame`]）。箱が
     /// 大きすぎるか、置いた箱が描く座標の決まった箱（±2²² 画素）からはみ出す字は寄せない（`None`。型の辺をずらした値と、その位置で
-    /// 作った辺が違いうる）。
+    /// 作った辺が違いうる）。原点に置いた箱が決まった箱の縁に触れる字も寄せない：縁で切った辺をずらすと、切り口が画面に入りうる。
     pub(crate) fn place_glyph(self, p: Point, frame: &Rect) -> Option<[i32; 2]> {
         let x = snap(p.x, self != Grid::Down)?;
         let y = snap(p.y, self != Grid::Across)?;
         let fits = |lo: f64, hi: f64, by: i32| {
             let by = f64::from(by) / ONE as f64;
-            hi - lo <= MAX_SPAN && lo + by >= -BOX && hi + by <= BOX
+            hi - lo <= MAX_SPAN && lo > -BOX && hi < BOX && lo + by >= -BOX && hi + by <= BOX
         };
         // 空の箱（上下も左右も逆の無限大）は、どこでも収まる
         (fits(frame.x0, frame.x1, x) && fits(frame.y0, frame.y1, y)).then_some([x, y])
@@ -175,9 +175,10 @@ struct Halves {
 }
 
 /// 1/4 画素に四捨五入する（ちょうど半分は大きい側）。f32 に丸めてから見る（Chrome の座標の精度。f64 の計算の残りで、ちょうど半分の点が
-/// 逆の側へ寄らないように）。
+/// 逆の側へ寄らないように）。f32 の範囲を超える値は、そのまま（無限大にすると、その点の辺が黙って消える）。
 pub(crate) fn quarter(v: f64) -> f64 {
-    (f64::from(v as f32) * 4.0 + 0.5).floor() / 4.0
+    let near = f64::from(v as f32);
+    if near.is_finite() { (near * 4.0 + 0.5).floor() / 4.0 } else { v }
 }
 
 /// 縦横の大きい方。
@@ -386,9 +387,13 @@ impl<'a> GlyphShape<'a> {
             for seg in one.segments() {
                 budget.spend(cost::GLYPH_AREA)?;
                 area += twice_area(&seg);
-            }
-            let mut it = one.coords.iter();
-            while let (Some(_), Some(&y)) = (it.next(), it.next()) {
+                // 始めの点は、前の区間の終わり
+                let y = match seg {
+                    PathSeg::Move(p) | PathSeg::Line(_, p) | PathSeg::Close(_, p) => p.y,
+                    PathSeg::Quad(_, b, c) => math::min(b.y, c.y),
+                    PathSeg::Cubic(_, b, c, d) => math::min(b.y, math::min(c.y, d.y)),
+                    PathSeg::ArcTo(..) => f64::INFINITY,
+                };
                 foot = math::min(foot, y);
             }
             if foot <= low {

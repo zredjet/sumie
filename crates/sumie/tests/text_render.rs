@@ -922,10 +922,20 @@ fn large_italics_slant_before_they_turn() {
 #[test]
 fn huge_strokes_cover_every_fill() {
     let f = noto();
-    for width in ["65000", "66000", "70000", "200000"] {
-        let p = draw(&f, &format!("<text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"{width}\">HagM</text>"));
-        assert!(p.as_chunks::<4>().0.iter().all(|c| *c == [255, 0, 0, 255]), "{width}");
+    let wide = ["65000", "66000", "70000", "200000"].map(|w| (w, "HagM"));
+    // 1e39 は、点が f32 の範囲を超える
+    for (width, text) in wide.into_iter().chain([("1e39", "l"), ("1e39", "H")]) {
+        let p = draw(&f, &format!("<text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"{width}\">{text}</text>"));
+        assert!(p.as_chunks::<4>().0.iter().all(|c| *c == [255, 0, 0, 255]), "{width} {text}");
     }
+    // 曲線のある字を桁外れに太い線で描くと、割る数が増えて手間で断る（線を黙って落とさない）
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"160\">\
+               <text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"1e300\">a</text></svg>";
+    let doc = sumie::parse(svg.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
+    let tree = doc.build(&Resources::with_fonts(&f), &Never).unwrap();
+    let limits = RenderLimits { plan_work: 1 << 28, ..RenderLimits::DEFAULT };
+    let refused = tree.estimate(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never);
+    assert!(matches!(&refused, Err(Error::Limit(l)) if l.resource == Resource::Work), "{refused:?}");
 }
 
 /// 破線の長さを、書いた要素の縦書きの向きで解いた文字と、横書きの向きで解いた文字とで、型を使い回さない（`vi` は、縦書きならキャンバスの
@@ -951,6 +961,23 @@ fn dashes_solved_in_vertical_text_are_not_shared() {
     assert!(both == sum && ink(&a) > 50.0 && ink(&b) > 50.0);
     // 破線の刻みは違う
     assert!((0..60).any(|y| (0..90).any(|x| a[(y * 200 + x) * 4 + 3] != b[(y * 200 + x + 100) * 4 + 3])));
+}
+
+/// 輪郭が原点から約 2²² 画素離れた（壊れた書体の）字でも、線は決まった箱の縁で切れずに、置いた所まで届く。
+#[test]
+fn strokes_of_far_outlines_are_not_cut() {
+    use sumie_testkit::font_gen::glyph::{Part, composite, simple};
+    use sumie_testkit::font_gen::item::char_font;
+    // 約 2,048 em 下の四角を、部品の行列でほぼ 2 倍ずつ、3 度離す（下の端は 16,382 em）
+    let twice = |g| composite([0; 4], &[Part::at(g, 0, 0).matrix(&[0x7fff])]);
+    let square = simple(&[&[(0, -32767, true), (2, -32767, true), (2, -32765, true), (0, -32765, true)]]);
+    let shapes = [vec![], twice(2), twice(3), twice(4), square, vec![], vec![], vec![]];
+    let f = font_set(&[char_font("Far", "Regular", 400, "ABCD").with_upem(16).with_glyf(&shapes, true).build()]);
+    let text = "<text x=\"60\" y=\"-4194300\" font-family=\"Far\" font-size=\"256\" fill=\"none\" stroke=\"red\" \
+                stroke-width=\"1200\">A</text>";
+    // 線の下の縁は y = 92。箱の縁で切れると 4 になる
+    let col: Vec<i32> = alpha(&draw(&f, text)).into_iter().skip(80).step_by(SIDE).collect();
+    assert!(col[..91].iter().all(|&a| a == 255) && col[94..].iter().all(|&a| a == 0), "{col:?}");
 }
 
 /// 作った型の箱が 65,536 画素を超える線は寄せない（字の原点をずらしただけ縁が動く）。超えなければ寄せる。
@@ -1134,8 +1161,9 @@ fn large_bold_strokes_follow_three_outlines() {
     }
 }
 
-/// 見積もりが通れば、計画と描く段は手間で断らない：札（1 枚ずつ違う角度）と行（交互の見た目）の升で、手間と確保の上限を見積もりの値
-/// ちょうどにしても描け、計画の手間を 1 つ減らせば見積もりの段が断る。
+/// 見積もりが通れば、計画と描く段は手間で断らない：札（1 枚ずつ違う角度）と行（交互の見た目）の升で、手間と確保の上限を公開の見積もりの
+/// 値にしても描け、計画の手間をその 1/3 にすれば（返す値は本体の約 2 倍なので、本体を下回る）断る。本体ちょうどの境は
+/// `plan/tests/letters.rs` の `estimates_count_the_estimate_inside` が見る。
 #[test]
 fn estimates_are_enough_for_the_later_stages() {
     let f = noto();
@@ -1203,5 +1231,27 @@ fn clip_paths_layer_letters_like_direct_ones() {
         let far = alpha(&direct).iter().zip(alpha(&draw(&fonts, &cut))).map(|(a, b)| (a - b).abs()).max().unwrap();
         // 節の分かれた字は、別の子の層なら丸めが 1 だけ違いうる
         assert!(far <= i32::from(text.contains("tspan")), "{far}：{text}");
+    }
+}
+
+/// clipPath の中の、型の変形の丸めで大きくなる字（`geometricPrecision` の、大きな `font-size` を縮めた字）は、丸める前の箱で切れない。
+#[test]
+fn clip_paths_hold_letters_that_grow_by_rounding() {
+    let f = noto();
+    for (place, size) in [
+        ("translate(4 150) scale(.0132)", 10_000),
+        ("translate(150 150) scale(-.0132 .0132)", 10_000),
+        ("translate(4 4) scale(.0132) rotate(90)", 10_000),
+        ("translate(20 100) scale(.0125)", 5_000),
+        ("translate(20 100)", 40),
+    ] {
+        let text =
+            format!("<text transform=\"{place}\" font-size=\"{size}\" text-rendering=\"geometricPrecision\">H</text>");
+        let direct = alpha(&draw(&f, &text));
+        assert!(direct.contains(&255), "{place}");
+        let cut =
+            format!("<clipPath id=\"c\">{text}</clipPath><path d=\"M0 0H{SIDE}V{SIDE}H0z\" clip-path=\"url(#c)\"/>");
+        let far = direct.iter().zip(alpha(&draw(&f, &cut))).map(|(a, b)| (a - b).abs()).max().unwrap();
+        assert_eq!(far, 0, "{place}");
     }
 }
