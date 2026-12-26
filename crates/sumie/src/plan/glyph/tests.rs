@@ -1988,12 +1988,14 @@ fn short_free_curves_are_one_line() {
 /// 1 本の輪で描く「凸」は、輪郭が 1 つで、曲がりの向きがそろい、1 周だけ回るもの。軸に平行な長方形は箱が付く。
 #[test]
 fn only_one_convex_ring_is_convex() {
+    // 多角形の頂点の並び
+    type Ring<'a> = &'a [(f64, f64)];
     let turn = |k: usize| {
         let t = (90.0 + 144.0 * k as f64).to_radians();
         (t.cos(), t.sin())
     };
     let star = [0, 1, 2, 3, 4].map(turn);
-    let cases: [(&str, &[&[(f64, f64)]], [bool; 2]); 7] = [
+    let cases: [(&str, &[Ring<'_>], [bool; 2]); 7] = [
         ("長方形", &[&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]], [true, true]),
         ("三角", &[&[(0.0, 0.0), (2.0, 0.0), (1.0, 1.0)]], [true, false]),
         ("へこみ", &[&[(0.0, 0.0), (2.0, 0.0), (0.5, 0.5), (0.0, 2.0)]], [false; 2]),
