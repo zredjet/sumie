@@ -1149,7 +1149,8 @@ fn estimates_are_enough_for_the_later_stages() {
             assert_eq!(tree.estimate(&tight, &Never), Ok(est), "{what}");
             let plan = tree.plan(&tight, &Never).unwrap_or_else(|e| panic!("{what}：{e:?}"));
             assert!(ink(&region(&plan, 0, 0, SIDE, SIDE)) > 100.0, "{what}");
-            let less = RenderLimits { plan_work: est.plan.work - 1, ..limits };
+            // 返す手間には、計画が中で走らせる見積もりの分も入っている。上限と比べるのは本体だけ
+            let less = RenderLimits { plan_work: est.plan.work / 3, ..limits };
             let refused = tree.plan(&RenderOptions { limits: less, ..RenderOptions::DEFAULT }, &Never);
             assert!(matches!(&refused, Err(Error::Limit(l)) if l.resource == Resource::Work), "{what}：{refused:?}");
             works.push(est.plan.work);

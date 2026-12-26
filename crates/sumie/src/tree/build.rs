@@ -105,12 +105,17 @@ impl<'s> Document<'s> {
     /// 見積もりの段で読む。ADR-172）。手間と確保の山を `Limits::build_work`・`build_bytes` と比べ、超えれば `Limit`（`Work`・
     /// `Memory`。段は `Build`）を返す（architecture.md §3.1 の「木を作る手間・木を作る確保」。これが通れば、同じ文書と同じ
     /// デコーダと同じフォントの集まりの `build` は `Limit` にならない（確保器の失敗と中止とデコーダの誤りを除く））。
+    ///
+    /// 返す手間は、`build` を呼んだときの全体：`build` は、始めにこの見積もりをもう 1 度走らせるので、その分を本体の手間に足す（文字を組む分は、
+    /// 本体と同じだけある）。上限と比べるのは本体の手間だけ。
     pub fn estimate_build(&self, res: &Resources<'_>, cancel: &dyn Cancel) -> Result<Estimate, Error> {
-        self.estimate_build_watch(res, cancel, &mut crate::doc::Watch::default())
+        let mut own = crate::doc::Watch::default();
+        let est = self.estimate_build_watch(res, cancel, &mut own)?;
+        Ok(Estimate { work: est.work.saturating_add(own.work), ..est })
     }
 
-    /// [`Document::estimate_build`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（画像の data: の URL を
-    /// 見積もりの段で読むので、試験とファズが確保の合計を照らす。C7）。
+    /// [`Document::estimate_build`] と同じに見積もり、木を作る本体の見積もり（`build` が中で走らせる見積もりの手間を足す前の値）を返す。見積もりの
+    /// 段の勘定の見張りの値を `watch` に書く（画像の data: の URL を見積もりの段で読むので、試験とファズが確保の合計を照らす。C7）。
     pub(crate) fn estimate_build_watch(
         &self,
         res: &Resources<'_>,
@@ -123,7 +128,8 @@ impl<'s> Document<'s> {
         // 確保は止めても戻せない
         let texts = Budget::new(Stage::Build, self.limits.build_work, self.limits.estimate_bytes, cancel);
         let r = self.estimate_build_in(res, &budget, &texts);
-        *watch = crate::doc::Watch::of(&texts).then(&crate::doc::Watch::of(&budget));
+        let (tw, bw) = (crate::doc::Watch::of(&texts), crate::doc::Watch::of(&budget));
+        *watch = crate::doc::Watch { work: tw.work.saturating_add(bw.work), ..tw.then(&bw) };
         r
     }
 

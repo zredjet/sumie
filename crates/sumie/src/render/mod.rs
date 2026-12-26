@@ -304,13 +304,16 @@ impl Plan {
         }
     }
 
-    /// 範囲を描く見積もり（範囲が全体に含まれるなら `RenderEstimate.render` を超えない。FR-OUT-06）。
+    /// 範囲を描く見積もり（範囲が全体に含まれるなら `RenderEstimate.render` を超えない。FR-OUT-06）。手間は `render_region` を呼んだときの全体：
+    /// 始めに見積もりをもう 1 度走らせるので、その分を足す（上限と比べるのは本体の手間だけ）。
     pub fn estimate_region(&self, rect: PixelRect, cancel: &dyn Cancel) -> Result<Estimate, Error> {
-        self.estimate_region_watch(rect, cancel, &mut crate::doc::Watch::default())
+        let mut own = crate::doc::Watch::default();
+        let est = self.estimate_region_watch(rect, cancel, &mut own)?;
+        Ok(Estimate { work: est.work.saturating_add(own.work), ..est })
     }
 
-    /// [`Plan::estimate_region`] と同じに見積もり、見積もりの段の勘定（filter の層の置き場の確保）を `watch` に書く（試験と
-    /// ファズが確保の合計を照らす）。
+    /// [`Plan::estimate_region`] と同じに見積もり、描く本体の見積もり（中で走らせる見積もりの手間を足す前の値）を返す。見積もりの段の勘定
+    /// （手間と、filter の層の置き場の確保）を `watch` に書く（試験とファズが確保の合計を照らす）。
     pub(crate) fn estimate_region_watch(
         &self,
         rect: PixelRect,

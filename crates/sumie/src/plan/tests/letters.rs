@@ -180,10 +180,48 @@ fn letters_are_paid_from_the_plan_limits() {
         Err(Error::Limit(l)) => (l.resource, l.stage),
         r => panic!("{r:?}"),
     };
-    let plan_work = full.plan.work / 2;
+    // 返す手間は、計画の本体と、計画が中で走らせる見積もりの和。比べるのは本体だけ
+    let plan_work = full.plan.work / 3;
     assert_eq!(refused(RenderLimits { plan_work, ..RenderLimits::DEFAULT }), (Resource::Work, Stage::Plan));
     let few = RenderLimits { estimate_bytes: 10_000, ..RenderLimits::DEFAULT };
     assert_eq!(refused(few), (Resource::Memory, Stage::Estimate));
+}
+
+/// 公開の見積もりの手間は、段を呼んだときの全体：計画と範囲の描画は、始めに見積もりをもう 1 度走らせるので、その分も足してある。上限と
+/// 比べるのは本体だけで、本体ちょうどの上限で計画できる。
+#[test]
+fn estimates_count_the_estimate_inside() {
+    let f = noto();
+    let label = |i: u32| format!("<text y=\"40\" transform=\"rotate({i})\" stroke=\"red\">agRS</text>");
+    let shapes = "<path d=\"M0 0C9 40 40 9 80 80Q30 80 0 0\" stroke=\"red\"/>".repeat(40);
+    for (body, letters) in [((0..40).map(label).collect::<String>(), true), (shapes, false)] {
+        let t = tree_of(&f, &body);
+        let (mut own, mut paid) = (crate::doc::Watch::default(), crate::doc::Watch::default());
+        let main = t.estimate_watch(&RenderOptions::DEFAULT, &Never, &mut own).unwrap();
+        let whole = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+        let plan = t.plan_watch(&RenderOptions::DEFAULT, Quality::DEFAULT, &Never, &mut paid).unwrap();
+        assert!(paid.work <= main.plan.work && own.work + paid.work <= whole.plan.work, "{own:?} {paid:?} {whole:?}");
+        assert_eq!(whole.plan.work, own.work + main.plan.work);
+        // 足さなければ、実際を下回る
+        assert!(!letters || own.work + paid.work > main.plan.work * 3 / 2, "{own:?} {paid:?} {main:?}");
+        let with = |plan_work: u64| {
+            let limits = RenderLimits { plan_work, ..RenderLimits::DEFAULT };
+            t.plan(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never)
+        };
+        assert!(with(main.plan.work).is_ok());
+        assert!(matches!(with(main.plan.work - 1), Err(Error::Limit(l)) if l.resource == Resource::Work));
+        // 範囲の描画も同じ
+        for rect in [PixelRect { x: 0, y: 0, width: 90, height: 90 }, PixelRect { x: 30, y: 30, width: 9, height: 9 }] {
+            let (mut own, mut paid) = (crate::doc::Watch::default(), crate::doc::Watch::default());
+            let main = plan.estimate_region_watch(rect, &Never, &mut own).unwrap();
+            let region = plan.estimate_region(rect, &Never).unwrap();
+            let mut px = vec![0u8; (rect.width * rect.height * 4) as usize];
+            let mut out = PixmapMut::new(&mut px, rect.width, rect.height, rect.width as usize * 4).unwrap();
+            plan.render_region_watch(rect, &mut out, &Never, &mut paid).unwrap();
+            assert_eq!(region.work, own.work + main.work);
+            assert!(paid.work <= main.work && region.work <= whole.render.work, "{region:?} {whole:?}");
+        }
+    }
 }
 
 /// タイルを描く順が見積もりと計画で違っても、計画の作る型の数は見積もりの内。
@@ -336,7 +374,13 @@ fn hairlines_are_in_the_estimate() {
     for rest in ["", "stroke-dasharray=\"3 2\"", "stroke-linecap=\"round\"", "transform=\"rotate(3)\""] {
         let text = "font-size=\"300\" y=\"90\" fill=\"none\" stroke=\"red\" stroke-width=\".2\"";
         let (est, _, plan, _) = planned(&f, &format!("<text {text} {rest}>ga</text>"));
-        let whole = plan.estimate_region(PixelRect { x: 0, y: 0, width: 90, height: 90 }, &Never).unwrap();
+        let whole = plan
+            .estimate_region_watch(
+                PixelRect { x: 0, y: 0, width: 90, height: 90 },
+                &Never,
+                &mut crate::doc::Watch::default(),
+            )
+            .unwrap();
         assert!(whole.work > 2_000 && whole.work <= est.render.work, "{rest}：{} > {}", whole.work, est.render.work);
     }
 }

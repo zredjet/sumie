@@ -119,7 +119,7 @@ fn holds(src: &str, what: &str) -> f64 {
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::Resources::NONE, &Never).unwrap();
     let mut w = crate::doc::Watch::default();
-    let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+    let est = t.estimate_watch(&RenderOptions::DEFAULT, &Never, &mut crate::doc::Watch::default()).unwrap();
     t.plan_watch(&RenderOptions::DEFAULT, crate::plan::Quality::DEFAULT, &Never, &mut w).unwrap();
     est.plan.work as f64 / w.work as f64
 }

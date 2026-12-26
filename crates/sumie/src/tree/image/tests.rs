@@ -90,7 +90,7 @@ fn svg(body: &str) -> String {
 /// 読んで木を作る（見積もり ≥ 実際と、見積もりの上限で作っても同じを確かめる）。
 fn build_with(src: &str, res: &Resources<'_>) -> Result<crate::tree::Tree, Error> {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let est = d.estimate_build(res, &Never);
+    let est = d.estimate_build_watch(res, &Never, &mut Watch::default());
     let mut w = Watch::default();
     let r = d.build_watch(res, &Never, &mut w);
     if let (Ok(e), Ok(t)) = (&est, &r) {
@@ -484,7 +484,7 @@ fn tall_images_fit_plan_estimates() {
         let doc = svg(&body);
         let t = build_with(&doc, &res).unwrap();
         let opts = crate::plan::RenderOptions::DEFAULT;
-        let e = t.estimate(&opts, &Never).unwrap();
+        let e = t.estimate_watch(&opts, &Never, &mut Watch::default()).unwrap();
         let mut w = Watch::default();
         let p = t.plan_watch(&opts, crate::plan::Quality::DEFAULT, &Never, &mut w).unwrap();
         assert!(w.work <= e.plan.work, "計画の手間 {} > 見積もり {}: {body}", w.work, e.plan.work);
@@ -785,7 +785,7 @@ fn broken_images_with_known_size_count_in_bounding_boxes() {
 /// 木を作る（見積もり ≥ 実際を確かめる。M4 の単位 C3）。
 fn build_filters_with(src: &str, res: &Resources<'_>) -> crate::tree::Tree {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let e = d.estimate_build(res, &Never).unwrap_or_else(|e| panic!("{e:?}: {src}"));
+    let e = d.estimate_build_watch(res, &Never, &mut Watch::default()).unwrap_or_else(|e| panic!("{e:?}: {src}"));
     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
     let t = crate::tree::build::build_tree(&d, res, &b).unwrap_or_else(|e| panic!("{e:?}: {src}"));
     let w = Watch::of(&b);

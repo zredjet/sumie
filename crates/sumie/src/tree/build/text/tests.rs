@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use crate::budget::{Budget, CANCEL_INTERVAL};
+use crate::budget::{Budget, CANCEL_INTERVAL, Estimate};
 use crate::cancel::Never;
 use crate::doc::Watch;
 use crate::error::{Error, Feature, Later, Resource, Stage};
@@ -1488,12 +1488,23 @@ fn text_estimate_pays_work_from_the_build_limit_and_memory_from_its_own() {
     let limited = |limits: Limits| {
         let opts = ParseOptions { style: STYLE, limits };
         let d = crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap();
-        let e = d.estimate_build(&res, &Never);
+        let e = d.estimate_build_watch(&res, &Never, &mut Watch::default());
         assert_eq!(d.build(&res, &Never).err(), e.err());
         e
     };
     let full = limited(Limits::DEFAULT).unwrap();
     assert!(full.work > 100_000);
+    // 公開の見積もりの手間は、`build` を呼んだときの全体：始めに走らせる見積もり（文字を組む）の分も足してある
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
+    let (mut own, mut paid) = (Watch::default(), Watch::default());
+    d.estimate_build_watch(&res, &Never, &mut own).unwrap();
+    d.build_watch(&res, &Never, &mut paid).unwrap();
+    let whole = d.estimate_build(&res, &Never).unwrap();
+    assert_eq!(whole, Estimate { work: full.work + own.work, ..full });
+    assert!(
+        own.work + paid.work <= whole.work && own.work + paid.work > full.work * 3 / 2,
+        "{own:?} {paid:?} {full:?}"
+    );
     assert_eq!(limited(Limits { estimate_work: 1 << 12, ..Limits::DEFAULT }), Ok(full));
     // 文字を組む見積もりの確保の山は、木を作る段の見積もりの内
     let exact = Limits {

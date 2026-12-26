@@ -581,7 +581,7 @@ fn turned_copies_of_loosened_values_fit_the_estimate() {
         let (est, _, _) = t.estimate_with(&open, Quality::DEFAULT, &Never).unwrap();
         let plan = t.plan(&open, &Never).unwrap();
         let whole = PixelRect { x: 0, y: 0, width: plan.width, height: plan.height };
-        let real = plan.estimate_region(whole, &Never).unwrap();
+        let real = plan.estimate_region_watch(whole, &Never, &mut crate::doc::Watch::default()).unwrap();
         assert!(
             est.render.work >= real.work && est.render.peak_bytes >= real.peak_bytes,
             "{n} 件目：見積もり {:?} < 計画 {real:?}\n{src}",
@@ -653,7 +653,7 @@ fn maps_out_of_reach_only_in_the_plan_fit_the_estimate() {
         // 計画では feOffset に替わっている
         assert!(plan.fprims.as_slice().iter().all(|p| p.kind != crate::filter::K_DISP), "{n} 件目");
         let whole = PixelRect { x: 0, y: 0, width: plan.width, height: plan.height };
-        let real = plan.estimate_region(whole, &Never).unwrap();
+        let real = plan.estimate_region_watch(whole, &Never, &mut crate::doc::Watch::default()).unwrap();
         assert!(
             est.render.work >= real.work && est.render.peak_bytes >= real.peak_bytes,
             "{n} 件目：見積もり {:?} < 計画 {real:?}\n{src}",

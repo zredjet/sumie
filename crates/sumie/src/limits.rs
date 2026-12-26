@@ -22,7 +22,7 @@ pub struct Limits {
     /// 読む段の手間と確保の山
     pub parse_work: u64,
     pub parse_bytes: u64,
-    /// 木を作る段の手間と確保の山（文字を組む見積もりの手間も、この上限で払う）
+    /// 木を作る段の手間と確保の山（文字を組む見積もりの手間も、この上限で別に払う。`estimate_build` の返す手間は、その両方の和）
     pub build_work: u64,
     pub build_bytes: u64,
 }
@@ -59,12 +59,13 @@ pub struct RenderLimits {
     /// 描く節の数（pattern などの描き直しを含む。文字は、字形と飾りの線 1 つずつを 1 と数える）
     pub render_nodes: u64,
     /// 見積もり自身の手間と確保（`Tree::estimate`・`Plan::estimate_region`）。`Tree::estimate` が字の型を作る手間は、計画と同じ仕事なので、
-    /// `plan_work` で払う（描ける文書を見積もりだけで断らないため）。`estimate_work` に入る文字の分は、範囲の見積もりが字を 1 つずつ見る
-    /// 手間だけ。確保は、図形と文字の分をそれぞれ `estimate_bytes` で数える（合わせて 2 倍まで）。文字の多い文書の `Tree::estimate` は、
+    /// `plan_work` で払う（描ける文書を見積もりだけで断らないため）。`estimate_work` に入る文字の分は、範囲の見積もりが字・細い線の区間・
+    /// 辺を 1 つずつ見る手間だけ。確保は、図形と文字の分をそれぞれ `estimate_bytes` で数える（合わせて 2 倍まで）。文字の多い文書の `Tree::estimate` は、
     /// 既定の上限だと数秒かかりうる（途中で中止できる）
     pub estimate_work: u64,
     pub estimate_bytes: u64,
-    /// 計画の手間（文字を見積もる手間も、この上限で払う）と、`Plan` が持ち続ける量
+    /// 計画の手間（文字を見積もる手間も、この上限で別に払う。`Tree::estimate` の返す手間は、その両方の和なので、これを少し超えうる）と、
+    /// `Plan` が持ち続ける量
     pub plan_work: u64,
     pub plan_bytes: u64,
     /// 描く手間と、同時に生きる一時の確保

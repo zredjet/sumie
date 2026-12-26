@@ -26,7 +26,7 @@ fn svg(body: &str) -> String {
 /// 読んで木を作る（見積もり ≥ 実際と、1 回の払いが中止の間隔の内を確かめる）。
 fn build(src: &str) -> Result<Tree, Error> {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-    let est = d.estimate_build(&crate::Resources::NONE, &Never);
+    let est = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default());
     let mut w = Watch::default();
     let r = d.build_watch(&crate::Resources::NONE, &Never, &mut w);
     if let (Ok(e), Ok(_)) = (&est, &r) {
@@ -315,7 +315,7 @@ fn estimate_covers_random_documents() {
         let r = build(&src);
         if r.is_ok() {
             built += 1;
-            let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+            let e = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default()).unwrap();
             let mut w = Watch::default();
             d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
             ratio_w = ratio_w.max(w.work as f64 / e.work as f64);
@@ -366,7 +366,7 @@ fn estimate_is_tight_on_large_documents() {
     cases.push(("uses", svg(&c)));
     for (name, src) in &cases {
         let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-        let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+        let e = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default()).unwrap();
         let mut w = Watch::default();
         let t = d.build_watch(&crate::Resources::NONE, &Never, &mut w).unwrap();
         let rw = w.work as f64 / e.work as f64;
@@ -5901,7 +5901,9 @@ fn nyet_of(doc: &str) -> Later {
 fn build_checked(src: &str) -> Tree {
     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
     let head = src.get(..src.len().min(300)).unwrap_or(src);
-    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap_or_else(|e| panic!("{e:?}: {head}"));
+    let e = d
+        .estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default())
+        .unwrap_or_else(|e| panic!("{e:?}: {head}"));
     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
     let t = super::build_tree(&d, &crate::Resources::NONE, &b).unwrap_or_else(|e| panic!("{e:?}: {head}"));
     let w = Watch::of(&b);
@@ -6393,7 +6395,7 @@ fn many_filtered_elements_estimate_tightly() {
         );
         let mut pw = Watch::default();
         let d = crate::doc::parse_watch(src.as_bytes(), &ParseOptions::DEFAULT, &Never, &mut pw).unwrap();
-        let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+        let e = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default()).unwrap();
         let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
         super::build_tree(&d, &crate::Resources::NONE, &b).unwrap();
         let w = Watch::of(&b);
@@ -9150,7 +9152,7 @@ fn template_copies_are_in_the_result_estimate() {
                     let src =
                         svg(&format!("{defs}{}{}", holder.replace('@', &content.repeat(count)), user.repeat(refs)));
                     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-                    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+                    let e = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default()).unwrap();
                     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
                     let Ok(t) = super::build_tree(&d, &crate::Resources::NONE, &b) else { continue };
                     let w = Watch::of(&b);
@@ -9208,7 +9210,7 @@ fn contents_behind_attribute_only_hrefs_are_counted() {
                         "<filter id=\"f\"><feOffset/></filter><defs>{defs}</defs><g id=\"g\">{user}{rects}</g>"
                     ));
                     let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
-                    let e = d.estimate_build(&crate::Resources::NONE, &Never).unwrap();
+                    let e = d.estimate_build_watch(&crate::Resources::NONE, &Never, &mut Watch::default()).unwrap();
                     let b = crate::budget::Budget::new(crate::error::Stage::Build, u64::MAX, u64::MAX, &Never);
                     let t = super::build_tree(&d, &crate::Resources::NONE, &b).unwrap();
                     let w = Watch::of(&b);

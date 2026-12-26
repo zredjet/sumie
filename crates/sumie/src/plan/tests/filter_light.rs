@@ -1127,7 +1127,9 @@ fn content_boxes_are_estimated_and_paid_in_chunks() {
         let run = |fe: &str| {
             let src = doc64("", &format!("<filter id=\"f\">{fe}</filter><g filter=\"url(#f)\">{body}</g>"));
             let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-            let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+            let est = d
+                .estimate_build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut crate::doc::Watch::default())
+                .unwrap();
             let mut w = crate::doc::Watch::default();
             d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
             assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);
@@ -1163,7 +1165,9 @@ fn reading_clear_colors_is_estimated() {
     ] {
         let src = doc64("", &(body + "<rect width=\"9\" height=\"9\" filter=\"url(#f)\"/>"));
         let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
-        let est = d.estimate_build(&crate::fuzzing::fuzz_resources(), &Never).unwrap();
+        let est = d
+            .estimate_build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut crate::doc::Watch::default())
+            .unwrap();
         let mut w = crate::doc::Watch::default();
         d.build_watch(&crate::fuzzing::fuzz_resources(), &Never, &mut w).unwrap();
         assert!(w.work <= est.work, "{name}：手間 {} > 見積もり {}", w.work, est.work);

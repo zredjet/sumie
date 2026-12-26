@@ -2701,12 +2701,19 @@ impl Tree {
     /// 計画と全体を 1 度描く分の見積もり（ADR-37。決定的な関数）。キャンバスの大きさ・描く節の数のほか、計画の手間と
     /// 持ち続ける量・描く手間と一時の量を `RenderLimits` の `plan_work`・`plan_bytes`・`render_work`・`temp_bytes` と比べ、
     /// 超えれば `Limit` を返す（architecture.md §3.1。これが通れば、同じ設定の `plan`・`render` は `Limit` にならない）。
+    ///
+    /// 返す手間は、`plan`・`render` を呼んだときの全体：どちらも、始めに見積もりをもう 1 度走らせるので、その分を本体の手間に足す（文字の
+    /// 多い文書では、計画の本体と同じくらいある）。上限と比べるのは本体の手間だけ。
     pub fn estimate(&self, opts: &RenderOptions, cancel: &dyn Cancel) -> Result<RenderEstimate, Error> {
-        let (est, _, _) = self.estimate_with(opts, Quality::DEFAULT, cancel)?;
+        let mut own = crate::doc::Watch::default();
+        let (mut est, _, tot) = self.estimate_with_watch(opts, Quality::DEFAULT, cancel, &mut own)?;
+        est.plan.work = est.plan.work.saturating_add(own.work);
+        est.render.work = est.render.work.saturating_add(tot.region_self);
         Ok(est)
     }
 
-    /// [`Tree::estimate`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（確かめの関数が数えに入れる）。
+    /// [`Tree::estimate`] と同じに見積もり、段の本体の見積もり（`plan`・`render` が中で走らせる見積もりの手間を足す前の値）を返す。見積もりの段の
+    /// 勘定の見張りの値を `watch` に書く（確かめの関数が数えに入れる）。
     pub(crate) fn estimate_watch(
         &self,
         opts: &RenderOptions,
@@ -2717,7 +2724,8 @@ impl Tree {
         Ok(est)
     }
 
-    /// 見積もりと、キャンバスの大きさと、置き場の大きさ。
+    /// 見積もりと、キャンバスの大きさと、置き場の大きさ（試験が、数えの中身を見る）。
+    #[cfg(test)]
     pub(crate) fn estimate_with(
         &self,
         opts: &RenderOptions,

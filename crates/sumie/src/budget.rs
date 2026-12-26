@@ -14,7 +14,7 @@ pub(crate) const CANCEL_INTERVAL: u64 = 1 << 16;
 /// 段に入る前に返す見積もり（architecture.md §3）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Estimate {
-    /// 手間（1 単位 ≈ 1 ns。FR-LIM-04）
+    /// 手間（1 単位 ≈ 1 ns。FR-LIM-04）。段が始めに自分の見積もりをもう 1 度走らせるなら、その分も入る
     pub work: u64,
     /// その段で同時に生きる確保の最大（出力のバッファを除く）
     pub peak_bytes: u64,

@@ -459,7 +459,7 @@ fn overlapping_hairlines_pay_per_put() {
     );
     let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
     let t = d.build(&crate::Resources::NONE, &Never).unwrap();
-    let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+    let est = t.estimate_watch(&RenderOptions::DEFAULT, &Never, &mut crate::doc::Watch::default()).unwrap();
     let plan = t.plan(&RenderOptions::DEFAULT, &Never).unwrap();
     // 2000 本 × 20 列 × 置く画素（行 0 だけ）
     assert!(est.render.work >= 2000 * 20 * (cost::PAINT_PIXEL + cost::CLIP_PIXEL), "{}", est.render.work);
@@ -468,7 +468,7 @@ fn overlapping_hairlines_pay_per_put() {
     let rect = PixelRect { x: 0, y: 0, width: 20, height: 2 };
     plan.render_region_watch(rect, &mut PixmapMut::new(&mut px, 20, 2, 80).unwrap(), &Never, &mut w).unwrap();
     assert!(w.work <= est.render.work, "{} > {}", w.work, est.render.work);
-    let region = plan.estimate_region(rect, &Never).unwrap();
+    let region = plan.estimate_region_watch(rect, &Never, &mut crate::doc::Watch::default()).unwrap();
     assert!(w.work <= region.work, "{} > {}", w.work, region.work);
 }
 
@@ -856,7 +856,7 @@ fn dense_hairline_dashes_are_estimated_closely() {
         let src = doc(600, 520, body);
         let d = crate::doc::parse(src.as_bytes(), &crate::style::ParseOptions::DEFAULT, &Never).unwrap();
         let t = d.build(&crate::Resources::NONE, &Never).unwrap();
-        let est = t.estimate(&RenderOptions::DEFAULT, &Never).unwrap();
+        let est = t.estimate_watch(&RenderOptions::DEFAULT, &Never, &mut crate::doc::Watch::default()).unwrap();
         let mut pw = crate::doc::Watch::default();
         let plan = t.plan_watch(&RenderOptions::DEFAULT, crate::plan::Quality::DEFAULT, &Never, &mut pw).unwrap();
         let (w, h) = (plan.width, plan.height);
