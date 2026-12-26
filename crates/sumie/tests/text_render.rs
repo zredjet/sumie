@@ -581,6 +581,36 @@ fn snapped_letters_round_their_transform() {
     assert!(large(turned, 300.0) != large(turned_on, 300.0) && large(small, 10_500.0) != large(small_on, 10_500.0));
 }
 
+/// `font-size` の計算値は 10,000 で頭打ち（Chrome と同じ）：超えた大きさの字は 10,000 の字と同じ絵で、子は頭打ちのあとの値を受け継ぐ。
+#[test]
+fn font_sizes_stop_at_ten_thousand() {
+    let f = noto();
+    let of = |body: &str| draw(&f, &format!("<g transform=\"translate(20 120) scale(.008)\">{body}</g>"));
+    let whole = of("<text font-size=\"10000\">g</text>");
+    let half = of("<text font-size=\"5000\">g</text>");
+    assert!(ink(&whole) > 300.0 && ink(&half) > 80.0);
+    for body in [
+        "<text font-size=\"10001\">g</text>",
+        "<text font-size=\"12000\">g</text>",
+        "<text style=\"font-size:21300px\">g</text>",
+        "<text font-size=\"1e30\">g</text>",
+        "<text font-size=\"2000em\">g</text>",
+        "<text style=\"font:21300px 'Noto Sans'\">g</text>",
+        "<g font-size=\"9000\"><text font-size=\"larger\">g</text></g>",
+        "<g font-size=\"21300\"><text>g</text></g>",
+        "<g font-size=\"5000\"><text font-size=\"300%\">g</text></g>",
+    ] {
+        assert!(of(body) == whole, "{body}");
+    }
+    for body in [
+        "<g font-size=\"21300\"><text font-size=\"50%\">g</text></g>",
+        "<text font-size=\"21300\"><tspan font-size=\".5em\">g</tspan></text>",
+    ] {
+        assert!(of(body) == half, "{body}");
+    }
+    assert!(of("<text font-size=\"9900\">g</text>") != whole);
+}
+
 /// 変形も大きさも同じ字でも、`geometricPrecision` とほかの値では、型を使い回さない（丸め方が違う）。
 #[test]
 fn exact_letters_do_not_share_shapes() {

@@ -1072,7 +1072,10 @@ pub(crate) fn compute(
         c.font_size = match wide(s) {
             Some(true) => parent.font_size,
             Some(false) => base.default_font,
-            None => font_size(s, parent, c.vertical, bufs, base, budget)?.unwrap_or(parent.font_size),
+            None => {
+                let size = font_size(s, parent, c.vertical, bufs, base, budget)?.unwrap_or(parent.font_size);
+                if size > MAX_FONT_SIZE { MAX_FONT_SIZE } else { size }
+            }
         };
     }
     if let Some(s) = p.line_height.as_ref() {
@@ -1323,6 +1326,10 @@ const FONT_SIZE_SCALE: &[(&[u8], f64)] = &[
     (b"xx-large", 2.0),
     (b"xxx-large", 3.0),
 ];
+
+/// 書いた `font-size` の計算値の上限（px。版に入る定数。Chrome と同じ：超えた大きさはこの値になり、子は頭打ちのあとの値を受け継ぐ。変形と
+/// `viewBox` の倍率は掛けない値で見る）。
+const MAX_FONT_SIZE: f64 = 10_000.0;
 
 /// `larger`・`smaller` の倍率（CSS Fonts 4 §2.5 が許す 1.2）。
 const FONT_SIZE_STEP: f64 = 1.2;
