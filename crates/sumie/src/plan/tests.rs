@@ -39,6 +39,18 @@ mod review_u1;
 mod review_u2;
 mod tiles;
 
+impl Tree {
+    /// [`Tree::estimate_with_watch`] の、見張りの値を捨てたもの（数えの中身を見る）。
+    pub(crate) fn estimate_with(
+        &self,
+        opts: &RenderOptions,
+        q: Quality,
+        cancel: &dyn Cancel,
+    ) -> Result<(RenderEstimate, PixelSize, Totals), Error> {
+        self.estimate_with_watch(opts, q, cancel, &mut crate::doc::Watch::default())
+    }
+}
+
 /// 試しの木を組む口。
 struct Builder {
     nodes: Vec<PathNode>,

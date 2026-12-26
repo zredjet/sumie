@@ -2724,18 +2724,7 @@ impl Tree {
         Ok(est)
     }
 
-    /// 見積もりと、キャンバスの大きさと、置き場の大きさ（試験が、数えの中身を見る）。
-    #[cfg(test)]
-    pub(crate) fn estimate_with(
-        &self,
-        opts: &RenderOptions,
-        q: Quality,
-        cancel: &dyn Cancel,
-    ) -> Result<(RenderEstimate, PixelSize, Totals), Error> {
-        self.estimate_with_watch(opts, q, cancel, &mut crate::doc::Watch::default())
-    }
-
-    /// [`Tree::estimate_with`] と同じに見積もり、見積もりの段の勘定の見張りの値を `watch` に書く（断った道でも）。
+    /// 段の本体の見積もりと、キャンバスの大きさと、置き場の大きさ。見積もりの段の勘定の見張りの値を `watch` に書く（断った道でも）。
     pub(crate) fn estimate_with_watch(
         &self,
         opts: &RenderOptions,

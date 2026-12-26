@@ -446,14 +446,17 @@ fn text_stages_stop_when_cancelled() {
     let d = sumie::parse(src.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
     let work = d.estimate_build(&res, &Never).unwrap().work;
     type Run<'a> = &'a dyn Fn(&dyn Cancel) -> Result<(), Error>;
-    let stages: [(&str, Run<'_>); 2] =
-        [("見積もり", &|c| d.estimate_build(&res, c).map(drop)), ("木を作る段", &|c| d.build(&res, c).map(drop))];
-    for (name, run) in stages {
+    // 返す手間は、木を作る段の全体（中で走らせる見積もりと、本体）。見積もりの段が払うのは、その半分ほど
+    let stages: [(&str, u64, Run<'_>); 2] = [
+        ("見積もり", work / 2, &|c| d.estimate_build(&res, c).map(drop)),
+        ("木を作る段", work, &|c| d.build(&res, c).map(drop)),
+    ];
+    for (name, work, run) in stages {
         let whole = From::new(u32::MAX);
         run(&whole).unwrap();
         let polls = u32::MAX - whole.left.load(Ordering::Relaxed);
         assert!(polls > 20, "{name}：印を読んだ回数 {polls}");
-        // 見積もりの手間のほとんどは文字を組む分なので、見積もりの段（木を作る段はその中でも走らせる）で払った量に近い
+        // 手間のほとんどは文字を組む分なので、払った量に近い
         assert!(u64::from(polls) << 17 > work, "{name}：手間 {work} で、印を読んだ回数 {polls}");
         for at in (0..polls).step_by((polls / 24).max(1) as usize) {
             let flag = From::new(at);
