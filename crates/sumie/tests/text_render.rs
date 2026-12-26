@@ -923,19 +923,24 @@ fn large_italics_slant_before_they_turn() {
 fn huge_strokes_cover_every_fill() {
     let f = noto();
     let wide = ["65000", "66000", "70000", "200000"].map(|w| (w, "HagM"));
-    // 1e39 は、点が f32 の範囲を超える
+    // 1e39 は、点が f32 の範囲を超える（まっすぐな字だけ。型の箱が大きいので、1 字ずつ描く道に回る）
     for (width, text) in wide.into_iter().chain([("1e39", "l"), ("1e39", "H")]) {
         let p = draw(&f, &format!("<text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"{width}\">{text}</text>"));
         assert!(p.as_chunks::<4>().0.iter().all(|c| *c == [255, 0, 0, 255]), "{width} {text}");
     }
-    // 曲線のある字を桁外れに太い線で描くと、割る数が増えて手間で断る（線を黙って落とさない）
-    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"160\">\
-               <text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"1e300\">a</text></svg>";
-    let doc = sumie::parse(svg.as_bytes(), &ParseOptions { style: STYLE, ..ParseOptions::DEFAULT }, &Never).unwrap();
-    let tree = doc.build(&Resources::with_fonts(&f), &Never).unwrap();
-    let limits = RenderLimits { plan_work: 1 << 28, ..RenderLimits::DEFAULT };
-    let refused = tree.estimate(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never);
-    assert!(matches!(&refused, Err(Error::Limit(l)) if l.resource == Resource::Work), "{refused:?}");
+    // 曲線のある字を桁外れに太い線で描くと、割る数が増えて手間で断る（線を黙って落とさない。`o` は、点を無限大に丸めると辺が 1 本も残らない）
+    for text in ["a", "o"] {
+        let svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"160\" height=\"160\">\
+             <text x=\"10\" y=\"60\" stroke=\"red\" stroke-width=\"1e300\">{text}</text></svg>"
+        );
+        let opts = ParseOptions { style: STYLE, ..ParseOptions::DEFAULT };
+        let tree = sumie::parse(svg.as_bytes(), &opts, &Never).unwrap();
+        let tree = tree.build(&Resources::with_fonts(&f), &Never).unwrap();
+        let limits = RenderLimits { plan_work: 1 << 28, ..RenderLimits::DEFAULT };
+        let refused = tree.estimate(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never);
+        assert!(matches!(&refused, Err(Error::Limit(l)) if l.resource == Resource::Work), "{text} {refused:?}");
+    }
 }
 
 /// 破線の長さを、書いた要素の縦書きの向きで解いた文字と、横書きの向きで解いた文字とで、型を使い回さない（`vi` は、縦書きならキャンバスの

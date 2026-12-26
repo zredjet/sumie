@@ -210,7 +210,8 @@ fn estimates_count_the_estimate_inside() {
         };
         assert!(with(main.plan.work).is_ok());
         assert!(matches!(with(main.plan.work - 1), Err(Error::Limit(l)) if l.resource == Resource::Work));
-        // 描く手間の上限も、本体ちょうどでよい（見積もりの段が比べ、計画が写して、描く段がもう 1 度比べる）
+        // 描く手間の上限も、本体ちょうどでよい（見積もりの段が比べ、計画が写して、描く段がもう 1 度比べる。1 つ減らした側は、計画の
+        // 頭の見積もりが断る）
         let drawn = |render_work: u64| {
             let limits = RenderLimits { render_work, ..RenderLimits::DEFAULT };
             let plan = t.plan(&RenderOptions { limits, ..RenderOptions::DEFAULT }, &Never)?;

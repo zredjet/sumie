@@ -1909,7 +1909,7 @@ pub fn render_ops_read(
     let full_rect = PixelRect { x: 0, y: 0, width: w, height: h };
     // 範囲の見積もりは描く前に照らす（描く段の断りと理由を分ける）
     let full_est = match region_est(&plan, full_rect, most, &mut m) {
-        Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+        Ok((_, true)) => return bad("範囲の見積もりの勘定が崩れたか、全体の見積もりの数えた手間を超えた", &m, &b),
         Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("全体の範囲の見積もりが描く見積もりを超える", &m, &b),
         Err(_) => return bad("全体の範囲の見積もりが断った（見積もりが通ったのに）", &m, &b),
@@ -1936,7 +1936,7 @@ pub fn render_ops_read(
     let cap = if big { 128 } else { u32::MAX };
     let rect = PixelRect { x, y, width: rw.min(room_w).min(cap), height: rh.min(room_h).min(cap) };
     let region = match region_est(&plan, rect, most, &mut m) {
-        Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+        Ok((_, true)) => return bad("範囲の見積もりの勘定が崩れたか、全体の見積もりの数えた手間を超えた", &m, &b),
         Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
         Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
         Err(_) => return bad("範囲の見積もりが断った（全体の見積もりが通ったのに）", &m, &b),
@@ -1958,7 +1958,7 @@ pub fn render_ops_read(
             height: rect.y.saturating_add(rect.height).saturating_add(7).min(h).saturating_sub(oy),
         };
         let wide_est = match region_est(&plan, wide, most, &mut m) {
-            Ok((_, true)) => return bad("範囲の見積もりの段の勘定が崩れた", &m, &b),
+            Ok((_, true)) => return bad("範囲の見積もりの勘定が崩れたか、全体の見積もりの数えた手間を超えた", &m, &b),
             Ok((e, false)) if e.work <= est.render.work && e.peak_bytes <= est.render.peak_bytes => e,
             Ok(_) => return bad("範囲の見積もりが全体の描く見積もりを超える", &m, &b),
             Err(_) => return bad("範囲の見積もりが断った（全体の見積もりが通ったのに）", &m, &b),

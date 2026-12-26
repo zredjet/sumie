@@ -340,6 +340,22 @@ fn glyphs_outside_the_box_do_not_snap() {
     assert!(ok(0.0, 0.0, &wide(MAX_SPAN)) && !ok(0.0, 0.0, &wide(MAX_SPAN + 1.0)));
     let tall = |h: f64| Rect { x0: 0.0, y0: 0.0, x1: 1.0, y1: h };
     assert!(ok(0.0, 0.0, &tall(MAX_SPAN)) && !ok(0.0, 0.0, &tall(MAX_SPAN + 1.0)));
+    // 原点に置いた箱が縁に触れる字（縁で切れたかもしれない）は、内へずらす位置でも寄せない。4 辺とも、少しでも内なら寄せる
+    for gap in [0.0, 1.0 / 256.0] {
+        let (near, far) = (BOX - gap, BOX - 8.0);
+        let left = Rect { x0: -near, x1: -far, ..f };
+        let right = Rect { x0: far, x1: near, ..f };
+        let above = Rect { y0: -near, y1: -far, ..f };
+        let below = Rect { y0: far, y1: near, ..f };
+        for (name, x, y, frame) in [
+            ("左", 100.0, 0.0, left),
+            ("右", -100.0, 0.0, right),
+            ("上", 0.0, 100.0, above),
+            ("下", 0.0, -100.0, below),
+        ] {
+            assert_eq!(ok(x, y, &frame), gap > 0.0, "{name} {gap}");
+        }
+    }
 }
 
 // ---- 平坦化
