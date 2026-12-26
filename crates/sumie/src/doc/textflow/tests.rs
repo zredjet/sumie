@@ -734,10 +734,10 @@ fn every_value_inherits_and_resets() {
 #[test]
 fn values_read_from_declarations() {
     let v = |decl: &str| *one(&format!("<text style='{decl}'>a</text>")).v(0);
-    // 割合を掛けて有限でなくなる字の間は 0
-    let far = v("font-size:1e30px;letter-spacing:1e300%;word-spacing:-1e300%");
+    // 割合を掛けて有限でなくなる字の間は 0（文字の大きさは 10,000 px で頭打ちなので、割合の側を大きくする）
+    let far = v("font-size:1e30px;letter-spacing:1e307%;word-spacing:-1e307%");
     assert_eq!((far.letter_spacing(1.0), far.word_spacing(1.0)), (0.0, 0.0));
-    assert!(v("font-size:16px;letter-spacing:1e300%").letter_spacing(1.0) > 1e290 && far.size > 1e20);
+    assert!(v("font-size:16px;letter-spacing:1e300%").letter_spacing(1.0) > 1e290 && far.size == 1e4);
     for (i, w) in ["auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision"].iter().enumerate() {
         assert_eq!(usize::from(v(&format!("text-rendering:{w}")).rendering), i, "{w}");
     }
