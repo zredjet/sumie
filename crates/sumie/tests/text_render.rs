@@ -422,6 +422,27 @@ fn shared_dashes_are_solved_for_each_text() {
     }
 }
 
+/// 合成の小型の大文字（書いた大きさの 0.7 倍で組む）と、その大きさで書いた大文字は、字の形が同じでも、`em` の破線の長さが違う（破線は
+/// 書いた大きさで解く）ので、型を使い回さない。
+#[test]
+fn em_dashes_follow_the_written_size() {
+    let f = noto();
+    let of = |parts: &str| {
+        let look = "fill=\"none\" stroke=\"#000\" style=\"line-height:20px\"";
+        draw(&f, &format!("<g font-family=\"'Mplus 1p'\" {look}>{parts}</g>"))
+    };
+    for (written, small) in [(10, 7), (40, 28)] {
+        let dash = "stroke-dasharray=\".3em .1em\"";
+        let a =
+            format!("<text x=\"5\" y=\"60\" font-size=\"{written}\" font-variant=\"small-caps\" {dash}>abab</text>");
+        let b = format!("<text x=\"5\" y=\"140\" font-size=\"{small}\" {dash}>ABAB</text>");
+        let [both, a, b] = [format!("{a}{b}"), a, b].map(|p| of(&p));
+        let half = SIDE * SIDE * 2;
+        assert!(both[..half] == a[..half] && both[half..] == b[half..], "{written}");
+        assert!(ink(&a) > 20.0 && ink(&b) > 20.0 && a[..half] != b[half..], "{written}");
+    }
+}
+
 /// 半透明の塗りや線は 1 字ずつ重なって濃くなり、`opacity` は文字の全体に 1 度だけ掛かる。
 #[test]
 fn overlapping_letters_darken_only_with_paint_opacity() {

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="420" font-family="'Mplus 1p'" font-size="300.5">
+  <defs>
+    <clipPath id="c"><text x="8" y="385" font-family="Noto Sans" font-size="60.5" letter-spacing="-14">Clip</text></clipPath>
+    <pattern id="p" width="24" height="24" patternUnits="userSpaceOnUse"><rect width="24" height="24" fill="#fd9"/><text x="2" y="19" font-size="21.5" fill="#c30">あ</text></pattern>
+  </defs>
+  <svg x="10" y="10" width="120" height="150"><text x="-90" y="190" font-weight="bold">永</text></svg>
+  <svg x="140" y="10" width="120" height="150"><text x="-90" y="190" font-style="italic">永</text></svg>
+  <svg x="270" y="10" width="120" height="150"><text x="-90" y="190" font-weight="bold" fill="#fc0" stroke="#36c" stroke-width="7" stroke-linejoin="round">永</text></svg>
+  <svg x="10" y="170" width="120" height="150"><text x="-90" y="190" fill="none" stroke="#000" stroke-width=".4">永</text></svg>
+  <svg x="140" y="170" width="120" height="150"><text x="-90" y="190" fill="none" stroke="#090" stroke-width="6" stroke-linecap="round" stroke-dasharray="1 11">永</text></svg>
+  <svg x="270" y="170" width="120" height="150"><text x="-90" y="190" font-weight="bold" fill="none" stroke="#c00" stroke-width="2" stroke-dasharray="9 5">永</text></svg>
+  <rect x="5" y="330" width="125" height="80" fill="#06c" clip-path="url(#c)"/>
+  <text x="135" y="385" font-family="Noto Sans" font-size="70.5" font-weight="bold" fill="url(#p)">Tile</text>
+  <text x="275" y="350" font-size="17.3" text-rendering="geometricPrecision">幾何 <tspan font-weight="bold">太</tspan><tspan font-style="italic">斜</tspan></text>
+  <text transform="translate(275 372) rotate(7)" font-size="17.3">回した字 <tspan font-weight="bold">太</tspan></text>
+  <text transform="translate(275 412) scale(.001)" font-size="20000">一万</text>
+</svg>

@@ -636,13 +636,13 @@ const KNOWN: &[Known] = &[
 const PATTERN_EDGE: &str = "ADR-268 (6)：pattern の中身の円の縁の反エイリアス（違う画素はすべて縁で、大きな差の画素は 0。ADR-148 (8) の pat-skew などと同じ種類の差とみる。4〜20 画素のタイルを並べるので、縁の画素が絵の多くを占める）";
 
 /// カラーの絵文字（v1 の外）。
-const EMOJI: &str = "FR-TX-13・ADR-14 (5)：カラーの絵文字（sbix・CBDT・COLR・SVG の表）は v1 の外で、描かずに警告する（Chrome は書体の色の表で描くか、渡していないシステムの絵文字の書体で描く）";
+const EMOJI: &str = "FR-TX-13・ADR-14 (5)：カラーの絵文字（sbix・CBDT・COLR・SVG の表）は v1 の外で、色の表を読まずに警告し、書体にある輪郭（四角や空のこともある）か代わりの書体の字を描く（Chrome は書体の色の表で描くか、渡していないシステムの絵文字の書体で描く）";
 /// インド系の並べ替え（v1 の外）。
 const INDIC: &str = "FR-TX-13・ADR-14 (5)：インド系の文字の並べ替えと結合は v1 の外（字を並べ替えずに置いて警告する）";
 /// 既定の文字の大きさ。
 const FONT_SIZE: &str = "ADR-66 (2)：既定の文字の大きさは、sumie と resvg が 12、Chrome が 16（根からの `em`・`%`・言葉の大きさと、大きさを書かない文字。resvg/tests/text/font/simple-case は、Chrome も sumie も読まない `font` 属性で書いてあり、既定の大きさになる）";
 /// `ex` の長さ。
-const EX_UNIT: &str = "ADR-74 (1)・ADR-219 (10)：`ex` は em の半分（Chrome は書体の x の高さから測る）";
+const EX_UNIT: &str = "ADR-74 (1)・ADR-219 (10)：`ex` は em の半分（Chrome は書体の x の高さから測る。ex-on-the-root-element には、既定の文字の大きさの差（ADR-66 (2)）も効く）";
 /// 小さい字の濃さ。
 const SMALL_TEXT: &str = "ADR-228：整数で 18 px 以下の字の濃さと縁（Chrome は小さい整数の大きさだけ別の描き方をする）";
 

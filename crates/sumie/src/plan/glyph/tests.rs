@@ -1898,31 +1898,27 @@ fn free_curves_split_where_chrome_does() {
 
 /// 曲線 1 つを、寄せない字の割り方で左（`h` が正）か右へ 1/64 em 広げた並び。`back` なら、終わりの点から逆向きにたどる。
 fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64, back: bool) -> String {
-    let b = Budget::new(Stage::Plan, u64::MAX, u64::MAX, &Never);
     let (sin, cos) =
         if turn == 90.0 { (1.0, 0.0) } else { (math::sin(turn.to_radians()), math::cos(turn.to_radians())) };
     // 測ったときの書体の座標（1 em が 16,384）に丸める
     let p = |x: f64, y: f64| Point::new((x * 16.384).round() / 16_384.0, (y * 16.384).round() / 16_384.0);
     let (a, c, b_) = (p(250.0 - r1, 300.0), p(250.0, 300.0), p(250.0 + r2 * cos, 300.0 - r2 * sin));
-    let (start, end) = (Point::new(1.0, 0.0), unit(Point::new(b_.x - c.x, b_.y - c.y)));
-    let (seg, u, v, side) = if back {
-        (PathSeg::Quad(b_, c, a), Point::new(-end.x, -end.y), Point::new(-1.0, 0.0), -h)
-    } else {
-        (PathSeg::Quad(a, c, b_), start, end, h)
-    };
+    let (seg, side) = if back { (PathSeg::Quad(b_, c, a), -h) } else { (PathSeg::Quad(a, c, b_), h) };
+    free_run(&seg, side / 64.0, back).0
+}
+
+/// 曲線 1 つを、寄せない字の割り方で左（`h` が正）か右へ `h` だけ広げた並びと、その点。`back` なら、輪郭を逆向きにたどる側の輪とみなす。
+fn free_run(seg: &PathSeg, h: f64, back: bool) -> (String, Vec<[f64; 2]>) {
+    let b = budget();
+    let (u, v) = seg_tangents(seg).unwrap();
+    let (u, v) = (unit(u), unit(v));
     let empty = PathRef { verbs: &[], coords: &[] };
-    let shape =
-        GlyphShape { free: true, ..GlyphShape::new(&b, empty, synth(0.0, 1.0 / 32.0), &Transform::IDENTITY).unwrap() };
-    let pen = Side {
-        h: shape.half * side,
-        join: Join::Miter,
-        limit: 4.0,
-        back,
-        cover: false,
-        first: None,
-        last: None,
-        trim: false,
+    let shape = GlyphShape {
+        free: true,
+        ..GlyphShape::new(&b, empty, synth(0.0, 2.0 * h.abs()), &Transform::IDENTITY).unwrap()
     };
+    assert_eq!(shape.half, h.abs());
+    let pen = Side { h, join: Join::Miter, limit: 4.0, back, cover: false, first: None, last: None, trim: false };
     let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
     let mut path = RingPath::new(&mut verbs, &mut coords);
     let mut out = Placed {
@@ -1934,17 +1930,79 @@ fn free_pieces(turn: f64, (r1, r2): (f64, f64), h: f64, back: bool) -> String {
         held: None,
     };
     out.begin_ring().unwrap();
-    out.point(pen.off(start_point(&seg), u)).unwrap();
-    let last = shape.halved(&b, &pen, &seg, u, &mut out).unwrap();
+    out.point(pen.off(start_point(seg), u)).unwrap();
+    let last = shape.halved(&b, &pen, seg, u, &mut out).unwrap();
     assert!((last.x - v.x).abs() < 0.02 && (last.y - v.y).abs() < 0.02);
     // 終わりは、広げた終わりの点にちょうど着く
-    let want = pen.off(end_point(&seg), last);
+    let want = pen.off(end_point(seg), last);
     let end = coords.as_slice().last_chunk::<2>().unwrap();
     assert!((end[0] - want.x).abs() < 1e-12 && (end[1] - want.y).abs() < 1e-12);
-    verbs.as_slice()[1..].iter().map(|&v| if v == QUAD { 'Q' } else { 'L' }).collect()
+    let kinds = verbs.as_slice()[1..].iter().map(|&v| if v == QUAD { 'Q' } else { 'L' }).collect();
+    (kinds, coords.as_slice().as_chunks::<2>().0.to_vec())
 }
 
-/// 丸い角の割り方は、Chrome で測ったとおり：90° の角は太さ 8.24・32.95 px で 1 → 2 → 4 本、60° は 48.3 px で 2 本。90° を超える角は、輪郭の
+/// 行って戻る曲線は、広げた端どうしが近くても線 1 本にしない：先まで届く。向きが逆の 2 次と、端の向きは同じで途中だけ戻る 3 次。
+#[test]
+fn free_curves_that_turn_back_keep_their_tips() {
+    let p = Point::new;
+    let there = PathSeg::Quad(p(0.0, 0.0), p(1.0, 0.0), p(0.0, 0.0));
+    let loops = PathSeg::Cubic(p(0.0, 0.0), p(1.0, 0.0), p(-1.0, 0.0), p(0.01, 0.0));
+    // 端の間は 1/512 em で、線にしてよい近さ（1/256 em）の内
+    for h in [1.0 / 1024.0, -1.0 / 1024.0] {
+        for (seg, low, high) in [(there, 0.0, 0.5), (loops, -0.28, 0.28)] {
+            let (kinds, pts) = free_run(&seg, h, false);
+            let of = |f: fn(f64, f64) -> f64| pts.iter().map(|q| q[0]).fold(0.0, f);
+            let (least, most) = (of(f64::min), of(f64::max));
+            assert!(least <= low && most >= high, "{seg:?} {h}：{kinds} {least} {most}");
+        }
+    }
+}
+
+/// 端の向きが同じで、横へずれるだけの曲線は、端の間が 1/256 em までなら線 1 本、超えれば割る。
+#[test]
+fn short_free_curves_are_one_line() {
+    let of = |k: f64| {
+        let p = |x: f64, y: f64| Point::new(x * k, y * k);
+        free_run(&PathSeg::Cubic(p(0.0, 0.0), p(1.0, 0.0), p(1.0, 2.0), p(2.0, 2.0)), 1.0 / 64.0, false).0
+    };
+    assert_eq!(of(0.001), "L");
+    assert!(of(0.004).len() > 1, "{}", of(0.004));
+}
+
+/// 1 本の輪で描く「凸」は、輪郭が 1 つで、曲がりの向きがそろい、1 周だけ回るもの。軸に平行な長方形は箱が付く。
+#[test]
+fn only_one_convex_ring_is_convex() {
+    let turn = |k: usize| {
+        let t = (90.0 + 144.0 * k as f64).to_radians();
+        (t.cos(), t.sin())
+    };
+    let star = [0, 1, 2, 3, 4].map(turn);
+    let cases: [(&str, &[&[(f64, f64)]], [bool; 2]); 7] = [
+        ("長方形", &[&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]], [true, true]),
+        ("三角", &[&[(0.0, 0.0), (2.0, 0.0), (1.0, 1.0)]], [true, false]),
+        ("へこみ", &[&[(0.0, 0.0), (2.0, 0.0), (0.5, 0.5), (0.0, 2.0)]], [false; 2]),
+        ("行って戻る線", &[&[(0.0, 0.0), (2.0, 0.0)]], [false; 2]),
+        ("行き過ぎて戻る角", &[&[(0.0, 0.0), (3.0, 0.0), (2.0, 0.0), (2.0, 1.0), (0.0, 1.0)]], [false; 2]),
+        ("2 周の星", &[&star], [false; 2]),
+        (
+            "2 つの長方形",
+            &[&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], &[(3.0, 0.0), (4.0, 0.0), (4.0, 1.0), (3.0, 1.0)]],
+            [false; 2],
+        ),
+    ];
+    for (name, contours, [convex, flat]) in cases {
+        let b = budget();
+        let (mut verbs, mut coords) = (MVec::new(&b), MVec::new(&b));
+        let mut w = PathWriter::new(&mut verbs, &mut coords);
+        contours.iter().for_each(|c| polygon(&mut w, c));
+        let path = PathRef { verbs: verbs.as_slice(), coords: coords.as_slice() };
+        let shape = GlyphShape::new(&b, path, synth(0.0, 1.0 / 32.0), &Transform::IDENTITY).unwrap();
+        let got = shape.convex_box(&b).unwrap();
+        assert_eq!([got.is_some(), got.flatten().is_some()], [convex, flat], "{name}");
+    }
+}
+
+/// 丸い角の割り方は、Chrome で測ったとおり：90° の角は太さ 8.24・32.97 px で 1 → 2 → 4 本、60° は 48.3 px で 2 本。90° を超える角は、輪郭の
 /// 進む向きの始めから 90° で切る（逆向きにたどっても同じ所）。
 #[test]
 fn round_corners_split_where_chrome_does() {

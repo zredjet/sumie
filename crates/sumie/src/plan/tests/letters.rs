@@ -385,6 +385,55 @@ fn hairlines_are_in_the_estimate() {
     }
 }
 
+/// 寄せない字の項目の、セル・行・交わりの数えは、辺から数え直したものと同じ（範囲が箱の全体なら、範囲の見積もりはこの数えをそのまま
+/// 使う）。
+#[test]
+fn own_letters_keep_the_counts_of_their_edges() {
+    let f = noto();
+    let mut seen = 0;
+    for rest in ["", "transform=\"rotate(9)\"", "stroke=\"red\" stroke-width=\"9\""] {
+        let body = format!("<text font-size=\"300\" y=\"80\" {rest}>ga</text>");
+        let plan = planned(&f, &body).2;
+        for it in plan.items.as_slice().iter().filter(|it| !it.is_glyphs() && !it.is_hair()) {
+            let bbox = it.pixel_box();
+            let start = it.edges[0] as usize;
+            let edges = &plan.edges.as_slice()[start..start + it.edge_count() as usize];
+            let sum = edges.iter().fold([0u64; 3], |s, e| {
+                let (rows, cells, crossings) = item_bounds(e, &bbox);
+                [s[0] + cells, s[1] + rows, s[2] + crossings]
+            });
+            assert_eq!([it.cells, it.edge_rows, it.crossings], sum, "{body}");
+            seen += usize::from(sum[1] > 0);
+        }
+    }
+    assert!(seen >= 4, "{seen}");
+}
+
+/// 層の矩形は、窓で切った字の箱の和だけ広がる：窓を覆う図形の層を、窓の外へはみ出す大きな字の層が超えない。
+#[test]
+fn layers_of_letters_stay_in_their_window() {
+    let f = noto();
+    let defs = "<clipPath id=\"c\"><circle cx=\"48\" cy=\"48\" r=\"30\"/></clipPath><mask id=\"m\"><circle cx=\"48\" cy=\"48\" \
+                r=\"40\" fill=\"#fff\"/></mask><filter id=\"f\"><feGaussianBlur stdDeviation=\"1\"/></filter>";
+    for hold in ["filter=\"url(#f)\"", "mask=\"url(#m)\"", "opacity=\".5\""] {
+        let boxes = |what: &str| {
+            let body = format!("{defs}<g {hold}><g clip-path=\"url(#c)\">{what}</g></g>");
+            let plan = planned(&f, &body).2;
+            let layers = plan.items.as_slice().iter().filter(|it| !matches!(it.kind, ITEM_PAINT | ITEM_CLIP_PAINT));
+            layers.map(|it| (it.kind, it.pixel_box())).collect::<Vec<_>>()
+        };
+        let (full, letters) = (
+            boxes("<path d=\"M-300-300H400V400H-300z\"/>"),
+            boxes("<text x=\"13\" y=\"72\" font-size=\"250\">HMH</text>"),
+        );
+        assert!(full.len() >= 4 && full.len() == letters.len(), "{hold}：{full:?} {letters:?}");
+        for ((k, a), (kind, b)) in full.iter().zip(&letters) {
+            assert_eq!(k, kind, "{hold}");
+            assert!(a.x0 <= b.x0 && a.y0 <= b.y0 && b.x1 <= a.x1 && b.y1 <= a.y1, "{hold}：{b:?} が {a:?} の外");
+        }
+    }
+}
+
 /// 局所の面の中の箱を求める手間も、見積もりに入る（描く所にかからない字の多い文字で見る。`planned` が払いと比べる）。
 #[test]
 fn boxes_of_layers_are_paid_for() {
