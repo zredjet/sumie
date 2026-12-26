@@ -68,15 +68,17 @@ nightly は `fuzz/rust-toolchain.toml`（`nightly-2026-10-16`）の 1 か所で�
 それが使われる（`+nightly` は付けない）。組み立てと種の流し直しは `scripts/fuzz-seeds.sh`（CI が呼ぶ。手元の全チェックは `SUMIE_VERIFY_FULL=1` のときだけ）。
 
 ```bash
-cd fuzz
-cargo fuzz run mem_ops "$(mktemp -d)" seeds/mem_ops -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20
+# 手元（リポジトリの根から）。中身は：cd fuzz && cargo fuzz run mem_ops <空の使い捨てのフォルダ> seeds/mem_ops -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20
+scripts/heavy.py fuzz mem_ops
+# 落ちた入力だけを流し直す
+scripts/heavy.py fuzz mem_ops fuzz/artifacts/mem_ops/<入力>
 # 種を流し直すだけ（CI）
-cargo fuzz run mem_ops seeds/mem_ops -- -runs=0
+cd fuzz && cargo fuzz run mem_ops seeds/mem_ops -- -runs=0
 ```
 
-この機械では、触った対象を、上の形で 1 回 30 秒だけ流す（同時に 1 本。ADR-267 (3)）。1 つ目のフォルダは空の使い捨てにする：libFuzzer は、渡したフォルダの
+この機械では、触った対象を、入り口の台本 `scripts/heavy.py` から 1 回 30 秒だけ流す（同時に 1 本。ADR-267 (3)・ADR-269）。1 つ目のフォルダは空の使い捨てにする：libFuzzer は、渡したフォルダの
 中身を全部流し終えてから時間を見るので、`corpus/<対象>`（多いものは 10 万ファイル）を渡すと 30 秒で止まらず、新しい入力を 1 つも試さないことがある。
-落ちたら `cargo fuzz tmin <対象> <入力>` で縮めて、再現を試験と `seeds/<対象>` に足してから直す。
+落ちたら `cargo fuzz tmin <対象> <入力>` で縮めて（入り口の台本にはまだ口がない。初めて要るときに足す）、再現を試験と `seeds/<対象>` に足してから直す。
 
 **ここから下（長く回す形 `-max_total_time=3600` と、`scripts/fuzz-corpus.sh`、回したあとの届き具合の測り）は、この機械では流さない。** GitHub の側などで長く回すとき（ADR-100 (3)）は、先に `scripts/fuzz-corpus.sh` で `tests/svg/`・`corpus/` の SVG（16 KiB 以下）を `render`・`tree`
 のコーパス（git の外の `corpus/<対象>`）に流し込み、SVG の辞書 `dict/svg.dict` を渡す。

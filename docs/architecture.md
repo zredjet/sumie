@@ -26,7 +26,7 @@ fuzz/                         # cargo-fuzz（nightly。独立の workspace。段
 tests/svg/                    # 自作の試験の SVG（コミットする）
 tests/fonts/                  # 試験用のフォント（写しを許すライセンスのもの・それに表を足して作ったもの。出どころと作り方の一覧つき）
 corpus/                       # 照合の集まり（取り込んだ試験の SVG と実例の SVG（real/）。ADR-21・ADR-59）
-scripts/                      # check-goldens-append-only.sh・verify.sh など
+scripts/                      # heavy.py（手元の重い仕事の入り口。ADR-269）・check-goldens-append-only.sh・verify.sh など
 docs/
 ```
 

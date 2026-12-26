@@ -45,7 +45,7 @@ fuzz/                      # cargo-fuzz（独立の workspace）
 tests/svg/                 # 自作の試験の SVG
 tests/fonts/               # 試験用のフォント（写しを許すライセンスのものだけ。出どころとライセンスは README.md）
 corpus/                    # 照合の集まり（取り込んだ試験の SVG と実例の SVG。出どころ・版・ライセンスの写しつき。ADR-21・ADR-59）
-scripts/                   # verify.sh・clippy.sh・check-deps.sh・check-goldens-append-only.sh・fuzz-seeds.sh・lint-probe/
+scripts/                   # heavy.py（重い仕事の入り口）・verify.sh・clippy.sh・check-deps.sh・check-goldens-append-only.sh・fuzz-seeds.sh・lint-probe/
 docs/                      # 正本の文書
 ```
 
@@ -55,17 +55,18 @@ docs/                      # 正本の文書
 
 | 目的 | コマンド |
 |---|---|
-| 全チェック | `scripts/verify.sh`（整形・clippy・禁じる口の照らしと試し・テスト（release だけ）・ゴールデンの追記だけの検査・依存の検査。**m0 に入れるときに 1 回だけ**。debug・target-cpu=native・Linux・ファズの種の流し直しは CI が見る。`SUMIE_GOLDEN_BASE=<rev>` で基準。`SUMIE_VERIFY_FULL=1` は手元で全部を流す形で、ふだんは使わない） |
+| 機械の様子 | `scripts/heavy.py status`（線を超えていないか）・`scripts/heavy.py day`（今日のまとめ。報告に貼る） |
+| 全チェック | `scripts/heavy.py verify`（中身は `scripts/verify.sh`：整形・clippy・禁じる口の照らしと試し・テスト（release だけ）・ゴールデンの追記だけの検査・依存の検査。**m0 に入れるときに 1 回だけ**。debug・target-cpu=native・Linux・ファズの種の流し直しは CI が見る。`SUMIE_GOLDEN_BASE=<rev>` で基準。手元で全部を流す形 `SUMIE_VERIFY_FULL=1` は、`heavy.py` からは流れない） |
 | 整形 | `cargo fmt --all -- --check` |
-| lint | `scripts/clippy.sh`（`cargo clippy --workspace --all-targets -- -D warnings` に、clippy.toml の引けない口の検出を足したもの） |
-| 禁じる口の一覧 | `cargo run -p sumie-tools --release -- gen-disallowed [--check]`（std の文書から作る）・`cargo run -p sumie-tools --release -- check-lint-probe`（本当に拾われるか） |
-| テスト | 変えた所だけ：`cargo test -p sumie --release <名前の一部>`（実行は 60 秒まで） |
-| ゴールデン | `cargo test -p sumie --release --test golden` |
+| lint | `scripts/heavy.py lint`（中身は `scripts/clippy.sh`：`cargo clippy --workspace --all-targets -- -D warnings` に、clippy.toml の引けない口の検出を足したもの） |
+| 禁じる口の一覧 | `scripts/heavy.py tool gen-disallowed [--check]`（std の文書から作る）・`scripts/heavy.py tool check-lint-probe`（本当に拾われるか） |
+| テスト | 変えた所だけ：`scripts/heavy.py test <名前の一部>`（`cargo test` の引数を渡す。`-p` がなければ `sumie`。実行は 60 秒まで） |
+| ゴールデン | `scripts/heavy.py test --test golden` |
 | ゴールデンは追記だけ | `scripts/check-goldens-append-only.sh [--strict] [基準のコミット]`（`--history` で履歴のすべてのコミット、`--self-test` で自己試験） |
 | 本番の依存が libm だけ | `scripts/check-deps.sh`（`cargo tree -e normal,build --target all -p sumie` と libm の feature・出どころ） |
-| ファズ | 変えた対象だけ、1 本ずつ：`cd fuzz && cargo fuzz run <対象> "$(mktemp -d)" seeds/<対象> -- -max_total_time=30 -rss_limit_mb=4096 -timeout=20`（1 つ目は空の使い捨てのフォルダ。`corpus/<対象>` を渡すと、何万もの入力を流し終えるまで 30 秒で止まらない。nightly は `fuzz/rust-toolchain.toml` の 1 か所）・種の流し直しは `scripts/fuzz-seeds.sh` |
-| 照合 | `cargo run -p sumie-tools --release -- compare-sumie --cache local/compare/sumie-m4-9 --out local/compare/<新しい名前>`（resvg と、撮影済みの Chrome の絵の両方と比べる）。要約（`summary.txt`）と `index.html` の「絵の合否」が、そのまま合否。「人が見て決める」なら、絵を並べて私に見せる（読み方は architecture.md §10）。Chrome は起こさない。文字のある文書は、文字を描く枝が m0 に入ってから `--fonts tests/fonts/resvg --cache local/compare/sumie-m5-p2-1`。この 2 つのフォルダは撮り直せない絵の置き場なので、消さない・上書きしない（道具がいつも読む）。撮影済みの SVG を 1 バイトでも変えると、その絵は使われなくなり、理由を `compare_sumie/gate.rs` の `LOST` に書くまで不合格になる（名前を変えただけなら `MOVED` に書く） |
-| 計測 | `cargo run -p sumie-tools --release -- bench [--root corpus\|local/heavy] [--filter <道の一部>] [--repeat N] [--timeout 秒] [--out <file>]`（resvg 単体の時間と確保の山） |
+| ファズ | 変えた対象だけ、1 本ずつ：`scripts/heavy.py fuzz <対象> [libFuzzer の引数]`（空の使い捨てのフォルダと種で 30 秒。落ちた入力のファイルを渡せば、それだけを流す。nightly は `fuzz/rust-toolchain.toml` の 1 か所）。種の流し直し `scripts/fuzz-seeds.sh` は CI が見る |
+| 照合 | `scripts/heavy.py tool compare-sumie --cache <直前の回の出力> --out local/compare/<新しい名前>`（resvg と、撮影済みの Chrome の絵の両方と比べる）。要約（`summary.txt`）と `index.html` の「絵の合否」が、そのまま合否。「人が見て決める」なら、絵を並べて私に見せる（読み方は architecture.md §10）。Chrome は起こさない。文字のある文書は、文字を描く枝が m0 に入ってから `--fonts tests/fonts/resvg` を足す（初めの回の `--cache` は `local/compare/sumie-m5-p2-1`）。`local/compare/sumie-m4-9` と `sumie-m5-p2-1` は撮り直せない絵の置き場なので、消さない・上書きしない（道具がいつも読む）。撮影済みの SVG を 1 バイトでも変えると、その絵は使われなくなり、理由を `compare_sumie/gate.rs` の `LOST` に書くまで不合格になる（名前を変えただけなら `MOVED` に書く） |
+| 計測 | `scripts/heavy.py tool bench [--root corpus\|local/heavy] [--filter <道の一部>] [--repeat N] [--timeout 秒] [--out <file>]`（resvg 単体の時間と確保の山） |
 
 ## 実装ルール（全体）
 
@@ -145,7 +146,9 @@ docs/                      # 正本の文書
 - **この機械を守る（絶対。ADR-267）**：開発に使える機械は 1 台だけ。品質より、この機械が起動することを優先する
   - Chrome は `sumie-tools` だけが起こす。1 日 3 回まで（失敗も数える。使い切る目標ではない）・同時に 1 つ。いまの上限は
     `crates/sumie-tools/src/launch.rs` の定数のとおりで、上げるのは私の許しのあと
-  - 重い仕事（組み立て・テスト・照合・ファズ）は同時に 1 本だけ。ふだんのテストは変えた所だけで 60 秒まで、ファズは 1 回 30 秒まで
+  - 重い仕事（組み立て・テスト・照合・ファズ）は、必ず `scripts/heavy.py` から流す（同時に 1 本・時間の上限・機械の様子の見張りと記録。ADR-269）。
+    ふだんのテストは変えた所だけで 60 秒まで、ファズは 1 回 30 秒まで。断られたら、別の道で流さずに私に伝える。線と上限を上げるのは
+    私の許しのあと。1 日の終わりに `scripts/heavy.py day` を報告に貼る
   - 作業場所は 1 つ。1 つの機能を作り、確かめ、m0 に入れてから次へ進む
 - **絵の合否（ADR-267）**：撮影済みの Chrome の絵がある文書は、その絵で決める。絵のない文書は resvg と比べ、線を超えたら人が見る。どちらでも
   判断できない新しい機能だけ、代表の絵 48 枚までを Chrome の 1 回の起動で撮る（字は大きく描く）
