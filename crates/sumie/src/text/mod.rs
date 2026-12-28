@@ -10,9 +10,11 @@
 
 pub(crate) mod aat;
 pub(crate) mod arabic;
+pub(crate) mod baseline;
 pub(crate) mod book;
 pub(crate) mod buffer;
 pub(crate) mod caps;
+pub(crate) mod decor;
 pub(crate) mod input;
 pub(crate) mod item;
 pub(crate) mod lang;

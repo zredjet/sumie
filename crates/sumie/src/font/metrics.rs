@@ -171,6 +171,13 @@ impl Metrics {
     }
 }
 
+/// `post` の `underlineThickness`（書体の単位。飾りの線の `from-font` の太さ）。表がないか、欄の前で切れていれば None。書体ごとの索引
+/// （[`Metrics`]）には入れず、使う線のある書体だけ、描くときに読む。
+#[allow(dead_code, reason = "飾りの線をつなぐ単位が読む")]
+pub(crate) fn underline_thickness(post: &[u8]) -> Option<i16> {
+    i16_at(post, 10)
+}
+
 /// 可変の軸 1 つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Axis {
