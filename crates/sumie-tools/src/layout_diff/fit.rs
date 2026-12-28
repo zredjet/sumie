@@ -40,6 +40,10 @@ pub(super) fn fits(
 ) -> Result<Fit, String> {
     let w = &s.walk()?;
     let base = lay(fonts, w, matrix)?;
+    // 右から左の字のある文は、当てはめない
+    if base.iter().any(|c| c.level != 0) {
+        return Ok(Fit::Unsure);
+    }
     if fixed(&base, w, d, limits) >= near {
         return Ok(Fit::Bad);
     }

@@ -17,5 +17,5 @@ fn marks_choose_what_is_synthesized() {
     assert_eq!(synth_amount(0, 16.0), Synth { slant: 0, bold: 0 });
     assert_eq!(synth_amount(marks::SLANT, 16.0), Synth { slant: 1 << 14, bold: 0 });
     assert!(synth_amount(marks::SLANT | marks::EMBOLDEN, 16.0).bold > 0);
-    assert_eq!(synth_amount(marks::SMALL | marks::LATER_BIDI, 16.0), Synth { slant: 0, bold: 0 });
+    assert_eq!(synth_amount(marks::SMALL | marks::CURSIVE, 16.0), Synth { slant: 0, bold: 0 });
 }

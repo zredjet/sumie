@@ -62,7 +62,7 @@ fn many(seed: u64) -> ([usize; 6], u64, u64) {
         let data: Vec<u8> = (0..rng.range(20, 110)).map(|_| rng.next_u32() as u8).collect();
         let case = join_case(&data);
         let o = check_case(&format!("{k} 件目"), &font_set(&case.file), &case);
-        for (sum, n) in all.iter_mut().zip([o.runs, o.glyphs, o.capped, o.later, o.missing, o.shifted]) {
+        for (sum, n) in all.iter_mut().zip([o.runs, o.glyphs, o.capped, o.backward, o.missing, o.shifted]) {
             *sum += n;
         }
         work += o.work;
@@ -71,16 +71,16 @@ fn many(seed: u64) -> ([usize; 6], u64, u64) {
     (all, digest, work)
 }
 
-/// 書体と文の種つきの組。答えの数を凍らせる：区切り（書体を読めなければ 0）・字形・頭打ちの区切り・断った区切り・足りない字・ずらした字形、
+/// 書体と文の種つきの組。答えの数を凍らせる：区切り（書体を読めなければ 0）・字形・頭打ちの区切り・右から左の区切り・足りない字・ずらした字形、
 /// 並びと字形のすべての欄のダイジェスト（値が動いたら変わる）、手間（`cost` の式を直したときだけ変わる）。
 #[test]
 fn joined_texts_keep_the_rules_1() {
-    assert_eq!(many(0x5eed_0b51), ([2_981, 39_718, 0, 341, 2_837, 12_295], 553_536_096_715_308_154, 50_997_047));
+    assert_eq!(many(0x5eed_0b51), ([2_981, 44_316, 0, 2_150, 3_166, 13_724], 6_720_179_176_623_772_183, 52_708_960));
 }
 
 #[test]
 fn joined_texts_keep_the_rules_2() {
-    assert_eq!(many(0x5eed_0b61), ([2_980, 41_889, 3, 343, 2_868, 13_720], 11_189_652_307_648_777_514, 52_331_280));
+    assert_eq!(many(0x5eed_0b61), ([2_980, 47_154, 3, 2_131, 3_239, 15_574], 17_531_950_298_587_206_975, 54_276_876));
 }
 
 /// 字のない区切りも、確かめが通る。
@@ -112,7 +112,7 @@ fn fuzz_seeds_match_the_builder() {
         glyphs += o.glyphs;
         digest = digest.rotate_left(5) ^ o.digest;
     }
-    assert_eq!((glyphs, digest), (490, 13_307_214_751_471_959_369));
+    assert_eq!((glyphs, digest), (680, 10_790_601_922_884_277_022));
 }
 
 #[test]

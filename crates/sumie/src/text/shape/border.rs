@@ -5,7 +5,7 @@
 //! 後ろの書体）。区切り（[`super::super::item`]）は組む前に決めるので、ここで 1 度組んでみて、境を動かす。後ろの書体がその字を持たなければ、合字に
 //! せずに、前の書体で描く（移す字が長すぎるとき〔[`MOST_MOVED`]〕も同じ）。
 
-use super::{Budget, Error, ItemRun, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange};
+use super::{Budget, Error, ItemRun, Shaper, TextDocs, TextInput, TextItem, TextItems, TextRange, runs_backward};
 use crate::cost;
 use crate::font::CoordsNo;
 use crate::font::fallback::counts;
@@ -44,7 +44,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             let Some(item) = items.items.get(k).copied().filter(|i| i.beside != 0 && !i.single) else { continue };
             let at = coords.get(k).copied().unwrap_or(CoordsNo(0));
             let mut tried = ShapedText { runs: MVec::new(budget), glyphs: MVec::new(budget) };
-            let run = ItemRun { item: &item, coords: at, keep: ALL, rtl: false };
+            let run = ItemRun { item: &item, coords: at, keep: ALL, rtl: runs_backward(input, &item) };
             self.shape_item(docs, input, items, run, &[], &mut tried)?;
             let glyphs = tried.glyphs.as_slice();
             // 手間：決まった 2 回

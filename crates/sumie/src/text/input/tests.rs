@@ -35,6 +35,7 @@ fn specs_are_read_back() {
         langs: b"ja-JP",
         axes: &[],
         features: &[],
+        directed: false,
     };
     let spec = input.spec(&style, Some(CjkLang::Japanese));
     assert_eq!((spec.families.get(0), spec.families.get(1)), (Some(&b"Arial"[..]), None));

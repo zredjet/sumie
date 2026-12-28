@@ -8,6 +8,7 @@
 //!   `font-family` を書いていない字は、書体の既定の名前
 
 use crate::budget::Budget;
+use crate::cost;
 use crate::doc::Document;
 use crate::doc::fonts::{FontDefaults, FontList};
 use crate::doc::textflow::{FlowElem, NumRange, TextFlow};
@@ -17,17 +18,17 @@ use crate::font::select::{Generic, generic};
 use crate::font::sfnt::Tag;
 use crate::font::spec::{AxisValue, Families};
 use crate::mem::{Interner, MVec, Memo, Plain};
-use crate::style::computed::{Bufs, VERTICAL};
+use crate::style::computed::{Bufs, SIDE_DOWN, VERTICAL};
 use crate::style::text::{self, FamilyPart, VariantSet, WS_PRESERVE, WS_WRAP};
 use crate::style::text_values::{
     ANCHOR_END, ANCHOR_MIDDLE, KERN_NONE, KERN_NORMAL, SLANT_ITALIC, SLANT_OBLIQUE, TextDecl, TextValues,
 };
+use crate::text::bidi::{BidiInput, BidiSpan, BidiWay, NO_PARENT};
 use crate::text::input::{
-    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, TextChar, TextInput, TextRange,
-    TextRendering, TextStyle, variants,
+    AdjustMetric, CapsVariant, FeatureValue, Kerning, Posture, SpacingTrim, Stance, TextChar, TextInput, TextRange,
+    TextRendering, TextStyle, WritingMode, variants,
 };
 use crate::text::layout::{ChunkAnchor, KeptSpaces, LengthFit, PlaceInput, PlaceSpan, usable_scale};
-use crate::text::orient;
 
 /// 書体の名前の範囲（[`TextStyle::names`]・[`TextStyle::name_ends`]）。
 #[repr(C)]
@@ -76,8 +77,12 @@ pub(super) struct TextRows<'b> {
     pub(super) style_nos: MVec<'b, u32>,
     /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組
     borrowed: MVec<'b, Borrowed>,
-    /// 縦書きか
-    pub(super) vertical: bool,
+    /// 行の向き（`text` のもの）
+    pub(super) mode: WritingMode,
+    /// `unicode-bidi` の付いた要素
+    pub(super) bidi: MVec<'b, BidiSpan>,
+    /// 双方向の値がある（[`TextInput::directed`]。段と一緒に決める）
+    pub(super) directed: bool,
 }
 
 /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
@@ -211,7 +216,7 @@ fn style_words(s: &TextStyle, key: &mut MVec<'_, u32>) -> Result<(), Error> {
     }
     let kinds = [s.posture as u8, s.kerning as u8, s.caps as u8, s.rendering as u8];
     let more = [s.trim as u8, s.adjust_metric as u8, u8::from(s.adjust_from_font), u8::from(s.optical)];
-    let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), s.orient];
+    let synth = [u8::from(s.synth_weight), u8::from(s.synth_style), u8::from(s.synth_caps), s.stance as u8];
     key.append_slice(&[s.variants, u32::from_le_bytes(kinds), u32::from_le_bytes(more), u32::from_le_bytes(synth)])
 }
 
@@ -262,8 +267,13 @@ impl<'b> ValueStore<'b> {
         let mut style_nos = MVec::with_capacity(budget, flow.values.len())?;
         let mut borrowed = MVec::new(budget);
         // 書字の向きは、`text` のもの
-        let mode = flow.elems.get(0).and_then(|e| flow.values.get(e.values as usize)).map_or(0, |v| v.vertical);
-        let vertical = mode != 0;
+        let mode = match flow.elems.get(0).and_then(|e| flow.values.get(e.values as usize)).map_or(0, |v| v.vertical) {
+            0 => WritingMode::Horizontal,
+            VERTICAL => WritingMode::VerticalRl,
+            SIDE_DOWN => WritingMode::SidewaysRl,
+            _ => WritingMode::SidewaysLr,
+        };
+        let vertical = mode != WritingMode::Horizontal;
         for (i, v) in (0u32..).zip(flow.values.as_slice()) {
             let style = self.copy_style(d, v, scale, mode)?;
             // 受け継ぐ数は、書いた要素の値の組で決まる
@@ -290,7 +300,7 @@ impl<'b> ValueStore<'b> {
             if c.first != 0 {
                 nodes.push(i)?;
             }
-            chars.push(TextChar { c: c.c, style, placed: false, apart: false, pad: [0; 2] })?;
+            chars.push(TextChar::new(c.c, style))?;
         }
         let mut spans = MVec::with_capacity(budget, elems.len())?;
         for e in elems {
@@ -300,7 +310,8 @@ impl<'b> ValueStore<'b> {
             }
             spans.push(span)?;
         }
-        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, vertical })
+        let bidi = bidi_spans(budget, flow)?;
+        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode, bidi, directed: false })
     }
 
     /// 組版の入力。
@@ -313,10 +324,17 @@ impl<'b> ValueStore<'b> {
             langs: self.langs.as_slice(),
             axes: self.axes.as_slice(),
             features: self.features.as_slice(),
+            directed: rows.directed,
         }
     }
 
-    fn copy_style(&mut self, d: &Document<'_>, v: &TextValues, scale: f64, mode: u8) -> Result<TextStyle, Error> {
+    fn copy_style(
+        &mut self,
+        d: &Document<'_>,
+        v: &TextValues,
+        scale: f64,
+        mode: WritingMode,
+    ) -> Result<TextStyle, Error> {
         let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
         let NameRanges { names, ends } = self.copy_families(&bufs, &v.family, &d.fonts)?;
         let axes = self.axis_values(&bufs, &v.variations)?;
@@ -367,7 +385,7 @@ impl<'b> ValueStore<'b> {
             rendering,
             trim: match v.trim {
                 // 縦書きの約物は詰めない
-                _ if mode != 0 => SpacingTrim::SpaceAll,
+                _ if mode != WritingMode::Horizontal => SpacingTrim::SpaceAll,
                 text::TRIM_SPACE_ALL => SpacingTrim::SpaceAll,
                 text::TRIM_START => SpacingTrim::TrimStart,
                 _ => SpacingTrim::Normal,
@@ -385,11 +403,11 @@ impl<'b> ValueStore<'b> {
             synth_weight,
             synth_style,
             synth_caps,
-            orient: match (mode, v.orient) {
-                (0, _) => orient::FLAT,
-                (VERTICAL, text::ORIENT_MIXED) => orient::MIXED,
-                (VERTICAL, text::ORIENT_UPRIGHT) => orient::UPRIGHT,
-                _ => orient::SIDEWAYS,
+            stance: match (mode, v.orient) {
+                (WritingMode::Horizontal, _) => Stance::Flat,
+                (WritingMode::VerticalRl | WritingMode::VerticalLr, text::ORIENT_MIXED) => Stance::Mixed,
+                (WritingMode::VerticalRl | WritingMode::VerticalLr, text::ORIENT_UPRIGHT) => Stance::Upright,
+                _ => Stance::Sideways,
             },
         })
     }
@@ -498,12 +516,17 @@ impl<'b> ValueStore<'b> {
 impl TextRows<'_> {
     /// 位置の指定（`scale` は画面への倍率）。
     pub(super) fn place<'i>(&'i self, flow: &'i TextFlow<'_>, scale: f64) -> PlaceInput<'i> {
-        PlaceInput {
-            spans: self.spans.as_slice(),
-            numbers: flow.nums.as_slice(),
-            nodes: self.nodes.as_slice(),
-            scale,
-            vertical: self.vertical,
+        let (spans, nodes) = (self.spans.as_slice(), self.nodes.as_slice());
+        PlaceInput { spans, numbers: flow.nums.as_slice(), nodes, scale, mode: self.mode }
+    }
+
+    /// 双方向の値。
+    pub(super) fn bidi_input<'i>(&'i self, flow: &TextFlow<'_>) -> BidiInput<'i> {
+        let rtl = self.spans.get(0).is_some_and(|s| s.rtl);
+        BidiInput {
+            spans: self.bidi.as_slice(),
+            rtl,
+            way: flow.elems.get(0).map_or(BidiWay::Normal, |e| bidi_way(flow, e)),
         }
     }
 
@@ -522,6 +545,40 @@ impl TextRows<'_> {
             (s.adjust, s.adjust_from_font) = (value, false);
         }
     }
+}
+
+/// 要素の `unicode-bidi`（箱のない要素では効かない）。
+pub(super) fn bidi_way(flow: &TextFlow<'_>, e: &FlowElem) -> BidiWay {
+    if e.boxless != 0 {
+        BidiWay::Normal
+    } else {
+        flow.values.get(e.values as usize).map_or(BidiWay::Normal, |v| BidiWay::of(v.bidi))
+    }
+}
+
+/// `unicode-bidi` の付いた、`text` の中の要素（行きがけの順）。
+fn bidi_spans<'b>(budget: &'b Budget<'b>, flow: &TextFlow<'_>) -> Result<MVec<'b, BidiSpan>, Error> {
+    let elems = flow.elems.as_slice();
+    let mut out = MVec::new(budget);
+    // 要素ごとの、自分か、それを含むいちばん近い [`BidiSpan`]。初めの 1 つが出るまでは作らない
+    let mut near: MVec<'_, u32> = MVec::new(budget);
+    for (i, e) in elems.iter().enumerate().skip(1) {
+        budget.spend(cost::OP_STEP)?;
+        let way = bidi_way(flow, e);
+        if way == BidiWay::Normal && out.is_empty() {
+            continue;
+        }
+        near.resize_to(i, NO_PARENT)?;
+        let parent = near.get(e.parent as usize).copied().unwrap_or(NO_PARENT);
+        if way == BidiWay::Normal {
+            near.push(parent)?;
+            continue;
+        }
+        near.push(index_of(budget, out.len())?)?;
+        let rtl = flow.values.get(e.values as usize).is_some_and(|v| v.rtl != 0);
+        out.push(BidiSpan { from: e.from, to: e.to, parent, way, rtl, pad: [0; 2] })?;
+    }
+    Ok(out)
 }
 
 /// 要素 1 つの位置の指定。
@@ -546,7 +603,8 @@ fn place_span(e: &FlowElem, v: Option<&TextValues>) -> PlaceSpan {
             Some(v) if v.space == WS_PRESERVE => KeptSpaces::Pre,
             _ => KeptSpaces::None,
         },
-        pad: [0; 5],
+        rtl: v.is_some_and(|v| v.rtl != 0),
+        pad: [0; 4],
     }
 }
 

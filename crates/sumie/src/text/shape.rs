@@ -22,11 +22,11 @@ mod ways;
 mod wish;
 
 use super::aat::{self, DELETED, classed};
-use super::arabic::{JoinForm, copies_form, join_forms, takes_joins};
+use super::arabic::{JoinForm, copies_form, join_forms, takes_joins, turned_forms};
 use super::book::{StyleBook, StyleNumbers};
 use super::buffer::{Glyph, GlyphBuffer, GlyphPos, HIDDEN, IGNORABLE, WIDE, ZWJ, ZWNJ, reversed};
 use super::caps::CapsWay;
-use super::input::{CapsVariant, FeatureValue, SpacingTrim, TextInput, TextRange, TextStyle, single};
+use super::input::{CapsVariant, FeatureValue, Seam, SpacingTrim, TextChar, TextInput, TextRange, TextStyle, single};
 use super::item::{CapsQuery, TextItem, TextItems, WholeItem, synth_marks};
 use super::lang::LangTags;
 use super::normalize::{NormChar, Normalizer, Ways, norm_flags};
@@ -34,8 +34,8 @@ use super::ot::gdef::{Combining, MARK, MULTIPLIED};
 use super::ot::gpos::{self, MarkWidths, Order};
 use super::ot::plan::{Ask, FeatureRange, FontFeature, Plan, Side, VALUE_BITS};
 use super::ot::{Layout, gsub};
-use super::script::{ScriptTags, font_scripts};
-use super::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
+use super::script::{ScriptTags, font_scripts, turns};
+use super::shaped::{RunGlyph, RunStance, ShapedRun, ShapedText, glyph_flags, marks};
 use super::space::{self, EM_PARTS, StandIn, stand_in};
 use super::steps::{Steps, glyph_limit};
 use super::trim::{Ink, PunctShapes, locl_script, trimmed};
@@ -185,7 +185,9 @@ struct RunWay<'a, 'x> {
     ways: ScriptWays,
     /// 位置の 1 段目
     first: FirstWay,
-    /// 右から左に組むか（文字の種類の本来の向き。区切りの向きが逆なら、字の並びを裏返してから渡す）
+    /// 区切りの向きが右から左か：できた並びで、まとまりの番号が下がる
+    rtl: bool,
+    /// 右から左に組むか。字の並びを裏返した区切り（[`turns`]）では、区切りの向きと逆
     backward: bool,
     /// 書体が、略の印（U+070F）を語の上の線に伸ばす（`stch`）。線は描かないので（既知の差。ADR-261）、`stch` で分けた字形は、位置が決まったあとで
     /// 送りを 0 にして、描かない：線はほかの字の位置を変えない（`hb-shape` 15.2.0）
@@ -211,6 +213,11 @@ struct ItemRun<'x> {
     keep: TextRange,
     /// 区切りの向きが右から左
     rtl: bool,
+}
+
+/// 区切りの向きが右から左か（区切りの中の段の偶奇は、どの字も同じ。[`TextChar::begins`]）。
+fn runs_backward(input: &TextInput<'_>, item: &TextItem) -> bool {
+    item.chars.of(input.chars).first().is_some_and(TextChar::backward)
 }
 
 /// 組む字の範囲と、出力に残すもとの字の範囲。
@@ -313,8 +320,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let keeps = self.settle_borders(docs, input, &mut items, coords.as_slice())?;
         let trims = self.trims(docs, input, &items, coords.as_slice())?;
         for ((item, &at), &keep) in items.items.as_slice().iter().zip(coords.as_slice()).zip(keeps.as_slice()) {
-            // 右から左の区切りは、まだ来ない（単位 Y）
-            let run = ItemRun { item, coords: at, keep, rtl: false };
+            let run = ItemRun { item, coords: at, keep, rtl: runs_backward(input, item) };
             self.shape_item(docs, input, &items, run, trims.as_slice(), &mut out)?;
         }
         Ok(out)
@@ -508,7 +514,12 @@ impl<'a, 'b> Shaper<'a, 'b> {
     /// `room.norm` の字ごとに当てる形（[`wish::ranged_features`]）を `room.forms` に入れる（どれも要らなければ空）。
     ///
     /// 形は、正規化の前の字の並びで決めて、もとの字の番号で写す（[`join_forms`]）。分けて出た記号には付けない。
-    fn char_forms(&mut self, input: &TextInput<'_>, item: &TextItem, ways: FeatureWays) -> Result<(), Error> {
+    fn char_forms(
+        &mut self,
+        input: &TextInput<'_>,
+        item: &TextItem,
+        (ways, turned): (FeatureWays, bool),
+    ) -> Result<(), Error> {
         let Shaper { budget, room, normalizer, .. } = self;
         let budget = *budget;
         room.forms.clear();
@@ -525,7 +536,12 @@ impl<'a, 'b> Shaper<'a, 'b> {
         }
         if joins && range.from < range.to {
             let selectors = item.script.tag() == *b"Mong";
-            join_forms(budget, input.chars, range, |c| (c.c, c.placed), selectors, &mut room.joined)?;
+            let read = |c: &TextChar| (c.c, c.placed || c.seam == Seam::Joining);
+            if turned {
+                turned_forms(budget, input.chars, range, read, selectors, &mut room.joined)?;
+            } else {
+                join_forms(budget, input.chars, range, read, selectors, &mut room.joined)?;
+            }
         }
         for n in room.norm.as_slice() {
             budget.spend(cost::SHAPE_CHAR)?;
@@ -601,12 +617,14 @@ impl<'a, 'b> Shaper<'a, 'b> {
             joins = Joins::Clustered { joined: false, split: item.script.tag() != *b"Tfng" };
         }
         let features = FeatureWays { rtl, joins };
+        // 向きが文字の種類の本来の向きと逆なら、字の並びを裏返して、本来の向きで組む。裏返すのはここだけ
+        let turned = turns(budget, item.script, rtl, item.chars.of(input.chars), |c| c.c)?;
         self.room.norm.clear();
         let plain_script = chosen == Some(Tag(*b"DFLT"));
         let ways = Ways { aat: parts.morx.is_some(), thai: parts.thai, rtl, plain_script, attaches };
         // 隣のまとまりの字の数は、番号が `item.chars` の外かで見分けるので使わない
-        let _ = items.normalize(input, item, ways, &mut self.normalizer, &mut self.room.norm)?;
-        self.char_forms(input, item, features)?;
+        let _ = items.normalize(input, item, (ways, turned), &mut self.normalizer, &mut self.room.norm)?;
+        self.char_forms(input, item, (features, turned))?;
 
         let upem = parts.face.record().upem;
         let (mut fine, mut spaced) = (false, false);
@@ -637,8 +655,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
             lang: input.lang(style),
             ways: script_ways(item.script, chosen),
             first: parts.first(gpos),
-            // 裏返す区切りは、組まずに断っている（[`turns`](super::script::turns)）
-            backward: rtl,
+            rtl,
+            backward: rtl != turned,
             hides_line,
             kern,
             fine: if fine { EM_PARTS } else { 1 },
@@ -664,8 +682,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let each = if item.single { 1 } else { len.max(1) };
         let mut done = 0usize;
         let mut tracks = 0u32;
-        // 右から左の字のある区切りは、描かずに断る（M6）
-        while done < len && found & marks::LATER_BIDI == 0 {
+        while done < len {
             let next = done.saturating_add(each).min(len);
             // 右から左では、終わりの字から（見える順）
             let (from, to) =
@@ -677,11 +694,11 @@ impl<'a, 'b> Shaper<'a, 'b> {
         // 並びの頭の字の字形がなければ（書体が消した字・大文字にすると落ちる印）、そのまとまりは次の字形に移す
         let head = keep.from.max(item.chars.from);
         let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
-        let first = if way.backward { rest.last() } else { rest.first() };
+        let first = if way.rtl { rest.last() } else { rest.first() };
         if let Some(first) = first.map(|g| g.cluster).filter(|&c| c > head) {
             for k in 0..rest.len() {
                 budget.spend(1)?;
-                let k = if way.backward { rest.len().saturating_sub(k).saturating_sub(1) } else { k };
+                let k = if way.rtl { rest.len().saturating_sub(k).saturating_sub(1) } else { k };
                 let Some(g) = rest.get_mut(k) else { break };
                 if g.cluster != first {
                     break;
@@ -710,7 +727,8 @@ impl<'a, 'b> Shaper<'a, 'b> {
             style: first.map_or(item.style, |c| c.style),
             marks: found,
             em: u32::from(upem).saturating_mul(way.fine.unsigned_abs()),
-            pad: 0,
+            stance: RunStance::Flat,
+            pad: [0; 3],
             scale,
             track: track * f64::from(way.fine),
         })
@@ -1021,7 +1039,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 let k = usize::try_from(g.source).ok().and_then(|k| room.norm.get(k));
                 (!way.parts.removes(g)).then(|| k.map_or(0, |n| props(n.c).ccc()))
             };
-            place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull, backward), class, |id| {
+            place::set_marks(budget, glyphs, pos.as_mut_slice(), (gap, pull, [backward, way.rtl]), class, |id| {
                 boxes.box_at(budget, (variations, advances), &way.parts, (way.no, way.coords, way.synth), id)
             })?
         } else {
@@ -1058,7 +1076,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             extra: extra.as_slice(),
             owns: owns.as_slice(),
             hides_line: way.hides_line,
-            backward,
+            falls: way.rtl,
         };
         done.write(budget, room.norm.as_slice(), way.fine, part.keep, tracks, out)?;
         Ok(if capped { marks::CAPPED } else { 0 })
@@ -1466,13 +1484,13 @@ struct Placed<'x, 'a> {
     owns: &'x [i32],
     /// [`RunWay::hides_line`]
     hides_line: bool,
-    /// 見える順（右から左）に並ぶ
-    backward: bool,
+    /// まとまりの番号が、並びの順に下がる（区切りの向きが右から左）
+    falls: bool,
 }
 
 impl Placed<'_, '_> {
-    /// 残す字形を `out` に書く。送りとずれは `fine` 倍し、結ばれた字形は、間の端数と `trak` の分だけ元へ戻す。右から左では、続けて消した字形の
-    /// まとまりを、左に残る字形へ移す（左から右では、番号の順で前の字形のまとまりに入る。並びの頭の字のものは、呼び手が移す）。
+    /// 残す字形を `out` に書く。送りとずれは `fine` 倍し、結ばれた字形は、間の端数と `trak` の分だけ元へ戻す。番号の下がる並びでは、続けて消した
+    /// 字形のまとまりを、左に残る字形へ移す（番号の上がる並びでは、番号の順で前の字形のまとまりに入る。並びの頭の字のものは、呼び手が移す）。
     fn write(
         &self,
         budget: &Budget<'_>,
@@ -1494,7 +1512,7 @@ impl Placed<'_, '_> {
             }
         }
         let rows = self.glyphs.iter().zip(self.pos).zip(self.extra.iter().zip(self.owns));
-        // 続けて消した字形のうち、次の字形と違うまとまりの、いちばん小さいもの（右から左）
+        // 続けて消した字形のうち、次の字形と違うまとまりの、いちばん小さいもの（番号の下がる並び）
         let (start, mut lost) = (out.len(), None::<u32>);
         for (k, ((g, p), (&extra, &own))) in rows.enumerate() {
             budget.spend(cost::SHAPE_CHAR)?;
@@ -1503,7 +1521,7 @@ impl Placed<'_, '_> {
             }
             if self.parts.removes(g) {
                 let next = self.glyphs.get(k.saturating_add(1));
-                if self.backward && next.is_none_or(|n| n.cluster != g.cluster) {
+                if self.falls && next.is_none_or(|n| n.cluster != g.cluster) {
                     lost = Some(lost.map_or(g.cluster, |c| c.min(g.cluster)));
                 }
                 continue;

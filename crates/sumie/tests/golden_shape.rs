@@ -268,8 +268,11 @@ struct Span {
     synthesis: [bool; 3],
     placed: Vec<u32>,
     apart: Vec<u32>,
+    turned: Vec<u32>,
+    /// `x` の付いた番号は、つながりの形も切れる境
+    seams: Vec<(u32, bool)>,
     values: ItemValues,
-    /// 文を 1 つの区切りとして、文字の種類と向きを決めて組む（右から左は、まだ `text` の中では組まないので、照らしの口で組む）。あれば、
+    /// 文を 1 つの区切りとして、文字の種類と向きを決めて組む。あれば、
     /// ほかの鍵は `features`・`before`・`after`・`text` だけを読み、書体は初めの 1 つ
     whole: Option<([u8; 4], bool)>,
     /// `whole` の区切りの、前と後ろの字（つなぎの形が見る）
@@ -315,6 +318,11 @@ fn span(text: &str) -> Span {
             }
             "placed" => s.placed = places(),
             "apart" => s.apart = places(),
+            "turned" => s.turned = places(),
+            "seams" => {
+                let one = |k: &str| (k.trim_end_matches('x').parse().unwrap(), k.ends_with('x'));
+                s.seams = v.split(' ').map(one).collect();
+            }
             "size" => s.values.size = n(),
             "variants" => s.values.variants = v.parse().unwrap(),
             "kerning" => s.values.kerning = v.parse().unwrap(),
@@ -376,6 +384,8 @@ fn shaped(
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            turned: &s.turned,
+            seams: &s.seams,
             values: s.values,
         })
         .collect();
@@ -804,8 +814,63 @@ fn cases_of_many_fonts(add: Add<'_>) {
     // 絵の書体は 1 字ずつ・M6 で描くもの・並べ替えの要る文字
     let sbix = &["resvg/CFF-and-SBIX.otf", SANS];
     add("sbix/letters", sbix, "", &[("font=CFF Outlines and SBIX,Noto Sans", "ABAB fi")]);
-    add("later/arabic", &["resvg/Amiri-Regular.ttf"], "", &[("font=Amiri", "abc \u{633}\u{644}\u{627}\u{645} x")]);
-    add("later/hebrew", &[SANS], "", &[("font=Noto Sans", "a \u{5e9}\u{5dc} b")]);
+    // 右から左の区切り・逆の向き・`unicode-bidi` の付いた要素の境
+    add(
+        "bidi/arabic",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;turned=4 8", "abc \u{633}\u{644}\u{627}\u{645} x")],
+    );
+    add("bidi/hebrew", &[SANS], "", &[("font=Noto Sans;turned=2 4", "a \u{5e9}\u{5dc} b")]);
+    add(
+        "bidi/numbers",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;turned=0 4 7", "\u{633}\u{639}\u{631} 125 \u{631}\u{64a}\u{627}\u{644}")],
+    );
+    add(
+        "bidi/brackets",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;turned=0", "(\u{633}\u{644}\u{627}\u{645}) \u{ab}\u{644}\u{627}\u{bb} [\u{628}]")],
+    );
+    add(
+        "bidi/marks",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[(
+            "font=Amiri;turned=0",
+            "\u{628}\u{650}\u{633}\u{652}\u{645}\u{650} \u{671}\u{644}\u{644}\u{64e}\u{651}\u{647}\u{650} \u{644}\u{64e}\u{627}",
+        )],
+    );
+    add(
+        "bidi/spaced",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;turned=0;letter-spacing=3", "\u{633}\u{644}\u{627}\u{645} \u{644}\u{627}")],
+    );
+    add("bidi/against-latin", &[SANS], "", &[("font=Noto Sans;turned=0;seams=0", "AV (fi) \u{e9} 1\u{2044}2")]);
+    add(
+        "bidi/against-arabic",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;seams=0", "\u{633}\u{644}\u{627}\u{645} \u{644}\u{627} \u{661}\u{662}")],
+    );
+    add(
+        "bidi/against-aat",
+        &["aat/SumieTestAATLater-Regular.ttf"],
+        "",
+        &[("font=Sumie Test AAT Later;turned=0;seams=0", "AVo office kiki")],
+    );
+    add("bidi/against-caps", &[SANS], "", &[("font=Noto Sans;caps=1;turned=0;seams=0", "Abc dE")]);
+    add("bidi/seams", &[SANS], "", &[("font=Noto Sans;seams=1 4x", "AVAV fi AV")]);
+    add(
+        "bidi/seams-joining",
+        &["resvg/Amiri-Regular.ttf"],
+        "",
+        &[("font=Amiri;turned=0;seams=2 7x", "\u{633}\u{644}\u{627}\u{645} \u{633}\u{644}\u{627}\u{645}")],
+    );
+    add("bidi/directed-digits", &[SANS], "", &[("font=Noto Sans;seams=2", "1234")]);
     let complex = "resvg/NotoSansDevanagari-Regular.ttf";
     add("complex/devanagari", &[complex], "", &[("font=Noto Sans Devanagari", "क\u{94d}ष\u{93f} न\u{947}")]);
     let complex = "resvg/NotoSansMalayalam-Regular.ttf";

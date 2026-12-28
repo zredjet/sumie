@@ -81,6 +81,8 @@ struct Stack {
     size: GlyphBox,
     /// 右から左に組むか
     rtl: bool,
+    /// 区切りの向きが右から左か（字の並びを裏返した区切りでは、`rtl` と逆）
+    falls: bool,
     /// 基の字形の原点（ずれる前）から、いまの字形の原点まで
     pen: i32,
     /// 前に置いた記号のクラスの置き場と、合字の部分
@@ -90,7 +92,7 @@ struct Stack {
 }
 
 /// 記号を置く。`gap` は積む間、`pull` は、箱の読めない基の後ろの記号を、0 にした送りの分だけ左へずらすか、`class` は字形のもとの字の結合の
-/// クラス（消した字形なら `None`）、`rtl` は右から左に組むか（並びは見える順：記号は基の前）、`size` は字形の箱（読めなければ `None`。基がそうなら、後ろの記号を置かない。記号がそうなら、基の原点に置く）。
+/// クラス（消した字形なら `None`）、`rtl` は右から左に組むか（並びは見える順：記号は基の前）、`falls` は区切りの向きが右から左か、`size` は字形の箱（読めなければ `None`。基がそうなら、後ろの記号を置かない。記号がそうなら、基の原点に置く）。
 /// 送りは、カーニングと見えない字の分まで決まっていること。
 ///
 /// 返すのは、字形ごとの、置いた先の字形の番号（置かなければ自分。1 つも置かなければ空。[`super::Placed`] の `roots`）。
@@ -98,7 +100,7 @@ pub(super) fn set_marks<'b>(
     budget: &'b Budget<'b>,
     glyphs: &[Glyph],
     pos: &mut [GlyphPos],
-    (gap, pull, rtl): (i32, bool, bool),
+    (gap, pull, [rtl, falls]): (i32, bool, [bool; 2]),
     class: impl Fn(&Glyph) -> Option<u8>,
     mut size: impl FnMut(GlyphId) -> Result<Option<GlyphBox>, Error>,
 ) -> Result<MVec<'b, u32>, Error> {
@@ -136,6 +138,7 @@ pub(super) fn set_marks<'b>(
                 glyph: *g,
                 size,
                 rtl,
+                falls,
                 pen: 0,
                 last: None,
                 top: size.top,
@@ -196,8 +199,8 @@ impl Stack {
         let share = |n: i32| n.checked_div(i32::from(parts)).unwrap_or(0);
         let (from, width) = match part.checked_sub(1) {
             Some(before) => {
-                // 右から左では、1 つ目の部分がいちばん右
-                let before = if self.rtl { parts.saturating_sub(part) } else { before };
+                // 向きが右から左の区切りでは、1 つ目の部分がいちばん右（字の並びを裏返したかには依らない。`hb-shape` 15.2.0）
+                let before = if self.falls { parts.saturating_sub(part) } else { before };
                 (share(whole.saturating_mul(before.into())), share(whole))
             }
             None => (0, whole),

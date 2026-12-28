@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" font-family="Amiri, 'Sumie Test Hebrew', 'Noto Sans'" font-size="30">
+<rect width="640" height="420" fill="#fff"/>
+<path d="M20 0V420M320 0V420M620 0V420" stroke="#ccc"/>
+<text x="20" y="45">السلام عليكم</text>
+<text x="620" y="45" direction="rtl">مرحبا بالعالم 2026!</text>
+<text x="320" y="95" text-anchor="middle" fill="#06c">SVG هو تنسيق للرسوم (1.1)</text>
+<text x="620" y="145" direction="rtl">نص مع <tspan fill="#c30">Latin 12</tspan> في الوسط</text>
+<text x="620" y="195" direction="rtl" text-decoration="underline">تحته خط</text>
+<text x="20" y="195" direction="rtl" text-anchor="end">אבל שלב</text>
+<text x="20" y="245">abc <tspan direction="rtl" unicode-bidi="bidi-override" fill="#080">abc 123</tspan> abc</text>
+<text x="620" y="245" direction="rtl">שלב abc אבל</text>
+<text x="620" y="295" direction="rtl" textLength="280">طول النص</text>
+<text x="20" y="295" style="letter-spacing:4px">אבל שלב</text>
+<text y="345" direction="rtl"><tspan x="620">سطر أول</tspan><tspan x="620" dy="45">سطر ثان, 3%</tspan></text>
+<text x="20" y="345" rotate="15">אבל abc</text>
+</svg>

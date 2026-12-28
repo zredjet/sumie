@@ -1,7 +1,7 @@
 //! 組版の入力：`text` 要素 1 つ分の字の並びと、字ごとの値。木も計算した値（`style`）も知らない抽象の並びで、T が S の値を写して作る。
 //!
 //! - 並びは `text` 要素の全体を 1 度に渡す。約物の詰めと続けて組む範囲は、`tspan` の境をまたぐ（Chrome と同じ）。続けて組む範囲は、
-//!   [`TextChar::placed`] か [`TextChar::apart`] の字の前で切れる（約物の詰めは、`apart` ではまたぐ）
+//!   [`TextChar::begins`] の字の前で切れる（約物の詰めが切れるのは、`placed` と `seam` だけ）
 //! - 値の組（[`TextStyle`]）は平らな表に置き、字は番号で指す。長さの決まらない値（書体の名前・言語の札・軸・feature）は、共有の
 //!   置き場（[`TextInput`] の並び）の範囲で持つ（借りた並びは `mem` の入れ物に入らない）
 //! - 組版を分けるかは、値の組の番号でなく中身で決める（[`StyleNumbers::alike`](super::book::StyleNumbers::alike)）。色だけが違う `tspan` の
@@ -53,10 +53,76 @@ pub(crate) struct TextChar {
     /// - 空白を残す書き方（`xml:space="preserve"`、`white-space` の `pre`・`pre-wrap`・`break-spaces`）の、節の途中の U+200C。ただし、
     ///   その節のそれより前に [`TextChar::placed`] の字があれば切れない（節の頭の字と、U+200C のすぐ後ろの字は数えない）
     pub(crate) apart: bool,
-    pub(crate) pad: [u8; 2],
+    /// 双方向の段（0〜126）。右から左かは奇数かで見る：左から右の字だけでも、`unicode-bidi` の付いた要素の中などでは 2 になる。右から左の字も、
+    /// 字で書いた双方向の制御の字（LRE・LRO・LRI・FSI など）も、`direction: rtl` も `unicode-bidi` もない `text` では、どの字も 0
+    pub(crate) level: u8,
+    /// `unicode-bidi` の付いた要素の境（この字の前。いくつもあれば、強い方の [`Seam::Joining`]）
+    pub(crate) seam: Seam,
 }
 
 impl Plain for TextChar {}
+
+impl TextChar {
+    /// 印のない、左から右の字。
+    pub(crate) fn new(c: char, style: u32) -> TextChar {
+        TextChar { c, style, placed: false, apart: false, level: 0, seam: Seam::None }
+    }
+
+    /// 段が右から左か。
+    pub(crate) fn backward(&self) -> bool {
+        self.level & 1 != 0
+    }
+
+    /// 前の字 `before` と続けて組まないか（値の組と文字の種類の違いは、ここでは見ない）：[`TextChar::placed`]・[`TextChar::apart`]・
+    /// [`TextChar::seam`] の字の前と、段の偶奇の変わり目。どれでも、まとまりも切れる。偶奇の同じ段（0 と 2）は続けて組む（Chrome 159）。
+    pub(crate) fn begins(&self, before: Option<&TextChar>) -> bool {
+        let turns = before.is_some_and(|b| b.backward() != self.backward());
+        self.placed || self.apart || self.seam != Seam::None || turns
+    }
+}
+
+/// `unicode-bidi` が `normal` でない、箱のある要素の始まりか終わりが、字の前にあるか（空の要素も数える。Chrome 159 の実測）。どちらでも、組みと
+/// 約物の詰めが切れ、まとまりも切れる。[`TextChar::apart`] の境では、詰めは続く。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seam {
+    None = 0,
+    /// `embed`・`bidi-override`：アラビア文字のつながりの形は、OpenType の書体なら境をまたぐ
+    Shaping = 1,
+    /// `isolate`・`isolate-override`・`plaintext`：つながりの形も切れる
+    Joining = 2,
+}
+
+impl Plain for Seam {}
+
+/// 字の立て方（`writing-mode` は `text` のもの、`text-orientation` は字の要素のもの）。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "M6 の V1（縦書きの組版）が使う")]
+pub(crate) enum Stance {
+    /// 横書き
+    Flat = 0,
+    /// 縦書きの中の、字ごとに決まる向き
+    Mixed = 1,
+    /// 縦書きの中の、どの字も立てる
+    Upright = 2,
+    /// 縦書きの中の、どの字も寝かせる（`text` が `sideways-rl`・`sideways-lr` なら、`text-orientation` に依らずこれ）
+    Sideways = 3,
+}
+
+impl Plain for Stance {}
+
+/// 行の向き（`text` の `writing-mode`。`tspan` に書いたものは効かない）。
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code, reason = "M6 の V2（縦書きの並べ）が使う")]
+pub(crate) enum WritingMode {
+    Horizontal = 0,
+    VerticalRl = 1,
+    VerticalLr = 2,
+    SidewaysRl = 3,
+    SidewaysLr = 4,
+}
 
 /// `font-style` の種類（角度は [`TextStyle::angle`]）。
 #[repr(u8)]
@@ -216,8 +282,7 @@ pub(crate) struct TextStyle {
     pub(crate) synth_weight: bool,
     pub(crate) synth_style: bool,
     pub(crate) synth_caps: bool,
-    /// 縦書きの字の向き（`text::orient` の `FLAT` など。横書きは 0）
-    pub(crate) orient: u8,
+    pub(crate) stance: Stance,
 }
 
 impl Plain for TextStyle {}
@@ -237,6 +302,9 @@ pub(crate) struct TextInput<'a> {
     pub(crate) langs: &'a [u8],
     pub(crate) axes: &'a [AxisValue],
     pub(crate) features: &'a [FeatureValue],
+    /// 双方向の値がある：`text` が `direction: rtl` か上書き（`bidi-override`・`isolate-override`）か、`unicode-bidi` が `normal` でない、箱のある要素が
+    /// 1 つでもある（空でも、文の終わりでも）。数字と記号だけの文を、ラテン文字とみなさない（[`script_runs`](super::script::script_runs)）
+    pub(crate) directed: bool,
 }
 
 impl<'a> TextInput<'a> {
@@ -303,7 +371,7 @@ pub(crate) fn single(n: f64) -> f32 {
 
 /// 値の組の、長さの決まった欄（[`TextStyle::fixed`]）。
 type FixedValues =
-    ([f32; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric, u8), [bool; 5]);
+    ([f32; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric, Stance), [bool; 5]);
 
 impl TextStyle {
     /// 長さの決まった欄の全部（中身が同じかを比べる）。数は f32 に丸める（[`single`]。14 px の `0.1em` と `1.4px` の境では、Chrome 159 は
@@ -320,7 +388,7 @@ impl TextStyle {
             self.rendering,
             self.trim,
             self.adjust_metric,
-            self.orient,
+            self.stance,
         );
         let flags = [self.adjust_from_font, self.optical, self.synth_weight, self.synth_style, self.synth_caps];
         (numbers, kinds, flags)

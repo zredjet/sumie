@@ -54,6 +54,8 @@ fn run(set: &FontSet, case: &ItemCase, cancel: &dyn Cancel) -> (ItemOutcome, Hea
             synthesis: s.synthesis,
             placed: &s.placed,
             apart: &s.apart,
+            turned: &s.turned,
+            seams: &s.seams,
             values: ItemValues::default(),
         })
         .collect();
@@ -112,7 +114,7 @@ fn check_case(what: &str, set: &FontSet, case: &ItemCase) -> ItemOutcome {
 fn items_match_the_plain_reading_1() {
     assert_eq!(
         plain_reading(0x5eed_0a11),
-        ([59_526, 48_314, 23_058, 63_436, 3_412, 1_596, 923, 2_232, 19], 106_941_716)
+        ([59_526, 49_464, 26_038, 63_209, 3_727, 1_548, 911, 2_173, 22], 107_123_988)
     );
 }
 
@@ -120,7 +122,7 @@ fn items_match_the_plain_reading_1() {
 fn items_match_the_plain_reading_2() {
     assert_eq!(
         plain_reading(0x5eed_0a21),
-        ([60_041, 48_545, 23_229, 63_916, 3_296, 1_706, 937, 2_221, 22], 106_907_713)
+        ([60_041, 49_764, 26_197, 63_641, 3_605, 1_681, 917, 2_134, 26], 107_153_570)
     );
 }
 
@@ -128,7 +130,7 @@ fn items_match_the_plain_reading_2() {
 fn items_match_the_plain_reading_3() {
     assert_eq!(
         plain_reading(0x5eed_0a31),
-        ([60_611, 48_856, 23_448, 64_856, 3_421, 1_544, 965, 2_392, 29], 108_186_090)
+        ([60_611, 50_015, 26_452, 64_554, 3_710, 1_503, 927, 2_300, 29], 108_429_566)
     );
 }
 
@@ -471,6 +473,8 @@ fn long_case(unit: &str, n: usize) -> (FontSet, ItemCase) {
         text: unit.chars().cycle().take(n).collect(),
         placed: vec![],
         apart: vec![],
+        turned: vec![],
+        seams: vec![],
     };
     let fonts = [
         char_font("Alpha", "Regular", 400, "aeé\u{301}\u{323}άυΑΥ1 (「).").build(),

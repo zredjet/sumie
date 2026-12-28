@@ -1,20 +1,15 @@
 //! 縦書きの字の向き（`text-orientation`）。字ごとの向き（UAX #50 の Vertical_Orientation）は、おおまかな範囲で決める：漢字・かな・ハングル・
 //! 全角の字は立て、ほかは寝かせる。
 
+use super::input::Stance;
 use super::shaped::marks;
 
-/// 値の組の、字の向き（`TextStyle::orient`）。
-pub(crate) const FLAT: u8 = 0;
-pub(crate) const MIXED: u8 = 1;
-pub(crate) const UPRIGHT: u8 = 2;
-pub(crate) const SIDEWAYS: u8 = 3;
-
 /// 縦書きの向き `orient` で、字 `c` を立てるか（[`marks`] のビット。寝かせるなら 0）。
-pub(crate) fn upright_marks(c: char, orient: u8) -> u32 {
+pub(crate) fn upright_marks(c: char, orient: Stance) -> u32 {
     match orient {
-        UPRIGHT => marks::UPRIGHT,
-        MIXED if turns_without_form(c) => marks::UPRIGHT | marks::NEEDS_FORM,
-        MIXED if stands(c) => marks::UPRIGHT,
+        Stance::Upright => marks::UPRIGHT,
+        Stance::Mixed if turns_without_form(c) => marks::UPRIGHT | marks::NEEDS_FORM,
+        Stance::Mixed if stands(c) => marks::UPRIGHT,
         _ => 0,
     }
 }

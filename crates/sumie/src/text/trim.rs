@@ -7,7 +7,7 @@
 //! 1. 字を 6 つに分ける（[`PunctShapes::classify`]）。決まった字と、書体の字形の墨の箱で決まる字（`、`・`。`・`，`・`．` は 4 字で 1 つ、
 //!    `：` と `；` は 1 字ずつ、`“`・`”`・`‘`・`’` は 4 字で 1 つ）がある
 //! 2. 隣り合う 2 字の分類で決める：全角の開きは、前が開き・全角の閉じ・中点なら詰め、全角の閉じは、後ろが閉じか中点なら詰める。`tspan`・
-//!    `dx`・`rotate` の境はまたぎ、`x`・`y` の付いた字の前では詰めない
+//!    `dx`・`rotate` の境はまたぎ、`x`・`y` の付いた字と、`unicode-bidi` の付いた要素の境（[`TextChar::seam`](super::input::TextChar::seam)）では詰めない
 //! 3. 2 字の分類は、どちらも、詰める字を描く書体で見る（隣の字を別の書体が描いても。書体が隣の字を持たなくても）。`text-spacing-trim` の
 //!    値も、詰める字の側を見る
 //! 4. 値の組が、字の幅を自分で決めていれば（[`OWN_WIDTHS`] の feature か、`font-variant-east-asian` の `proportional-width`）、その組の字は
@@ -16,7 +16,7 @@
 //! どれも Chrome 159 の実測（字ごとの送り。墨の箱は、手で書いた箱の書体で境を読んだ）で、版に入る（determinism.md §8.1）。
 
 use super::book::StyleBook;
-use super::input::{SpacingTrim, TextInput, TextStyle, variants};
+use super::input::{Seam, SpacingTrim, TextInput, TextStyle, variants};
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -263,7 +263,7 @@ pub(crate) fn trimmed<'b>(
         head |= i == 0 && wish == SpacingTrim::TrimStart;
         let own = if asked { Some(shapes(i)?) } else { None };
         let mut trim = false;
-        if let Some((first, first_own)) = before.filter(|_| !c.placed) {
+        if let Some((first, first_own)) = before.filter(|_| !c.placed && c.seam == Seam::None) {
             trim = own.is_some_and(|s| s.classify(c.c) == Punct::WideOpen && s.classify(first).trims_next());
             if first_own.is_some_and(|s| s.classify(first) == Punct::WideClose && s.classify(c.c).trims_before())
                 && let Some(slot) = out.last_mut()

@@ -13,6 +13,7 @@
 //! 制御の字を差し込んだ並び（双方向の段が使うもの）を渡せば、囲みは接続しない字（U+2066〜2069）、埋め込みは飛ばす字（U+202A〜202E）として、どれも合う。
 
 use super::input::TextRange;
+use super::script::turning_heads;
 use crate::budget::Budget;
 use crate::cost;
 use crate::error::Error;
@@ -121,10 +122,7 @@ impl Awaiting {
 ///
 /// - 形は、正規化のあとの字のうち、記号でないものだけに付ける。合成済みの字を分けると、記号も同じ元の字の番号を持つので、番号だけで引くと、
 ///   記号にも `fina` などが付く（モンゴル文字の異体字セレクタだけは、写した形を付ける）
-/// - 向きが文字の種類の本来の向きと逆の区切りでは、組むときと同じく、まとまりごとに裏返した並びを渡す。区切りの外の前後の字は、入れ替えない。
-///   このまとまりは、位置を一緒に受ける続き（[`NormChar::cluster`](super::normalize::NormChar::cluster)）で、U+200C は前の字から、前置きの字（[`Break::Prepend`](crate::unicode::Break::Prepend)。U+0600〜0605・06DD・070F など）は後ろの字から
-///   離れて、自分のまとまりになる（`TextCluster` は離さないので、それで裏返すと、「ب U+0600 ب」の、U+0600 で切れていた字がつながる）。右から左の種類の、文字がなく、十進の数字か地域の印（U+1F1E6〜1F1FF。国旗）の
-///   ある区切り（アラビア文字の文の中の数字など）は、逆でも裏返さない。切れ目の印は字に付いているので、字と一緒に裏返すと、切れる所が動く。切れ目で分けた続きごとに裏返して、印はその続きの頭の字に付け直す
+/// - 向きが文字の種類の本来の向きと逆の、字の並びを裏返して組む区切りでは、代わりに [`turned_forms`] を使う
 pub(crate) fn join_forms<T>(
     budget: &Budget<'_>,
     chars: &[T],
@@ -188,6 +186,77 @@ pub(crate) fn join_forms<T>(
         }
     }
     last.decide(budget, after, out.as_mut_slice())
+}
+
+/// 裏返す並びの字（[`turned_forms`]）。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TurnedChar {
+    c: char,
+    cut: bool,
+    pad: [u8; 3],
+}
+
+impl Plain for TurnedChar {}
+
+/// [`join_forms`] の、字の並びを裏返して組む区切り（[`turns`](super::script::turns)）：隣の字は、裏返した並びで見る。区切りの外の前後の字は入れ替えない。
+/// `out` の順は、もとの字の順。
+///
+/// 裏返す単位は [`Followers`](super::script::Followers) で、字のまとまり（`TextCluster`）ではない：まとまりは前置きの字（U+0600 など）を後ろの字から離さないので、
+/// それで裏返すと、「ب U+0600 ب」の、U+0600 で切れていた字がつながる。区切りの頭の切れ目は、裏返した並びの頭に付け直す（区切りの途中に切れ目はない）。
+pub(crate) fn turned_forms<T>(
+    budget: &Budget<'_>,
+    chars: &[T],
+    range: TextRange,
+    read: impl Fn(&T) -> (char, bool),
+    selectors: bool,
+    out: &mut MVec<'_, JoinForm>,
+) -> Result<(), Error> {
+    out.clear();
+    let own = range.of(chars);
+    let (Ok(from), Ok(to)) = (usize::try_from(range.from), usize::try_from(range.to)) else { return Ok(()) };
+    let mut heads: MVec<'_, u32> = MVec::new(budget);
+    turning_heads(budget, own, |c| read(c).0, &mut heads)?;
+    let row = |c: &T, cut: Option<bool>| {
+        let (c, own) = read(c);
+        TurnedChar { c, cut: cut.unwrap_or(own), pad: [0; 3] }
+    };
+    let mut line: MVec<'_, TurnedChar> = MVec::new(budget);
+    // 裏返した並びの順の、もとの字の番号
+    let mut order: MVec<'_, u32> = MVec::with_capacity(budget, own.len())?;
+    let before = from.saturating_sub(JOIN_REACH);
+    for c in chars.get(before..from).unwrap_or(&[]) {
+        line.push(row(c, None))?;
+    }
+    let base = line.len();
+    let mut end = own.len();
+    let head_cut = own.first().is_some_and(|c| read(c).1);
+    for &head in heads.as_slice().iter().rev() {
+        let head = usize::try_from(head).unwrap_or(0);
+        for (k, c) in (head..).zip(own.get(head..end).unwrap_or(&[])) {
+            budget.spend(cost::JOIN_CHAR)?;
+            line.push(row(c, Some(head_cut && line.len() == base)))?;
+            order.push(u32::try_from(k).map_err(|_| budget.too_large())?)?;
+        }
+        end = head;
+    }
+    let turned = TextRange {
+        from: u32::try_from(base).map_err(|_| budget.too_large())?,
+        to: u32::try_from(line.len()).map_err(|_| budget.too_large())?,
+    };
+    for c in chars.get(to..).unwrap_or(&[]).iter().take(JOIN_REACH) {
+        line.push(row(c, None))?;
+    }
+    let mut found: MVec<'_, JoinForm> = MVec::new(budget);
+    join_forms(budget, line.as_slice(), turned, |c| (c.c, c.cut), selectors, &mut found)?;
+    out.resize_to(own.len(), JoinForm::Unjoined)?;
+    for (&k, &form) in order.as_slice().iter().zip(found.as_slice()) {
+        budget.spend(1)?;
+        if let Some(slot) = usize::try_from(k).ok().and_then(|k| out.get_mut(k)) {
+            *slot = form;
+        }
+    }
+    Ok(())
 }
 
 /// モンゴル文字の異体字セレクタ（すぐ前の字の形を写すもの）。

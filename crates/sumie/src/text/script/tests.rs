@@ -22,7 +22,7 @@ fn budget(work: u64) -> Budget<'static> {
 fn runs(text: &str) -> String {
     let b = budget(1 << 40);
     let mut out = MVec::new(&b);
-    script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
+    script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, (|_| false, false), &mut out).unwrap();
     let mut from = 0;
     let mut parts = Vec::new();
     for r in out.as_slice() {
@@ -327,7 +327,7 @@ fn moved_digits_have_no_script() {
         let b = budget(1 << 40);
         let chars: Vec<_> = text.chars().enumerate().map(|(k, c)| (c, moved.contains(&k))).collect();
         let mut out = MVec::new(&b);
-        script_runs(&b, &chars, |c| c.0, |c| c.1, &mut out).unwrap();
+        script_runs(&b, &chars, |c| c.0, (|c| c.1, false), &mut out).unwrap();
         let tag = |r: &ScriptRun| font_scripts(r.script).as_slice()[0].0;
         out.as_slice().iter().map(|r| format!("{}:{}", tag(r).escape_ascii(), r.end)).collect::<Vec<_>>().join(" ")
     };
@@ -347,7 +347,8 @@ fn work_is_linear_and_paid() {
         let work = |n: usize| {
             let b = budget(1 << 40);
             let mut out = MVec::new(&b);
-            script_runs(&b, &unit.chars().cycle().take(n).collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
+            script_runs(&b, &unit.chars().cycle().take(n).collect::<Vec<_>>(), |&c| c, (|_| false, false), &mut out)
+                .unwrap();
             assert!(b.max_spend() < CANCEL_INTERVAL);
             b.work()
         };
@@ -358,7 +359,7 @@ fn work_is_linear_and_paid() {
     // 上限で断る
     let b = budget(100);
     let mut out = MVec::new(&b);
-    assert!(script_runs(&b, &['漢'; 1000], |&c| c, |_| false, &mut out).is_err());
+    assert!(script_runs(&b, &['漢'; 1000], |&c| c, (|_| false, false), &mut out).is_err());
 }
 
 /// 括弧の対が、双方向の計算と鏡の字に使う表（`unicode` の生成した表）と合う。自分の種類を持つ 3 組は、こちらでは対にしない。
@@ -404,7 +405,7 @@ fn work_of_small_texts() {
     let got = ["abc", "漢", "漢A", "(漢)", "A(漢)", "漢))))", "、。", "\u{965}"].map(|text| {
         let b = budget(1 << 40);
         let mut out = MVec::new(&b);
-        script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, |_| false, &mut out).unwrap();
+        script_runs(&b, &text.chars().collect::<Vec<_>>(), |&c| c, (|_| false, false), &mut out).unwrap();
         b.work()
     });
     assert_eq!(got, [81, 185, 306, 321, 607, 585, 269, 209]);

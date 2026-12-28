@@ -1153,7 +1153,7 @@ fn report_warns_once_per_element() {
     data[cff] = 9;
     assert_eq!(warned(&with(&data), letter), (vec![(WarningKind::BrokenGlyph, true)], vec![]));
     // 断る `text`（使われない型紙の中）の書体と字は載せない
-    let later = "<pattern id='p' width='9' height='9'><text>\u{5d0}\u{e000}a</text></pattern><rect width='0' height='9' fill='url(#p)'/>";
+    let later = "<pattern id='p' width='9' height='9'><text writing-mode='sideways-lr'>\u{e000}a</text></pattern><rect width='0' height='9' fill='url(#p)'/>";
     let t = tree(later);
     assert!(t.report().fonts().is_empty() && t.report().missing_chars().is_empty());
 }
@@ -1319,7 +1319,7 @@ fn a_document_is_the_sum_of_its_texts() {
         Some((nodes, missing, faces, t.report().warnings().count()))
     };
     let alone: Vec<_> = parts.iter().map(|p| look(&p.replace('X', "\u{e000}"))).collect();
-    assert_eq!(alone.iter().filter(|a| a.is_none()).count(), 1, "右から左の字だけ、まだ描かない");
+    assert!(alone.iter().all(Option::is_some));
     for _ in 0..120 {
         let picks: Vec<usize> = (0..2 + rng.below(4)).map(|_| rng.below(parts.len() as u64) as usize).collect();
         let body: String = picks.iter().map(|&k| parts[k].replace('X', "\u{e000}")).collect();
@@ -1546,8 +1546,7 @@ fn the_estimate_refuses_before_building() {
         r => r.map(|_| None).unwrap(),
     };
     assert_eq!(refused(vertical), Some(Feature::NotYet(Later::VerticalText)));
-    assert_eq!(refused("<text>&#x5d0;</text>"), Some(Feature::NotYet(Later::Direction)));
-    assert_eq!(refused("<text direction='rtl'>a</text>"), Some(Feature::NotYet(Later::Direction)));
+    assert_eq!(refused("<text direction='rtl'>&#x5d0;a</text>"), None);
     // 型紙の中のものは、使われるかがわからないので断らない（使われれば木を作る段が断る）
     let pattern = format!("<pattern id='p' width='9' height='9'>{vertical}</pattern>");
     assert_eq!(refused(&format!("{pattern}<rect width='9' height='9' fill='url(#p)'/>")), None);

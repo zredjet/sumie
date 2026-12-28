@@ -307,7 +307,7 @@ fn leaves_prefix(before: Option<&CasedChar>, c: char, aat: bool) -> bool {
 }
 
 /// タイ文字の「ำ」とラオ文字の U+0EB3 の、分けた 2 字（上の輪と「า」）。
-fn am_parts(c: char) -> Option<(char, char)> {
+pub(super) fn am_parts(c: char) -> Option<(char, char)> {
     match c {
         '\u{e33}' => Some(('\u{e4d}', '\u{e32}')),
         '\u{eb3}' => Some(('\u{ecd}', '\u{eb2}')),
@@ -600,6 +600,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         while let [t, rest @ ..] = chars.get(from..).unwrap_or(&[]) {
             self.budget.spend(cost::NORM_CHAR)?;
             let toned = core::mem::replace(&mut self.toned, false);
+            // 裏返した並びの、頭の記号だった字（[`TextItems`](super::item::TextItems) の `put_turned`）
+            self.cluster = self.cluster.min(t.source);
             if from == 0 || !props(t.c).category().is_mark() {
                 // 前のまとまりの番号を続ける記号は、前の字に付いた記号と同じに分ける
                 let joined = from == 0 && self.cluster != t.source && props(t.c).category().is_mark();
@@ -751,6 +753,9 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         // 音節の字と終声の 2 字は、1 字にできなければ、書体が音節の字も字母も持つときだけ、声点の前の 1 音節とみる
         let apart = syllable && used == 2 && whole.is_none() && !(split && self.held(t.c)?.is_some());
         self.toned = !apart;
+        if !apart {
+            self.lower_cluster(rest, used);
+        }
         let taken = used.saturating_add(if apart { 0 } else { self.tone(rest, used)? });
         if let Some(c) = whole {
             self.jamo(c, t.source)?;
@@ -789,6 +794,7 @@ impl<'a, 'b> Normalizer<'a, 'b> {
         self.budget.spend(cost::NORM_CHAR)?;
         let used: usize = if last.is_some() { 3 } else { 2 };
         self.toned = true;
+        self.lower_cluster(rest, used);
         let taken = used.saturating_add(self.tone(rest, used)?);
         self.jamo(t.c, t.source)?;
         self.jamo(v.c, v.source)?;
@@ -796,6 +802,14 @@ impl<'a, 'b> Normalizer<'a, 'b> {
             self.jamo(last.c, last.source)?;
         }
         Ok(taken)
+    }
+
+    /// 音節の番号を、音節の `used` 字（`rest` は 2 字目から）のいちばん小さい番号にする（裏返した並びでは、後ろの字のほうが小さい）。
+    fn lower_cluster(&mut self, rest: &[CasedChar], used: usize) {
+        // 手間：決まった数（多くて 2 字。呼び手が音節ごとに払う）
+        for n in rest.iter().take(used.saturating_sub(1)) {
+            self.cluster = self.cluster.min(n.source);
+        }
     }
 
     /// `used` 字の音節のすぐ後ろの声点は、送りがあれば（書体にない字の .notdef も）、音節の前に置く。使った字の数を返す。
@@ -990,6 +1004,8 @@ impl<'a, 'b> Normalizer<'a, 'b> {
                 if let Some(slot) = self.parts.get_mut(at) {
                     // 異体字の組の字形だった字も、合成済みの字の、ふつうの字形になる
                     (slot.c, slot.fixed) = (c, false);
+                    // 裏返した並びでは、後ろの記号の番号のほうが小さいことがある
+                    slot.cluster = slot.cluster.min(p.cluster);
                 }
                 continue;
             }

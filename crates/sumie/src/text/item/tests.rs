@@ -22,7 +22,7 @@ use crate::font::fallback::Fallbacks;
 use crate::font::select::FamilyNames;
 use crate::font::sfnt::Tag;
 use crate::font::spec::{AxisValue, CjkLang, Slope};
-use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, TextRendering};
+use crate::text::input::{AdjustMetric, FeatureValue, Kerning, SpacingTrim, Stance, TextRendering};
 use crate::text::tests::{Doc, budget, digest, every_char, font_set, plain_style};
 use crate::text::trim::{PunctShapes, trimmed};
 
@@ -112,6 +112,13 @@ fn boundaries_in_one_style() {
         ("a¦a", "0:a|0:a"),
         ("e¦\u{301}a", "0:e|0:\u{301}a"),
         ("\u{1f1ef}¦\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
+        // `unicode-bidi` の付いた要素の境と、段の偶奇の変わり目も、同じ
+        ("a┊a", "0:a|0:a"),
+        ("a┃a", "0:a|0:a"),
+        ("a⇄a", "0:a|0:a"),
+        ("e┊\u{301}a", "0:e|0:\u{301}a"),
+        ("e⇄\u{301}⇄a", "0:e|0:\u{301}|0:a"),
+        ("\u{1f1ef}⇄\u{1f1f5}", "0:\u{1f1ef}|0:\u{1f1f5}"),
         // タイ文字の組（区切りの切り方で、AAT の書体の字の形が変わる）
         ("ก่ ป่", "0:ก่ ป่"),
         ("ก่aป่", "0:ก่|0:a|0:ป่"),
@@ -119,6 +126,38 @@ fn boundaries_in_one_style() {
     ] {
         assert_eq!(plain(text), want, "{text:?}");
     }
+}
+
+/// 偶奇の同じ段は続けて組む。
+#[test]
+fn levels_of_the_same_side_go_on() {
+    let mut doc = Doc::default();
+    let s = doc.style(&["Main"], "", |_| {});
+    doc.text(s, "aaaa");
+    for (levels, want) in [([0, 2, 2, 0], 1), ([1, 1, 3, 1], 1), ([0, 1, 2, 3], 4), ([2, 2, 1, 1], 2)] {
+        for (c, level) in doc.chars.iter_mut().zip(levels) {
+            c.level = level;
+        }
+        assert_eq!(with(&doc, &fonts(), false, |i, _| i.items.len()), want, "{levels:?}");
+    }
+}
+
+/// 数字と記号だけの文は、全体がラテン文字。`x` の字か、双方向の値があれば、種類は決まらない（Chrome 159）。
+#[test]
+fn digits_alone_are_latin_only_without_directions() {
+    let script = |text: &str, directed: bool| {
+        let mut doc = Doc::default();
+        let s = doc.style(&["Main"], "", |_| {});
+        doc.text(s, text);
+        doc.directed |= directed;
+        with(&doc, &fonts(), false, |i, _| i.items.as_slice().iter().map(|i| i.script).collect::<Vec<_>>())
+    };
+    assert_eq!(script("12.1", false), [Script::LATN]);
+    assert_eq!(script("1¦2", false), [Script::LATN; 2]);
+    assert_eq!(script("1|2", false), [Script::COMMON; 2]);
+    assert_eq!(script("12.1", true), [Script::COMMON]);
+    assert_eq!(script("1┊2", false), [Script::COMMON; 2]);
+    assert_eq!(script("a1", true), [Script::LATN]);
 }
 
 /// 値の組の境：組版に効く値が 1 つでも違えば切れ、番号が違うだけなら切れない。まとまりも、そこで切れる。
@@ -145,11 +184,11 @@ fn boundaries_between_styles() {
         ("synth-weight", |s| s.synth_weight = false),
         ("synth-style", |s| s.synth_style = false),
         ("synth-caps", |s| s.synth_caps = false),
+        ("stance", |s| s.stance = Stance::Upright),
         ("nothing", |_| {}),
         ("nothing", |s| s.size = 16.0),
         ("nothing", |s| s.weight = 400.0),
         ("nothing", |s| s.angle = 0.0),
-        ("nothing", |s| s.orient = 0),
     ];
     let alone = font_set(&[char_font("Main", "Regular", 400, "a\u{301}")]);
     for (name, set) in changes {
@@ -207,7 +246,7 @@ fn small_capitals() {
         let mut n = Normalizer::new(b, &set);
         let mut out = MVec::new(b);
         for i in items.items.as_slice() {
-            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
         }
         let got: Vec<_> = out.as_slice().iter().map(|c| (c.c, c.source, c.cluster)).collect();
         let want = [
@@ -547,7 +586,7 @@ fn joins_only_with_a_mark_in_the_run() {
             let mut n = Normalizer::new(b, &set);
             let mut one = |i: &TextItem| {
                 let mut out = MVec::new(b);
-                let found = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let found = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 let own = &out.as_slice()[found.before as usize..out.len() - found.after as usize];
                 let split = own.iter().any(|g| g.c == 'a');
                 assert!(!(split && i.joins), "{text:?}");
@@ -648,7 +687,7 @@ fn neighbors_in_the_earlier_font() {
             let mut n = Normalizer::new(b, &set);
             let mut one = |i: &TextItem| {
                 let mut out = MVec::new(b);
-                let found = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let found = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 let show =
                     |g: &[NormChar]| g.iter().map(|g| if g.glyph.0 == 0 { '?' } else { g.c }).collect::<String>();
                 let (before, rest) = out.as_slice().split_at(found.before as usize);
@@ -748,7 +787,7 @@ fn line_separators() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             let lines = out.as_slice().iter().filter(|g| g.c == '\u{2028}');
             lines.map(|g| if g.flags == 0 { '0' } else { '_' }).collect::<String>()
@@ -787,7 +826,7 @@ fn hangul_items() {
             for i in items.items.as_slice() {
                 // 隣のまとまりは足さない
                 let i = TextItem { beside: 0, ..*i };
-                let _ = items.normalize(&doc.input(), &i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), &i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 faces.resize(out.len(), i.face.0);
             }
             assert!(out.as_slice().iter().all(|g| g.flags == 0), "{text:?}");
@@ -819,7 +858,7 @@ fn composed_letters_keep_the_font() {
                 assert!(items.clusters.as_slice().iter().all(|c| c.missing() == Missing::Nothing), "{apart}");
                 let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
                 for i in items.items.as_slice() {
-                    let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                    let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
                 }
                 let got: String = out.as_slice().iter().map(|c| c.c).collect();
                 assert_eq!(got, format!("{around}{whole}{around}"));
@@ -842,7 +881,7 @@ fn numbers_start_in_each_item() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             assert_eq!(out.as_slice().iter().map(|c| c.cluster).collect::<Vec<_>>(), want, "{text:?}");
         });
@@ -927,12 +966,12 @@ fn warnings_and_missing() {
         doc.text(s, text);
         with(&doc, &fonts(), false, |i, _| i.items.as_slice().iter().fold(0, |m, i| m | i.marks))
     };
-    let (bidi, cursive) = (marks::LATER_BIDI, marks::CURSIVE);
+    let cursive = marks::CURSIVE;
     let (complex, emoji) = (marks::WARN_COMPLEX, marks::WARN_EMOJI);
     for (text, want) in [
         ("aあ漢ก่한", 0),
-        ("aשa", bidi),
-        ("م", bidi | cursive),
+        ("aשa", 0),
+        ("م", cursive),
         ("ᠠ1", cursive),
         // U+202F は、使う種類が限られる
         ("10\u{202f}000", cursive),
@@ -945,7 +984,7 @@ fn warnings_and_missing() {
         ("ம", complex),
         ("ක", complex),
         ("ខ", complex),
-        ("\u{10a11}", bidi | complex),
+        ("\u{10a11}", complex),
         ("😀", emoji),
         ("⌚", emoji),
         ("☺", 0),
@@ -1393,7 +1432,7 @@ fn gaps_between_checks() {
             let (mut normalizer, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
             for i in items.items.as_slice() {
                 let _ = items
-                    .normalize(&input, i, Ways { aat, thai: !aat, ..Ways::PLAIN }, &mut normalizer, &mut out)
+                    .normalize(&input, i, (Ways { aat, thai: !aat, ..Ways::PLAIN }, false), &mut normalizer, &mut out)
                     .unwrap();
             }
             trimmed(&b, &input, &mut book, |_| PunctShapes::new(|_| Ok(None))).unwrap();
@@ -1452,7 +1491,7 @@ fn work_of_small_items() {
         let split = b.work();
         let (mut n, mut out) = (Normalizer::new(&b, &set), MVec::new(&b));
         for i in items.items.as_slice() {
-            let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+            let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
         }
         (split, b.work() - split)
     });
@@ -1485,8 +1524,9 @@ fn old_thai_shapes_only_in_thai_items() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ =
-                    items.normalize(&doc.input(), i, Ways { thai: false, ..Ways::PLAIN }, &mut n, &mut out).unwrap();
+                let _ = items
+                    .normalize(&doc.input(), i, (Ways { thai: false, ..Ways::PLAIN }, false), &mut n, &mut out)
+                    .unwrap();
             }
             out.as_slice().iter().map(|g| g.glyph.0).collect::<Vec<_>>()
         })
@@ -1509,7 +1549,7 @@ fn syllables_the_pick_accepts_are_drawn() {
         with(&doc, &set, false, |items, b| {
             let (mut n, mut out) = (Normalizer::new(b, &set), MVec::new(b));
             for i in items.items.as_slice() {
-                let _ = items.normalize(&doc.input(), i, OPEN_TYPE, &mut n, &mut out).unwrap();
+                let _ = items.normalize(&doc.input(), i, (OPEN_TYPE, false), &mut n, &mut out).unwrap();
             }
             assert_eq!(
                 out.as_slice().iter().map(|g| (g.glyph.0, g.flags)).collect::<Vec<_>>(),

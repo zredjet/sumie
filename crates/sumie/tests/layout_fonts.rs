@@ -33,6 +33,8 @@ fn span<'a>(families: &'a [(&'a str, bool)], text: &'a [char], slope: FontSlope)
         synthesis: [true; 3],
         placed: &[],
         apart: &[],
+        turned: &[],
+        seams: &[],
         values: ItemValues { fixed_optical: true, ..ItemValues::default() },
     }
 }

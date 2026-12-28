@@ -4,13 +4,13 @@
 //! 同じ中身の `text` は 1 度だけ組む。覚えは 2 段で、どちらの鍵も、結果を決めるものの全部を値のまま比べる。`use` の写しでも、影の木の中で
 //! 当たる規則や % の基準が違えば値が変わるので、別の組になる。
 //!
-//! - 組んだ形の全部（[`TextMaker::blocks`]）：字・要素の形と位置の数・値の組・画面への倍率
-//! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・値の組。組版は位置の数と倍率に依らないので、倍率だけ違う `use` や、
-//!   場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
+//! - 組んだ形の全部（[`TextMaker::blocks`]）：字・要素の形と位置の数・`direction` と `unicode-bidi`・行の向き・値の組・画面への倍率
+//! - 組版の結果（[`TextMaker::shapes`]）：字と、位置の割り当てが付けた印・双方向の段と要素の境・立て方・値の組。組版は位置の数と倍率に依らない
+//!   ので、倍率だけ違う `use` や、場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
-use super::values::{TextRows, ValueStore, fallbacks, number_words};
+use super::values::{TextRows, ValueStore, bidi_way, fallbacks, number_words};
 use super::{
-    GlyphPiece, LinearRec, TextParts,
+    GlyphPiece, LinearRec, TextParts, later,
     outlines::{Mark, OutlineTable},
 };
 use crate::budget::Budget;
@@ -33,13 +33,14 @@ use crate::style::text::{
     LINE_DASHED, LINE_DOTTED, LINE_DOUBLE, LINE_KINDS, LINE_OVER, LINE_STYLE_SHIFT, LINE_THROUGH, LINE_UNDER, LINE_WAVY,
 };
 use crate::text::baseline::{Extents, bounded};
+use crate::text::bidi::{BidiMark, BidiWay, settle_levels};
 use crate::text::book::StyleBook;
 use crate::text::decor::{Axis, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, line, line_weight};
-use crate::text::input::TextRendering;
+use crate::text::input::{Stance, TextChar, TextRendering, WritingMode};
 use crate::text::layout::{
-    CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
+    CharPlace, PlaceSpan, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of,
+    usable_scale,
 };
-use crate::text::orient;
 use crate::text::shape::{MainFont, Shaper, TextDocs};
 use crate::text::shaped::{RunGlyph, ShapedRun, ShapedText, glyph_flags, marks};
 use crate::text::{GlyphItem, LinearNo};
@@ -61,8 +62,7 @@ pub(in crate::tree) struct TextBlock {
     pub(in crate::tree) scale: f64,
     /// 警告の印（[`warn`]）
     warn: u32,
-    /// まだ描かない機能の番号 ＋ 1（0 ならなし。組んで初めてわかる [`BLOCK_LATERS`]）
-    later: u32,
+    pad: u32,
 }
 
 impl Plain for TextBlock {}
@@ -102,9 +102,6 @@ pub(in crate::tree) struct BlockPart {
 }
 
 impl Plain for BlockPart {}
-
-/// 組んで初めてわかる、まだ描かない機能。
-const BLOCK_LATERS: [(u32, Later); 1] = [(marks::LATER_BIDI, Later::Direction)];
 
 /// 組んだ `text` の警告の印（要素ごとに 1 度ずつ報告に載せる）。
 mod warn {
@@ -335,7 +332,7 @@ const EMPTY_BLOCK: TextBlock = TextBlock {
     advance_box: Rect::EMPTY,
     scale: 1.0,
     warn: 0,
-    later: 0,
+    pad: 0,
 };
 
 impl<'b> TextMaker<'_, '_, 'b> {
@@ -354,8 +351,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
         flow: &'r TextFlow<'b>,
     ) -> Result<Composed<'r, 'b>, Error> {
         let budget = self.budget;
-        if flow.later.is_some() || flow.chars.is_empty() {
-            let later = flow.later;
+        let later = later::of_flow(flow, budget)?;
+        if later.is_some() || flow.chars.is_empty() {
             return Ok(Composed { flow, block: EMPTY_BLOCK, later });
         }
         // `text` の座標系から文書の画素まで（根の viewBox を含み、書き出しの倍率を含まない）
@@ -376,8 +373,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.ends.capacity() < flow.elems.len() {
             self.ends = MVec::with_capacity(budget, flow.elems.len())?;
         }
-        let later = (block.later as usize).checked_sub(1).and_then(|k| BLOCK_LATERS.get(k));
-        Ok(Composed { flow, block, later: later.map(|&(_, l)| (l, item.node)) })
+        Ok(Composed { flow, block, later: None })
     }
 
     /// 要素の数だけの容量のある、空の積み上げを貸す（使い終わったら [`TextMaker::take_back`] で返す。見積もりの段でも同じ確保になるよう、
@@ -475,9 +471,13 @@ impl<'b> TextMaker<'_, '_, 'b> {
             }
             key.append_slice(&number_words(s.length))?;
             key.append_slice(&[
-                packed([s.fit as u8, s.anchor as u8, s.keeps as u8, lines_of(flow, e.values)]),
-                e.values,
+                span_word(s, bidi_way(flow, e), rows.mode),
+                e.values | u32::from(lines_of(flow, e.values)) << 24,
             ])?;
+        }
+        // 数は、上の語の `unicode-bidi` でわかる
+        for s in rows.bidi.as_slice() {
+            key.push(s.parent)?;
         }
         for &x in flow.nums.as_slice() {
             key.append_slice(&number_words(x))?;
@@ -488,7 +488,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
     /// 組版の結果を決めるもの（字・印・値の組）の全部を、語の並びにする。
     #[inline(never)]
     fn write_shape_key(&mut self, rows: &TextRows<'_>) -> Result<(), Error> {
-        let counts = [self.index(rows.chars.len())?, self.index(rows.styles().len())?];
+        // 字の数は 2³¹ に届かない（[`settle_levels`] が断る）
+        let directed = if rows.directed { TOP_BIT } else { 0 };
+        let counts = [self.index(rows.chars.len())? | directed, self.index(rows.styles().len())?];
         let key = &mut self.key;
         key.clear();
         key.append_slice(&counts)?;
@@ -500,8 +502,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 same = 0;
             }
             (style, same) = (c.style, same.saturating_add(1));
-            let marks = if c.placed { TOP_BIT } else { 0 } | if c.apart { TOP_BIT >> 1 } else { 0 };
-            key.push(u32::from(c.c) | marks)?;
+            key.push(char_word(c))?;
         }
         key.append_slice(&[style, same])
     }
@@ -565,8 +566,9 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let budget = self.budget;
         self.settle_adjust(rows)?;
         let places = settle_places(budget, flow, rows, scale)?;
+        let isolates = settle_bidi(budget, flow, rows)?;
         let shaped = self.shape_once(rows)?;
-        self.join_block(flow, rows, &shaped, places.as_slice(), scale)
+        self.join_block(flow, rows, &shaped, (places.as_slice(), isolates.as_slice()), scale)
     }
 
     /// 組んだ字を並べて、表に入れる。
@@ -576,7 +578,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         flow: &TextFlow<'_>,
         rows: &TextRows<'_>,
         shaped: &ShapedText<'_>,
-        places: &[CharPlace],
+        (places, isolates): (&[CharPlace], &[BidiMark]),
         scale: f64,
     ) -> Result<TextBlock, Error> {
         let budget = self.budget;
@@ -585,17 +587,14 @@ impl<'b> TextMaker<'_, '_, 'b> {
             budget.spend(cost::OP_STEP)?;
             found |= run.marks;
         }
-        // 断る `text` は、使った書体も見つからない字も載せない
-        if let Some(k) = BLOCK_LATERS.iter().position(|(bit, _)| found & bit != 0) {
-            return Ok(TextBlock { later: (k as u32).saturating_add(1), ..EMPTY_BLOCK });
-        }
         for run in shaped.runs.as_slice() {
             budget.spend(cost::OP_STEP)?;
             if let Some(u) = self.used.get_mut(run.face.0 as usize) {
                 *u = true;
             }
         }
-        let layout = arrange_text(budget, &self.values.input(rows), shaped, &rows.place(flow, scale), places)?;
+        let input = self.values.input(rows);
+        let layout = arrange_text(budget, &input, shaped, &rows.place(flow, scale), places, isolates)?;
         let lost = self.lost_chars(shaped, rows)?;
         let from = self.index(self.parts.len())?;
         let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };
@@ -660,7 +659,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 p.exact = u32::from(exact == Some(true));
             }
             let shift = tall.map_or((0.0, 0.0), |(up, _, s, _)| piece_shift(piece, turn, up, s));
-            let orient = self.values.input(rows).style(style).map_or(orient::FLAT, |s| s.orient);
+            let orient = self.values.input(rows).style(style).map_or(Stance::Flat, |s| s.stance);
             let sink = tall.map_or(0.0, |t| central_sink(orient, &t));
             let piece = &TextPiece { sink, ..*piece };
             let tall = tall.map_or((0.0, 0.0), |(up, down, s, _)| (up / s, down / s));
@@ -701,7 +700,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         {
             let pieces = pieces.unwrap_or(&[]);
             let form = lines >> LINE_STYLE_SHIFT;
-            let orient = self.values.input(rows).style(style).map_or(orient::FLAT, |s| s.orient);
+            let orient = self.values.input(rows).style(style).map_or(Stance::Flat, |s| s.stance);
             let kinds = |sets: &[(u8, LineKind)]| -> [Option<LineKind>; 2] {
                 let mut out = [None; 2];
                 for (slot, (bit, kind)) in out.iter_mut().zip(sets) {
@@ -723,7 +722,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
     fn add_lines(
         &mut self,
         pieces: &[TextPiece],
-        (kinds, form, orient): ([Option<LineKind>; 2], u8, u8),
+        (kinds, form, orient): ([Option<LineKind>; 2], u8, Stance),
         (up, down, s, px): (f64, f64, f64, f64),
         bounds: &mut Rect,
     ) -> Result<LineRun, Error> {
@@ -985,8 +984,8 @@ type Tall = (f64, f64, f64, f64);
 
 /// 縦書きの既定の基準線（書体の高さの真ん中）を、字の並ぶ線に置くために、字を下（左）へずらす量（ユーザー単位）。横書きと、全部を寝かせる
 /// 書き方では 0。
-fn central_sink(orient: u8, &(up, down, s, _): &Tall) -> f64 {
-    if matches!(orient, orient::MIXED | orient::UPRIGHT) { (up - down) / 2.0 / s } else { 0.0 }
+fn central_sink(orient: Stance, &(up, down, s, _): &Tall) -> f64 {
+    if matches!(orient, Stance::Mixed | Stance::Upright) { (up - down) / 2.0 / s } else { 0.0 }
 }
 
 /// 値の組の、飾りの線の位（`style::text::LINE_UNDER` など）。
@@ -1012,6 +1011,21 @@ fn piece_shift(piece: &TextPiece, turn: (f64, f64), up: f64, s: f64) -> (f64, f6
     TextPiece { x: 0.0, y: 0.0, ..*piece }.point(turn, u, v)
 }
 
+/// 双方向の段と、`unicode-bidi` の境（位置の割り当てのあと。塊の切れ目が要る）。
+#[inline(never)]
+fn settle_bidi<'b>(
+    budget: &'b Budget<'b>,
+    flow: &TextFlow<'_>,
+    rows: &mut TextRows<'b>,
+) -> Result<MVec<'b, BidiMark>, Error> {
+    let mut chars = core::mem::replace(&mut rows.chars, MVec::new(budget));
+    let input = rows.bidi_input(flow);
+    let directed = input.directed();
+    let marks = settle_levels(budget, &input, chars.as_mut_slice());
+    (rows.chars, rows.directed) = (chars, directed);
+    marks
+}
+
 /// 使った長さに詰めて写し、元を捨てる（木が持ち続ける量を、実際の量にする）。
 fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
     let empty = MVec::new(from.budget());
@@ -1019,6 +1033,22 @@ fn fitted<T: Plain>(from: &mut MVec<'_, T>) -> Result<Frozen<T>, Error> {
     let mut out: MVec<'_, T> = MVec::with_capacity(v.budget(), v.len())?;
     out.append_slice(v.as_slice())?;
     Ok(out.freeze())
+}
+
+/// 要素 1 つの、組んだ形の鍵の語：`textLength` の配り方・`text-anchor`・空白の残し方と、印の 1 バイト（`direction` 0 ビット・`unicode-bidi`
+/// 1〜3・行の向き 5〜7）。組んだ形を変える値は、渡す値そのものを鍵に入れる：値の組の番号（[`FlowElem::values`]）は `text` ごとに 0 から振るので、
+/// `direction` などが違っても同じになる。
+///
+/// [`FlowElem::values`]: crate::doc::textflow::FlowElem::values
+fn span_word(s: &PlaceSpan, way: BidiWay, mode: WritingMode) -> u32 {
+    let lines = u8::from(s.rtl) | (way as u8) << 1 | (mode as u8) << 5;
+    packed([s.fit as u8, s.anchor as u8, s.keeps as u8, lines])
+}
+
+/// 字 1 つの、組版の結果の鍵の語：字 0〜20 ビット・段 21〜27・要素の境 28〜29・[`TextChar::apart`] 30・[`TextChar::placed`] 31。
+fn char_word(c: &TextChar) -> u32 {
+    let marks = if c.placed { TOP_BIT } else { 0 } | if c.apart { TOP_BIT >> 1 } else { 0 };
+    u32::from(c.c) | u32::from(c.level) << 21 | (c.seam as u32) << 28 | marks
 }
 
 fn packed(b: [u8; 4]) -> u32 {
@@ -1097,3 +1127,6 @@ fn add_box(out: &mut Rect, piece: &TextPiece, turn: (f64, f64), b: &Rect) {
         out.add(Point { x, y });
     }
 }
+
+#[cfg(test)]
+mod tests;

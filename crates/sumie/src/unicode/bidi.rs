@@ -9,8 +9,8 @@
 //!
 //! 規則の外で決めたこと：
 //!
-//! - X9 で取り除く字（埋め込み・上書きの始めと終わり、ZWJ などの BN）の段は、計算が終わったあとの、前の残る字の段（なければ次の残る字、
-//!   それもなければ段落の段）。取り除く字だけのために段の切れ目ができない
+//! - X9 で取り除く字（埋め込み・上書きの始めと終わり、ZWJ などの BN）の段は、計算が終わったあとの、次の残る字の段（なければ段落の段）。
+//!   Chrome 159 の見えない字の位置に合わせた
 //! - 上書き（LRO・RLO）の中の結合の記号は、括弧に付く記号（N0 の終わりの決まり）とみない。「W1 を当てる前の種類が NSM」を、X6 で変わった
 //!   あとの種類で読む（文は、上書きの前の種類とも読める。公式の試験にこの形はない）
 //! - 段落の区切り（B）は段落の終わりに 1 つだけのはずだが、途中にあっても、開いているものを全部閉じる中立の字（段は段落の段）として続ける。
@@ -596,11 +596,12 @@ fn raise(level: u8, class: Bidi) -> u8 {
 
 /// 欄と段落の区切りと、その前か文の終わりに続く空白と囲みの字を段落の段に戻し（L1。種類はもとのもの）、取り除いた字の段を決める。
 fn finish(budget: &Budget<'_>, class: &[Bidi], paragraph: u8, out: &mut [u8]) -> Result<(), Error> {
-    // 後ろの残る字の段（終わりには、初めの残る字の段になる）
+    // 後ろの残る字の段
     let (mut reset, mut near) = (true, paragraph);
-    for (&b, level) in class.iter().zip(&mut *out).rev() {
+    for (&b, level) in class.iter().zip(out).rev() {
         budget.spend(cost::BIDI_STEP)?;
         if removed(b) {
+            *level = near;
             continue;
         }
         reset = match b {
@@ -612,14 +613,6 @@ fn finish(budget: &Budget<'_>, class: &[Bidi], paragraph: u8, out: &mut [u8]) ->
             *level = paragraph;
         }
         near = *level;
-    }
-    for (&b, level) in class.iter().zip(out) {
-        budget.spend(cost::BIDI_STEP)?;
-        if removed(b) {
-            *level = near;
-        } else {
-            near = *level;
-        }
     }
     Ok(())
 }

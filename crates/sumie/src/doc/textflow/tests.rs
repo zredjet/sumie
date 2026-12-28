@@ -10,9 +10,10 @@ use super::*;
 use crate::budget::CANCEL_INTERVAL;
 use crate::cancel::Never;
 use crate::doc::walk::walk_build;
-use crate::error::Stage;
+use crate::error::{Later, Stage};
 use crate::style::ParseOptions;
 use crate::style::text_values::{ANCHOR_END, KERN_NONE, SLANT_ITALIC, SLANT_OBLIQUE};
+use crate::tree::text::later::of_flow;
 
 /// `text` 1 つの中身（要素は（値・箱のある親の塗り）つき）。
 #[derive(Debug, Clone)]
@@ -52,6 +53,7 @@ fn flows(svg: &str) -> Vec<Flow> {
     walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(&d, item, &s, &ids, &b)?;
+        let later = of_flow(&t, &b)?;
         let mut lang = Vec::new();
         for e in t.elems.as_slice() {
             let v = t.values.get(e.values as usize).unwrap();
@@ -65,8 +67,8 @@ fn flows(svg: &str) -> Vec<Flow> {
             values: t.values.as_slice().to_vec(),
             styles: t.styles.as_slice().to_vec(),
             nums: t.nums.as_slice().to_vec(),
-            later: t.later.map(|l| l.0),
-            later_at: t.later.map_or(String::new(), |l| {
+            later: later.map(|l| l.0),
+            later_at: later.map_or(String::new(), |l| {
                 String::from_utf8(d.xml.node(l.1).unwrap().local.of(d.input).to_vec()).unwrap()
             }),
             unsure: t.unsure,
@@ -1017,33 +1019,26 @@ fn later_features() {
         ("<g writing-mode='sideways-lr'><text>a</text></g>", Some(Later::VerticalText)),
         ("<text writing-mode='sideways-lr' visibility='hidden'>a</text>", Some(Later::VerticalText)),
         ("<text writing-mode='rl'>a</text>", None),
-        ("<text direction='rtl'>a</text>", Some(Later::Direction)),
-        ("<text>a<tspan direction='rtl'>b</tspan></text>", Some(Later::Direction)),
+        ("<text direction='rtl'>a</text>", None),
+        ("<text>a<tspan direction='rtl'>b</tspan></text>", None),
         ("<text>a<tspan writing-mode='tb'>b</tspan></text>", None),
         ("<text writing-mode='tb'>a</text>", None),
         ("<text unicode-bidi='bidi-override'>a</text>", None),
         ("<text direction='rtl'> </text>", None),
-        // 段落の向きと、行の中に作った右から左の部分は、中の字の値に依らない
-        ("<text direction='rtl'><tspan direction='ltr'>a</tspan></text>", Some(Later::Direction)),
         ("<text writing-mode='sideways-lr'><tspan writing-mode='lr'>a</tspan></text>", Some(Later::VerticalText)),
-        (
-            "<text><tspan style='direction:rtl;unicode-bidi:embed'><tspan direction='ltr'>a</tspan></tspan></text>",
-            Some(Later::Direction),
-        ),
-        ("<text><tspan style='direction:rtl'><tspan direction='ltr'>a</tspan></tspan></text>", None),
-        (
-            "<text><tspan style='display:contents;direction:rtl;unicode-bidi:embed'>\
-             <tspan direction='ltr'>a</tspan></tspan></text>",
-            None,
-        ),
-        ("<text>a<tspan style='direction:rtl;unicode-bidi:embed'/></text>", None),
+        ("<text>a<tspan style='direction:rtl;unicode-bidi:embed'>b</tspan></text>", None),
+        // 重なれば、表の上の行。`text` の値が、字の順より先
+        ("<text writing-mode='sideways-lr' baseline-shift='5'>a</text>", Some(Later::VerticalText)),
+        ("<text>a<textPath href='#p' writing-mode='tb' direction='rtl'>b</textPath></text>", Some(Later::TextPath)),
+        ("<text>a<tspan direction='rtl' baseline-shift='5'>b</tspan></text>", Some(Later::Baseline)),
+        ("<text>a<tspan baseline-shift='5' text-decoration='underline'>b</tspan></text>", Some(Later::Baseline)),
+        ("<text>a<tspan baseline-shift='5'>b</tspan><tspan writing-mode='tb'>c</tspan></text>", Some(Later::Baseline)),
     ] {
         assert_eq!(one(body).later, want, "{body}");
     }
     // 印の要素は、その機能を使う最初の字の要素
     let f = one("<text>a<tspan>b</tspan><a baseline-shift='5'>c</a><tspan baseline-shift='5'>d</tspan></text>");
     assert_eq!(f.later_at, "a");
-    assert_eq!(one("<text direction='rtl'><tspan>a</tspan></text>").later_at, "text");
 }
 
 /// `use` で写した文字：受け継ぎは使う側から（言語も。ADR-225）。
@@ -1126,7 +1121,7 @@ fn work_is_linear() {
         let (ids, start) = (FlowIds::new(), core::cell::Cell::new(None));
         walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
             let Some(s) = start.take() else { return Ok(()) };
-            text_flow(&d, item, &s, &ids, &b).map(|_| ())
+            of_flow(&text_flow(&d, item, &s, &ids, &b)?, &b).map(|_| ())
         })
         .unwrap();
         assert!(b.max_spend() < CANCEL_INTERVAL);
