@@ -144,7 +144,9 @@ pub(crate) struct TextValues {
     base_text: u8,
     /// 縦書きか（[`Computed::vertical`] と同じ）
     pub(crate) vertical: u8,
-    pad: [u8; 6],
+    /// `text-orientation`（`style::text::ORIENT_MIXED` など）
+    pub(crate) orient: u8,
+    pad: [u8; 5],
 }
 
 impl Plain for TextValues {}
@@ -190,7 +192,8 @@ impl TextValues {
             base_box: 0,
             base_text: 0,
             vertical: 0,
-            pad: [0; 6],
+            orient: text::ORIENT_MIXED,
+            pad: [0; 5],
         }
     }
 
@@ -297,6 +300,7 @@ enum Slot {
     Optical,
     Kerning,
     Trim,
+    Orientation,
     Rendering,
     Anchor,
     Direction,
@@ -310,7 +314,7 @@ enum Slot {
     Shift,
 }
 
-const SLOTS: [(&[u8], Slot); 31] = [
+const SLOTS: [(&[u8], Slot); 32] = [
     (b"font-family", Slot::Family),
     (b"font-feature-settings", Slot::Features),
     (b"font-variation-settings", Slot::Variations),
@@ -331,6 +335,7 @@ const SLOTS: [(&[u8], Slot); 31] = [
     (b"font-optical-sizing", Slot::Optical),
     (b"font-kerning", Slot::Kerning),
     (b"text-spacing-trim", Slot::Trim),
+    (b"text-orientation", Slot::Orientation),
     (b"text-rendering", Slot::Rendering),
     (b"text-anchor", Slot::Anchor),
     (b"direction", Slot::Direction),
@@ -610,6 +615,7 @@ fn copy_slot(v: &mut TextValues, slot: Slot, from: &TextValues) {
         Slot::Optical => v.optical = from.optical,
         Slot::Kerning => v.kerning = from.kerning,
         Slot::Trim => v.trim = from.trim,
+        Slot::Orientation => v.orient = from.orient,
         Slot::Rendering => v.rendering = from.rendering,
         Slot::Anchor => v.anchor = from.anchor,
         Slot::Direction => v.rtl = from.rtl,
@@ -676,6 +682,7 @@ fn read_slot(
         Slot::SynthCaps => v.synth[2] = byte,
         Slot::Optical => v.optical = byte,
         Slot::Trim => v.trim = byte,
+        Slot::Orientation => v.orient = byte,
         Slot::Transform => v.transform = byte,
         Slot::Lines => v.own_lines = byte,
         Slot::Kerning => v.kerning = word_of(buf, s.value, &[b"auto", b"normal", b"none"], budget)?,

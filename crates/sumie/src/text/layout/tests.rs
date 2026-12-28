@@ -43,7 +43,7 @@ const PLAIN: TextStyle = TextStyle {
     synth_weight: true,
     synth_style: true,
     synth_caps: true,
-    pad: 0,
+    orient: 0,
 };
 
 /// 要素に書いたもの（`x`・`y`・`dx`・`dy`・`rotate` の順）。
@@ -205,7 +205,7 @@ fn lay(c: &Case) -> Laid {
     let mut chars: Vec<TextChar> =
         c.text.chars().map(|c| TextChar { c, style: 0, placed: false, apart: false, pad: [0; 2] }).collect();
     let budget = Budget::new(Stage::Build, u64::MAX, u64::MAX, &Never);
-    let place = PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale };
+    let place = PlaceInput { spans: &spans, numbers: &numbers, nodes: &c.nodes, scale: c.scale, vertical: false };
     let places = assign_places(&budget, &place, &c.styles, &mut chars).unwrap();
     let est = places_bound(chars.len() as u64, spans.len() as u64, numbers.len() as u64, c.nodes.len() as u64);
     assert!(budget.work() <= est.0 && budget.peak() <= est.1, "{} {est:?}", budget.work());
@@ -1271,7 +1271,7 @@ fn spent_work_is_fixed() {
         work(&[at_chars(0, 600), at_chars(0, 100).dx(&[1.0, 2.0]), at_chars(100, 200).dy(&[1.0])]),
         work(&[at_chars(0, 600).length(100.0, LengthFit::Spacing), at_chars(9, 90).rotate(&[1.0]).length(9.0, g)]),
     ];
-    assert_eq!(all, [69027, 202868, 69569, 222900]);
+    assert_eq!(all, [69028, 204488, 69572, 224520]);
 }
 
 /// 大きさがちょうど 0 の字の間と語の間は、倍率で割れる（`geometricPrecision` は割れない）。

@@ -1014,17 +1014,18 @@ fn later_features() {
         // 箱のない要素の線は、`text` の外でも中へ届かない
         ("<g style='display:contents;text-decoration:underline'><text>a</text></g>", None),
         ("<text>a<tspan dominant-baseline='hanging'><tspan dominant-baseline='auto'>b</tspan></tspan></text>", None),
-        ("<g writing-mode='tb'><text>a</text></g>", Some(Later::VerticalText)),
-        ("<text writing-mode='vertical-rl' visibility='hidden'>a</text>", Some(Later::VerticalText)),
+        ("<g writing-mode='sideways-lr'><text>a</text></g>", Some(Later::VerticalText)),
+        ("<text writing-mode='sideways-lr' visibility='hidden'>a</text>", Some(Later::VerticalText)),
         ("<text writing-mode='rl'>a</text>", None),
         ("<text direction='rtl'>a</text>", Some(Later::Direction)),
         ("<text>a<tspan direction='rtl'>b</tspan></text>", Some(Later::Direction)),
-        ("<text>a<tspan writing-mode='tb'>b</tspan></text>", Some(Later::VerticalText)),
+        ("<text>a<tspan writing-mode='tb'>b</tspan></text>", None),
+        ("<text writing-mode='tb'>a</text>", None),
         ("<text unicode-bidi='bidi-override'>a</text>", None),
         ("<text direction='rtl'> </text>", None),
         // 段落の向きと、行の中に作った右から左の部分は、中の字の値に依らない
         ("<text direction='rtl'><tspan direction='ltr'>a</tspan></text>", Some(Later::Direction)),
-        ("<text writing-mode='tb'><tspan writing-mode='lr'>a</tspan></text>", Some(Later::VerticalText)),
+        ("<text writing-mode='sideways-lr'><tspan writing-mode='lr'>a</tspan></text>", Some(Later::VerticalText)),
         (
             "<text><tspan style='direction:rtl;unicode-bidi:embed'><tspan direction='ltr'>a</tspan></tspan></text>",
             Some(Later::Direction),

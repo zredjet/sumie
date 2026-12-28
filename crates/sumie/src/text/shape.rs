@@ -49,6 +49,7 @@ use crate::font::set::FontSet;
 use crate::font::sfnt::Tag;
 use crate::font::spec::FontSpec;
 use crate::font::var::Variations;
+use crate::font::vert::VertTables;
 use crate::font::{CoordsNo, FaceNo, GlyphId};
 use crate::geom::sbox::{Pen, add_stroke_bounds};
 use crate::geom::{PathRef, Point, Rect};
@@ -142,6 +143,8 @@ pub(crate) struct Shaper<'a, 'b> {
     plans: Recent<KnownPlan<'b>, PLANS>,
     advances: Advances<'b>,
     boxes: Boxes<'b>,
+    /// 終わりに使った書体の、縦の表
+    vert: Option<(FaceNo, VertTables<'a>)>,
     caps: Memo<'b, CapsWay>,
     /// 書体の `feat` に小型の大文字があるか（書体ごと。文字の種類と `font-variant-caps` の値に依らない）
     small: Memo<'b, bool>,
@@ -228,6 +231,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
             plans: Recent::new(),
             advances: Advances { dirs: MVec::new(budget), pages: MVec::new(budget) },
             boxes: Boxes::new(budget),
+            vert: None,
             caps: Memo::new(budget),
             small: Memo::new(budget),
             places: Memo::new(budget),
@@ -260,6 +264,7 @@ impl<'a, 'b> Shaper<'a, 'b> {
         self.faces.clear();
         self.plans.clear();
         self.boxes = Boxes::new(budget);
+        self.vert = None;
         self.advances = Advances { dirs: MVec::new(budget), pages: MVec::new(budget) };
         self.caps = Memo::new(budget);
         self.small = Memo::new(budget);
@@ -557,9 +562,15 @@ impl<'a, 'b> Shaper<'a, 'b> {
         let row = punct_row(input, docs.selector, docs.book, item)?;
         let scripts = font_scripts(item.script);
         let chosen = parts.layout.chosen_script(budget, Side::Gsub, scripts.as_slice())?;
+        let stands = item.marks & marks::UPRIGHT != 0 && self.has_form(&parts, scripts, item.marks)?;
         let chws = style.trim != SpacingTrim::SpaceAll && !docs.book.widths(input, style)?.half;
         let settings = docs.book.settings(&numbers);
         wish::asked_features(budget, settings, style, item.caps, chws, &mut self.room.asked)?;
+        if stands {
+            for (tag, value) in [(*b"vert", 1), (*b"kern", 0)] {
+                self.room.asked.push(FeatureValue { tag: Tag(tag), value })?;
+            }
+        }
         // ヘブライ文字だけは、`GPOS` にその組がなければ当てない（[`FaceParts::first`]。`morx` で置き換える書体では、ほかの文字と同じ）。`mark` を
         // 当てなければ、合成済みの字に合わせる
         let own_tags = (scripts.as_slice(), row.tags.as_slice());
@@ -678,6 +689,12 @@ impl<'a, 'b> Shaper<'a, 'b> {
                 g.cluster = head;
             }
         }
+        if stands {
+            let rest = out.glyphs.as_mut_slice().get_mut(glyphs_from..).unwrap_or(&mut []);
+            self.stand_up(docs.variations, &way, rest)?;
+        } else {
+            found &= !marks::UPRIGHT;
+        }
         let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
         let track = parts.trak.map_or(0.0, |d| aat::trak::tracking(d, Some(style.size)));
         // 縮めた大文字は `font-size-adjust` を見ない
@@ -697,6 +714,85 @@ impl<'a, 'b> Shaper<'a, 'b> {
             scale,
             track: track * f64::from(way.fine),
         })
+    }
+
+    /// 縦書きで立てる区切りか：縦書きの字形の要る字なら、書体に `vert` があるときだけ。
+    fn has_form(&self, parts: &FaceParts<'a>, scripts: ScriptTags, found: u32) -> Result<bool, Error> {
+        if found & marks::NEEDS_FORM == 0 || parts.morx.is_some() {
+            return Ok(true);
+        }
+        let mut has = [false];
+        let own = (scripts.as_slice(), &[][..]);
+        parts.layout.find_features(self.budget, Side::Gsub, own, &[Tag(*b"vert")], &mut has)?;
+        Ok(has == [true])
+    }
+
+    /// 立てる区切りの字形の、送りとずれを、下へ進む向きに直す（`x` は下、`y` は右が正）：まとまりごとに、横の送りの真ん中を基準線に置き、縦の送りで
+    /// 進む。
+    #[inline(never)]
+    fn stand_up(
+        &mut self,
+        variations: &mut Variations<'b>,
+        way: &RunWay<'a, '_>,
+        glyphs: &mut [RunGlyph],
+    ) -> Result<(), Error> {
+        let budget = self.budget;
+        let face = way.parts.face;
+        let tables = match self.vert.filter(|v| v.0 == way.no) {
+            Some((_, known)) => known,
+            None => {
+                let new = VertTables::open(budget, face)?;
+                self.vert = Some((way.no, new));
+                new
+            }
+        };
+        let upem = f64::from(face.record().upem);
+        let heights = variations.heights(face, way.coords);
+        let heights = (f64::from(heights.ascent), f64::from(heights.descent));
+        let mut rest = glyphs;
+        while let Some(first) = rest.first().copied() {
+            let mut count = 0usize;
+            let mut wide = 0i64;
+            for g in rest.iter().take_while(|g| g.cluster == first.cluster) {
+                budget.spend(cost::OP_STEP)?;
+                count = count.saturating_add(1);
+                wide = wide.saturating_add(g.pos.x_advance.into());
+            }
+            let (own, tail) = rest.split_at_mut_checked(count).unwrap_or((&mut [], &mut []));
+            rest = tail;
+            let mut place = (0.0, 0.0);
+            if first.flags & glyph_flags::BLANK == 0
+                && let Some(v) = tables.glyph(budget, first.id)?
+            {
+                let ink = self.boxes.box_at(
+                    budget,
+                    (variations, &mut self.advances),
+                    &way.parts,
+                    (way.no, way.coords, way.synth),
+                    first.id,
+                )?;
+                let top = ink.map_or(0.0, |b| f64::from(b.top) / upem);
+                place = tables.place(v, upem, heights, &Rect { x0: 0.0, y0: top - 1.0, x1: 1.0, y1: top });
+            }
+            let units = |v: f64| (v * f64::from(way.fine) + 0.5).floor() as i32;
+            let (advance, origin) = (units(place.0), units(place.1));
+            let half = i32::try_from(wide.checked_div(2).unwrap_or(0)).unwrap_or(0);
+            let mut pen = 0i32;
+            for g in own.iter_mut() {
+                budget.spend(cost::OP_STEP)?;
+                let x = pen.saturating_add(g.pos.x_offset);
+                pen = pen.saturating_add(g.pos.x_advance);
+                g.pos = GlyphPos {
+                    x_offset: origin.saturating_sub(g.pos.y_offset),
+                    y_offset: x.saturating_sub(half),
+                    ..GlyphPos::default()
+                };
+            }
+            if let Some(last) = own.last_mut() {
+                last.pos.x_advance = advance;
+            }
+        }
+        Ok(())
     }
 
     /// 主な書体でない書体で組む全角空白の、詰まった形とみる字形（書体の半角空白）。主な書体なら `None`。

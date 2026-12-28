@@ -602,6 +602,7 @@ pub(crate) const TEXT_PROPS: &[Prop] = &[
     p(b"font-variant-numeric", true, false, Kind::Byte(ByteRule::Variant(2))),
     p(b"font-variant-position", true, false, Kind::Byte(ByteRule::Variant(4))),
     p(b"text-decoration-line", false, false, Kind::Byte(ByteRule::DecorationLine)),
+    p(b"text-orientation", true, false, Kind::Byte(ByteRule::Orientation)),
     p(b"text-shadow", true, false, Kind::Byte(ByteRule::Shadow)),
     p(b"text-spacing-trim", true, false, Kind::Byte(ByteRule::Trim)),
     p(b"text-transform", true, false, Kind::Byte(ByteRule::Transform)),

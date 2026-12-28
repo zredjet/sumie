@@ -65,7 +65,7 @@ pub(crate) fn plain_style() -> TextStyle {
         synth_weight: true,
         synth_style: true,
         synth_caps: true,
-        pad: 0,
+        orient: 0,
     }
 }
 

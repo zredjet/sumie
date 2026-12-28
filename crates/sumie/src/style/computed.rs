@@ -1281,7 +1281,7 @@ fn writing(
         Some(s) => {
             budget.spend(cost::OP_STEP)?;
             match s.wide {
-                WIDE_NONE => u8::from(vertical_mode(bufs.of(s.src), s.value, budget)?),
+                WIDE_NONE => vertical_mode(bufs.of(s.src), s.value, budget)?,
                 WIDE_INITIAL => 0,
                 _ => parent.vertical,
             }
@@ -2538,15 +2538,27 @@ fn blend_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<u8, Error>
     Ok(BLEND_NORMAL)
 }
 
-/// `writing-mode` の値が縦書きか（vertical-*・sideways-*・SVG 1.1 の tb・tb-rl）。
-fn vertical_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<bool, Error> {
+/// 縦書きの種類（[`Computed::vertical`]。横書きは 0）：vertical-*・sideways-rl・sideways-lr。
+pub(crate) const VERTICAL: u8 = 1;
+pub(crate) const SIDE_DOWN: u8 = 2;
+pub(crate) const SIDE_UP: u8 = 3;
+
+/// `writing-mode` の値の、縦書きの種類（SVG 1.1 の tb・tb-rl は vertical-rl と同じ）。
+fn vertical_mode(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<u8, Error> {
     let mut v = Values::new(buf, value, budget);
-    for w in [&b"vertical-rl"[..], b"vertical-lr", b"sideways-rl", b"sideways-lr", b"tb-rl", b"tb"] {
+    for (w, kind) in [
+        (&b"vertical-rl"[..], VERTICAL),
+        (b"vertical-lr", VERTICAL),
+        (b"sideways-rl", SIDE_DOWN),
+        (b"sideways-lr", SIDE_UP),
+        (b"tb-rl", VERTICAL),
+        (b"tb", VERTICAL),
+    ] {
         if v.eat_ident(w)? {
-            return Ok(true);
+            return Ok(kind);
         }
     }
-    Ok(false)
+    Ok(0)
 }
 
 /// `transform-box` の参照の箱の種類（[`Computed::box_vb`]）：fill-box と content-box（SVG の要素は fill-box）・view-box・stroke-box と

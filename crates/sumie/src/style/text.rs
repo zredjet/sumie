@@ -31,6 +31,8 @@ pub(crate) enum ByteRule {
     Wrap,
     /// `white-space-collapse`
     Collapse,
+    /// `text-orientation`（[`ORIENT_MIXED`] など）
+    Orientation,
     /// `text-spacing-trim`（[`TRIM_NORMAL`] など）
     Trim,
     /// `text-transform`（[`TRANSFORM_NONE`] など）
@@ -53,6 +55,11 @@ pub(crate) const WS_PRESERVE: u8 = 1;
 /// 折り返す（`text-wrap-mode: wrap`）。SVG の文字は折り返さないが、空白を残すときは、空白だけの文字の節がないのと同じになる（Chrome と
 /// 同じ）。
 pub(crate) const WS_WRAP: u8 = 2;
+
+/// `text-orientation`。
+pub(crate) const ORIENT_MIXED: u8 = 0;
+pub(crate) const ORIENT_UPRIGHT: u8 = 1;
+pub(crate) const ORIENT_SIDEWAYS: u8 = 2;
 
 /// `text-spacing-trim`：指定がないのと同じ（`normal`・`space-first`）・詰めない（`space-all`）・文の頭の開きも詰める
 /// （`trim-start`）。
@@ -313,6 +320,15 @@ pub(crate) fn byte(rule: ByteRule, s: &[u8], range: Span, cx: Ctx, budget: &Budg
         ByteRule::WhiteSpace => white_space(&mut v),
         ByteRule::WrapMode => one(&mut v, WRAP_WORDS),
         ByteRule::Wrap => text_wrap(&mut v),
+        ByteRule::Orientation => one(
+            &mut v,
+            &[
+                (b"mixed", ORIENT_MIXED),
+                (b"upright", ORIENT_UPRIGHT),
+                (b"sideways", ORIENT_SIDEWAYS),
+                (b"sideways-right", ORIENT_SIDEWAYS),
+            ],
+        ),
         ByteRule::Trim => one(
             &mut v,
             &[

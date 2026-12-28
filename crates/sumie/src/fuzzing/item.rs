@@ -269,7 +269,7 @@ impl<'b> Text<'b> {
                 synth_weight,
                 synth_style,
                 synth_caps,
-                pad: 0,
+                orient: 0,
             })?;
             let from = t.chars.len();
             for &c in s.font.text {
@@ -532,7 +532,7 @@ pub(super) fn plain_style() -> TextStyle {
         synth_weight: false,
         synth_style: false,
         synth_caps: false,
-        pad: 0,
+        orient: 0,
     }
 }
 

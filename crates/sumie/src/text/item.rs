@@ -20,6 +20,7 @@ use super::book::{StyleBook, StyleNumbers};
 use super::caps::{CapsWay, CasedChar, CasedText, Treat, changes, treat};
 use super::input::{CapsVariant, Posture, TextInput, TextRange, TextStyle, single};
 use super::normalize::{ItemWays, MarkRule, NON_JOINER, NormChar, Normalizer, Ways};
+use super::orient::upright_marks;
 use super::script::{ScriptRun, script_runs, turns};
 use super::shaped::marks;
 use crate::budget::Budget;
@@ -123,6 +124,11 @@ struct Entered<'i> {
 }
 
 impl Entered<'_> {
+    /// 字 `c` で始まるまとまりの、縦書きで立てる印。
+    fn standing_marks(&self, c: char) -> u32 {
+        self.found.map_or(0, |(style, ..)| upright_marks(c, style.orient))
+    }
+
     /// 続けて組むか。
     fn goes_on(&self, other: &Entered<'_>) -> bool {
         self.no == other.no
@@ -196,6 +202,8 @@ impl<'b> TextItems<'b> {
         let kind_of = |run: usize| scripts.get(run).map_or(Script::COMMON, |r| r.script);
         // 今のまとまりの始まり
         let mut start = ClusterStart { at: 0, cut: true };
+        // 今のまとまりの、縦書きで立てる印
+        let mut standing = 0u32;
         for (i, c) in input.chars.iter().enumerate() {
             budget.spend(cost::ITEM_CHAR)?;
             let entered = if i > 0 && work.now.no == c.style { work.now } else { work.enter(c.style)? };
@@ -206,8 +214,9 @@ impl<'b> TextItems<'b> {
             // 種類の境がまとまりの途中に来たら（国旗の 2 字の組が、値の組か `placed`・`apart` の境でずれたとき）、次のまとまりの頭で切る
             let splits = splits(&mut breaker, c.c);
             let next_script = splits && i >= edge(run);
+            let stands = if splits { entered.standing_marks(c.c) } else { standing };
             if splits && i > 0 {
-                let cut = fresh || next_script;
+                let cut = fresh || next_script || stands != standing;
                 work.add_cluster(start, i, (!cut).then_some(c.c), kind_of(run))?;
                 start = ClusterStart { at: i, cut };
             }
@@ -215,6 +224,7 @@ impl<'b> TextItems<'b> {
             while splits && i >= edge(run) {
                 run = run.saturating_add(1);
             }
+            standing = stands;
             work.now = entered;
         }
         if !input.chars.is_empty() {
@@ -547,6 +557,7 @@ impl<'i, F: FnMut(CapsQuery) -> Result<CapsWay, Error>> Itemizer<'i, '_, '_, '_,
         if CURSIVE.contains(&script) {
             found |= marks::CURSIVE;
         }
+        found |= self.now.standing_marks(first.c);
         let mut joining = MarkCount::default();
         // 結合の記号でない、初めの字（中止を見ずになめるループを作らないよう、この 1 回りで見つける）
         let mut base = None;

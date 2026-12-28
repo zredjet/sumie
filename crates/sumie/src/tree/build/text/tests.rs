@@ -272,7 +272,7 @@ fn text_in_templates() {
     let n = texts(&t);
     assert_eq!(n.len(), 2);
     assert!(n.iter().all(|n| n.flags & (HAS_FILL | HAS_STROKE) == HAS_FILL && n.verbs == [0, 1]));
-    let vertical = "<text style='writing-mode:vertical-rl'>a</text>";
+    let vertical = "<text style='writing-mode:sideways-lr'>a</text>";
     assert_eq!(later(vertical), Later::VerticalText);
     let unused = format!("<mask id='m'>{vertical}</mask><rect width='9' height='9'/>");
     assert_eq!(tree(&unused).nodes.as_slice().iter().filter(|n| n.shape == SHAPE_GLYPHS).count(), 0);
@@ -1540,7 +1540,7 @@ fn the_estimate_refuses_before_building() {
         let opts = ParseOptions { style: STYLE, limits };
         crate::doc::parse(src.as_bytes(), &opts, &Never).unwrap().estimate_build(&res, &Never)
     };
-    let vertical = "<text style='writing-mode:vertical-rl'>a</text>";
+    let vertical = "<text style='writing-mode:sideways-lr'>a</text>";
     let refused = |body: &str| match estimate(&svg(body), Limits::DEFAULT) {
         Err(Error::Unsupported(u)) => Some(u.feature),
         r => r.map(|_| None).unwrap(),
@@ -1827,4 +1827,27 @@ fn decoration_lines_become_nodes() {
         glyphs(&t, &texts(&t)[0]).len()
     };
     assert!(dots("100") > 10);
+}
+
+/// 縦書き：`y` から下へ進み、既定ではラテン文字を寝かせ、`text-orientation: upright` では立てて真ん中を `x` に置く。`x` は字の並ぶ線の位置。
+#[test]
+fn vertical_text_runs_down() {
+    let one = |style: &str, more: &str| {
+        let t = tree(&format!(
+            "<text x='50' y='10' font-size='20' style='writing-mode:vertical-rl;{style}' {more}>aba</text>"
+        ));
+        let n = texts(&t)[0];
+        let g = glyphs(&t, &n).to_vec();
+        let l = t.text.linears.as_slice()[g[0].linear.0 as usize].0;
+        (g, l)
+    };
+    let (g, l) = one("", "");
+    assert!(g[0].x == g[1].x && g[0].x < 50.0 && g[0].y == 10.0 && g[1].y > 15.0 && g[2].y > g[1].y);
+    // 右は下へ、上は右へ向く
+    assert_eq!(l.map(|v| v + 0.0), [0.0, 20.0, 20.0, 0.0]);
+    let (g, l) = one("text-orientation:upright", "");
+    assert!(g[0].x > 40.0 && g[0].x < 50.0 && g[0].y > 20.0 && g[1].y > g[0].y + 20.0);
+    assert_eq!(l.map(|v| v + 0.0), [20.0, 0.0, 0.0, -20.0]);
+    let (g, _) = one("text-orientation:sideways", "text-anchor='end'");
+    assert!(g[0].x == 50.0 && g[0].y < 0.0 && g[2].y < 10.0);
 }

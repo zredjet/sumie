@@ -7588,7 +7588,7 @@ const PLACE_STYLE: crate::text::input::TextStyle = {
         synth_weight: true,
         synth_style: true,
         synth_caps: true,
-        pad: 0,
+        orient: 0,
     }
 };
 
@@ -7716,7 +7716,13 @@ fn run_text_layout<'b>(
         }
     }
 
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let place = PlaceInput {
+        spans: spans.as_slice(),
+        numbers: numbers.as_slice(),
+        nodes: nodes.as_slice(),
+        scale,
+        vertical: false,
+    };
     let before = Before::of(budget);
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     // 破った範囲は、並びの外も、ほかと重なる所も指せる

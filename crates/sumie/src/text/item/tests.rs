@@ -149,7 +149,7 @@ fn boundaries_between_styles() {
         ("nothing", |s| s.size = 16.0),
         ("nothing", |s| s.weight = 400.0),
         ("nothing", |s| s.angle = 0.0),
-        ("nothing", |s| s.pad = 0),
+        ("nothing", |s| s.orient = 0),
     ];
     let alone = font_set(&[char_font("Main", "Regular", 400, "a\u{301}")]);
     for (name, set) in changes {

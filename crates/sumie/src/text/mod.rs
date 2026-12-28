@@ -20,6 +20,7 @@ pub(crate) mod item;
 pub(crate) mod lang;
 pub(crate) mod layout;
 pub(crate) mod normalize;
+pub(crate) mod orient;
 pub(crate) mod ot;
 pub(crate) mod script;
 pub(crate) mod shape;

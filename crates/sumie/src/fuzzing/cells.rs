@@ -247,7 +247,8 @@ fn with_layout(
         chars.push(TextChar { c, style, placed: false, apart: false, pad: [0; 2] })?;
     }
     let scale = text_scale(case.linear);
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale };
+    let place =
+        PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: case.nodes, scale, vertical: false };
     let places = assign_places(budget, &place, styles.as_slice(), chars.as_mut_slice())?;
     let input = TextInput { chars: chars.as_slice(), styles: styles.as_slice(), ..text.input() };
     let variations = &mut Variations::new(budget);
@@ -501,7 +502,13 @@ fn run_lay_texts<'b>(
             pad: [0; 5],
         })?;
     }
-    let place = PlaceInput { spans: spans.as_slice(), numbers: numbers.as_slice(), nodes: nodes.as_slice(), scale };
+    let place = PlaceInput {
+        spans: spans.as_slice(),
+        numbers: numbers.as_slice(),
+        nodes: nodes.as_slice(),
+        scale,
+        vertical: false,
+    };
     let before = Before::of(budget);
     let places = assign_places(budget, &place, text.input().styles, chars.as_mut_slice())?;
     let listed = spans.as_slice().iter().flat_map(|s| [s.x, s.y, s.dx, s.dy]);

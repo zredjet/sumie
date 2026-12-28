@@ -216,7 +216,8 @@ pub(crate) struct TextStyle {
     pub(crate) synth_weight: bool,
     pub(crate) synth_style: bool,
     pub(crate) synth_caps: bool,
-    pub(crate) pad: u8,
+    /// 縦書きの字の向き（`text::orient` の `FLAT` など。横書きは 0）
+    pub(crate) orient: u8,
 }
 
 impl Plain for TextStyle {}
@@ -302,7 +303,7 @@ pub(crate) fn single(n: f64) -> f32 {
 
 /// 値の組の、長さの決まった欄（[`TextStyle::fixed`]）。
 type FixedValues =
-    ([f32; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric), [bool; 5]);
+    ([f32; 7], (u32, Posture, Kerning, CapsVariant, TextRendering, SpacingTrim, AdjustMetric, u8), [bool; 5]);
 
 impl TextStyle {
     /// 長さの決まった欄の全部（中身が同じかを比べる）。数は f32 に丸める（[`single`]。14 px の `0.1em` と `1.4px` の境では、Chrome 159 は
@@ -311,8 +312,16 @@ impl TextStyle {
         let numbers =
             [self.weight, self.stretch, self.angle, self.size, self.letter_spacing, self.word_spacing, self.adjust]
                 .map(single);
-        let kinds =
-            (self.variants, self.posture, self.kerning, self.caps, self.rendering, self.trim, self.adjust_metric);
+        let kinds = (
+            self.variants,
+            self.posture,
+            self.kerning,
+            self.caps,
+            self.rendering,
+            self.trim,
+            self.adjust_metric,
+            self.orient,
+        );
         let flags = [self.adjust_from_font, self.optical, self.synth_weight, self.synth_style, self.synth_caps];
         (numbers, kinds, flags)
     }

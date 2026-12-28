@@ -20,7 +20,9 @@ use crate::doc::refs::HIDDEN_SELF;
 use crate::doc::walk::{TextStart, WalkItem, filter_links};
 use crate::error::{Error, Later};
 use crate::mem::{MVec, Plain};
-use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, VISIBLE, compute, resolve, upright};
+use crate::style::computed::{
+    Axis, Base, Bufs, Computed, FX_CONTENTS, PropIds, SIDE_UP, VISIBLE, compute, resolve, upright,
+};
 use crate::style::text::{
     TRANSFORM_CAPITALIZE, TRANSFORM_LOWER, TRANSFORM_MATH, TRANSFORM_UPPER, WS_COLLAPSE, WS_PRESERVE, WS_WRAP,
 };
@@ -563,7 +565,7 @@ impl<'b> FlowWalk<'_, '_, 'b> {
         for (i, e) in self.out.elems.as_slice().iter().enumerate() {
             budget.spend(cost::OP_STEP)?;
             let Some(v) = self.out.values.get(e.values as usize).filter(|_| e.from < e.to) else { continue };
-            let what = if i == 0 && v.vertical != 0 {
+            let what = if i == 0 && v.vertical == SIDE_UP {
                 Later::VerticalText
             } else if v.rtl != 0 && (i == 0 || (v.bidi != 0 && e.boxless == 0)) {
                 Later::Direction
@@ -622,8 +624,6 @@ struct LengthCx {
 fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
     if on_path {
         Some(Later::TextPath)
-    } else if v.vertical != 0 {
-        Some(Later::VerticalText)
     } else if v.rtl != 0 {
         Some(Later::Direction)
     } else if visible && v.baseline != 0 {

@@ -20,6 +20,10 @@ pub(crate) mod marks {
     pub(crate) const SMALL: u32 = 1 << 2;
     /// M6 で描くもの：右から左の字がある
     pub(crate) const LATER_BIDI: u32 = 1 << 3;
+    /// 縦書きで立てる字（[`super::super::orient`]）の区切り。送りとずれは、下へ進む向きのもの
+    pub(crate) const UPRIGHT: u32 = 1 << 4;
+    /// 書体に縦書きの字形がなければ、立てずに寝かせる
+    pub(crate) const NEEDS_FORM: u32 = 1 << 9;
     /// 警告：並べ替えの要る文字の種類（[`super::super::item::COMPLEX`]）の字がある（並べ替えずに描く）
     pub(crate) const WARN_COMPLEX: u32 = 1 << 5;
     /// 警告：カラーの絵文字がある（色の絵は描かない）

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" font-family="'M PLUS 1p', 'Mplus 1p', 'Noto Sans'" font-size="24">
+<rect width="480" height="300" fill="#fff"/>
+<g stroke="#ccc"><path d="M40 0V300M90 0V300M150 0V300M210 0V300M270 0V300M330 0V300M390 0V300M440 0V300M0 150H480"/></g>
+<text x="440" y="20" writing-mode="tb">縦書き、「見本」です。</text>
+<text x="390" y="20" style="writing-mode:vertical-rl">漢字とSVGの2026年</text>
+<text x="330" y="150" text-anchor="middle" style="writing-mode:vertical-rl" fill="#06c">中央そろえー</text>
+<text x="270" y="280" text-anchor="end" style="writing-mode:vertical-lr;letter-spacing:6px" fill="#c30">下そろえ</text>
+<text x="210" y="20" style="writing-mode:vertical-rl;text-orientation:upright">SVG漢</text>
+<text x="210" y="150" style="writing-mode:vertical-rl;text-orientation:sideways">横倒し Ag</text>
+<text x="150" y="20" style="writing-mode:vertical-rl" text-decoration="underline">下線の<tspan fill="#080" font-size="32">大</tspan>きさ</text>
+<text x="90" y="20" style="writing-mode:vertical-rl" textLength="250">長さ指定</text>
+<text style="writing-mode:vertical-rl"><tspan x="60" y="20">二行の</tspan><tspan x="25" y="20" dy="12">段落 Ag</tspan></text>
+</svg>

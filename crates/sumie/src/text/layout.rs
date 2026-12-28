@@ -137,6 +137,8 @@ pub(crate) struct PlaceInput<'a> {
     pub(crate) nodes: &'a [u32],
     /// 画面への倍率（[`text_scale`]）。書き出しの倍率は含めない
     pub(crate) scale: f64,
+    /// 縦書きか。`spans` の `x`・`dx` には書いた `y`・`dy` を、`y`・`dy` には書いた `x`・`dx` を入れて渡す
+    pub(crate) vertical: bool,
 }
 
 /// 区切り（`ShapedRun`）1 つの、描く大きさと合成の量。
@@ -176,6 +178,11 @@ pub(crate) struct TextPiece {
     pub(crate) stretch: f64,
     /// 送りの幅（伸ばす前。画面の 1/64 px に切り上げたもの）。送りの箱は u が 0 から `width` まで（0 以下なら箱はない）
     pub(crate) width: f64,
+    /// 中の全部を下（v の向き）へずらす量（基準線の指定と、縦書きの基準線。並べ方は 0 を入れ、T が書体の高さから決める）
+    pub(crate) sink: f64,
+    /// 縦書きか（1 か 0）：u は下、v は左へ向く（回して伸ばしてから、さらに 90 度回す）
+    pub(crate) vertical: u32,
+    pub(crate) pad: u32,
 }
 
 impl Plain for TextPiece {}
@@ -500,6 +507,8 @@ struct Builder<'a, 'b> {
     /// いまのかけらの中の長さ（画面の px）と、その px の倍率
     length: f64,
     length_scale: f64,
+    /// [`PlaceInput::vertical`]
+    vertical: bool,
 }
 
 /// 組んだ結果を並べる。`places` は [`assign_places`] の答え（同じ字の並び・同じ `place`）。`TextChar::placed`・`apart` の字は、必ず
@@ -533,6 +542,7 @@ pub(crate) fn arrange_text<'b>(
         glue: false,
         length: 0.0,
         length_scale: 1.0,
+        vertical: place.vertical,
     };
     let screen = usable_scale(place.scale);
     for (no, run) in shaped.runs.as_slice().iter().enumerate() {
@@ -692,6 +702,9 @@ impl<'b> Builder<'_, 'b> {
             rotate: if head.set & place_bits::ROTATE == 0 { 0.0 } else { head.rotate },
             stretch: 1.0,
             width: 0.0,
+            sink: 0.0,
+            vertical: self.vertical.into(),
+            pad: 0,
         })?;
         (self.length, self.length_scale) = (0.0, s);
         Ok(())
@@ -792,6 +805,9 @@ impl<'b> Builder<'_, 'b> {
         for (piece, w) in self.out.pieces.as_mut_slice().iter_mut().zip(works.iter()) {
             turns.step(self.budget)?;
             (piece.x, piece.y, piece.stretch) = (bounded(w.x), bounded(w.y), w.stretch);
+            if self.vertical {
+                (piece.x, piece.y) = (piece.y, piece.x);
+            }
             let turn = turn_of(piece.rotate);
             for glyph in glyphs.get_mut(at(piece.glyphs.from)..at(piece.glyphs.to)).into_iter().flatten() {
                 toll.step(self.budget)?;
@@ -815,14 +831,24 @@ pub(crate) fn turn_of(degrees: f64) -> (f64, f64) {
 impl TextPiece {
     /// かけらの中の点 (u, v) をユーザー単位の座標にする（(cos, sin) は `rotate` の [`turn_of`]）。
     pub(crate) fn point(&self, (cos, sin): (f64, f64), u: f64, v: f64) -> (f64, f64) {
-        (bounded(self.x + self.stretch * (u * cos - v * sin)), bounded(self.y + (u * sin + v * cos)))
+        let v = v + self.sink;
+        let (along, down) = (self.stretch * (u * cos - v * sin), u * sin + v * cos);
+        let (x, y) = if self.vertical != 0 { (-down, along) } else { (along, down) };
+        (bounded(self.x + x), bounded(self.y + y))
     }
 
     /// 字形の線形の変形 [a, b, c, d]：1 em の座標（縦は上向き）の輪郭を、大きさ `size`（[`RunLook::size`]）で回し、横に伸ばす（縦は下向きになる）。原点は
     /// [`PlacedGlyph`]。
     pub(crate) fn linear(&self, size: f64) -> [f64; 4] {
         let (cos, sin) = turn_of(self.rotate);
-        [size * self.stretch * cos, size * sin, size * self.stretch * sin, -size * cos]
+        let [a, b, c, d] = [size * self.stretch * cos, size * sin, size * self.stretch * sin, -size * cos];
+        if self.vertical != 0 { [-b, a, -d, c] } else { [a, b, c, d] }
+    }
+
+    /// 縦書きで立てる字形の、線形の変形（[`TextPiece::linear`] と同じ形）。
+    pub(crate) fn upright(&self, size: f64) -> [f64; 4] {
+        let (cos, sin) = turn_of(self.rotate);
+        [size * cos, size * self.stretch * sin, size * sin, -size * self.stretch * cos]
     }
 }
 
