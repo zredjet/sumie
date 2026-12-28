@@ -882,8 +882,9 @@ fn display_contents_uses_the_box_above() {
 fn later_features() {
     for (body, want) in [
         ("<text>a</text>", None),
-        ("<text>a<textPath href='#p'>b</textPath></text>", Some(Later::TextPath)),
-        ("<text>a<textPath href='#p'><tspan> b</tspan></textPath></text>", Some(Later::TextPath)),
+        ("<text>a<textPath href='#p'>b</textPath></text>", None),
+        ("<text writing-mode='tb'>a<textPath href='#p'>b</textPath></text>", Some(Later::TextPath)),
+        ("<text>a<textPath href='#p'><tspan> b</tspan></textPath></text>", None),
         ("<text>a<textPath href='#p'> </textPath></text>", None),
         ("<text text-decoration='underline'>a</text>", None),
         ("<g style='text-decoration:line-through red'><text text-decoration='none'>a</text></g>", None),
@@ -1029,7 +1030,7 @@ fn later_features() {
         ("<text>a<tspan style='direction:rtl;unicode-bidi:embed'>b</tspan></text>", None),
         // 重なれば、表の上の行。`text` の値が、字の順より先
         ("<text writing-mode='sideways-lr' baseline-shift='5'>a</text>", Some(Later::VerticalText)),
-        ("<text>a<textPath href='#p' writing-mode='tb' direction='rtl'>b</textPath></text>", Some(Later::TextPath)),
+        ("<text>a<textPath href='#p' writing-mode='tb' direction='rtl'>b</textPath></text>", None),
         ("<text>a<tspan direction='rtl' baseline-shift='5'>b</tspan></text>", Some(Later::Baseline)),
         ("<text>a<tspan baseline-shift='5' text-decoration='underline'>b</tspan></text>", Some(Later::Baseline)),
         ("<text>a<tspan baseline-shift='5'>b</tspan><tspan writing-mode='tb'>c</tspan></text>", Some(Later::Baseline)),

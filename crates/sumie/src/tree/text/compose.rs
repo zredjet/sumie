@@ -10,7 +10,9 @@
 
 use super::values::{TextRows, ValueStore, bidi_way, fallbacks, number_words};
 use super::{
-    GlyphPiece, LinearRec, TextParts, later,
+    GlyphPiece, LinearRec, TextParts,
+    along::AlongPaths,
+    later,
     outlines::{Mark, OutlineTable},
 };
 use crate::budget::Budget;
@@ -360,11 +362,12 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
         let mut rows = self.values.copy_text(d, flow, scale);
         let rows = rows.as_mut().map_err(|e| *e)?;
-        self.write_key(flow, rows, scale)?;
+        let paths = AlongPaths::read_paths(d, flow, &start.base, budget)?;
+        self.write_key(flow, rows, &paths, scale)?;
         let block = match self.blocks.get(self.key.as_slice())? {
             Some(known) => known,
             None => {
-                let block = self.build_block(flow, rows, scale)?;
+                let block = self.build_block(flow, rows, &paths, scale)?;
                 self.blocks.put(block)?;
                 block
             }
@@ -446,7 +449,13 @@ impl<'b> TextMaker<'_, '_, 'b> {
     }
 
     /// 組んだ形を決めるものの全部を、語の並びにする（数を先に書くので、違うものが同じ並びになることはない）。
-    fn write_key(&mut self, flow: &TextFlow<'_>, rows: &TextRows<'_>, scale: f64) -> Result<(), Error> {
+    fn write_key(
+        &mut self,
+        flow: &TextFlow<'_>,
+        rows: &TextRows<'_>,
+        paths: &AlongPaths<'_>,
+        scale: f64,
+    ) -> Result<(), Error> {
         let counts = [flow.chars.len(), rows.styles().len(), rows.spans.len(), flow.nums.len()].map(|n| self.index(n));
         let [chars, styles, spans, nums] = counts;
         let key = &mut self.key;
@@ -481,6 +490,13 @@ impl<'b> TextMaker<'_, '_, 'b> {
         }
         for &x in flow.nums.as_slice() {
             key.append_slice(&number_words(x))?;
+        }
+        // 数の並びの後ろなので、`textPath` の数だけ長くなる
+        for row in paths.rows.as_slice() {
+            key.append_slice(&row.key_words())?;
+            for x in row.key_numbers() {
+                key.append_slice(&number_words(x))?;
+            }
         }
         Ok(())
     }
@@ -562,13 +578,20 @@ impl<'b> TextMaker<'_, '_, 'b> {
     }
 
     #[inline(never)]
-    fn build_block(&mut self, flow: &TextFlow<'_>, rows: &mut TextRows<'b>, scale: f64) -> Result<TextBlock, Error> {
+    fn build_block(
+        &mut self,
+        flow: &TextFlow<'_>,
+        rows: &mut TextRows<'b>,
+        paths: &AlongPaths<'b>,
+        scale: f64,
+    ) -> Result<TextBlock, Error> {
         let budget = self.budget;
         self.settle_adjust(rows)?;
-        let places = settle_places(budget, flow, rows, scale)?;
+        let mut places = settle_places(budget, flow, rows, scale)?;
+        paths.settle_ends(places.as_mut_slice(), rows.chars.as_mut_slice(), scale)?;
         let isolates = settle_bidi(budget, flow, rows)?;
         let shaped = self.shape_once(rows)?;
-        self.join_block(flow, rows, &shaped, (places.as_slice(), isolates.as_slice()), scale)
+        self.join_block(flow, rows, &shaped, (places.as_slice(), isolates.as_slice(), paths), scale)
     }
 
     /// 組んだ字を並べて、表に入れる。
@@ -578,7 +601,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         flow: &TextFlow<'_>,
         rows: &TextRows<'_>,
         shaped: &ShapedText<'_>,
-        (places, isolates): (&[CharPlace], &[BidiMark]),
+        (places, isolates, paths): (&[CharPlace], &[BidiMark], &AlongPaths<'b>),
         scale: f64,
     ) -> Result<TextBlock, Error> {
         let budget = self.budget;
@@ -595,6 +618,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         }
         let input = self.values.input(rows);
         let layout = arrange_text(budget, &input, shaped, &rows.place(flow, scale), places, isolates)?;
+        let layout = if paths.rows.is_empty() { layout } else { paths.follow_paths(layout, shaped, scale)? };
         let lost = self.lost_chars(shaped, rows)?;
         let from = self.index(self.parts.len())?;
         let mut block = TextBlock { lost, scale: usable_scale(scale), ..EMPTY_BLOCK };

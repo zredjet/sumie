@@ -58,7 +58,7 @@ const KEY_DASH: u8 = 4;
 /// 宣言の鍵（値の置き場・範囲・種類）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DeclKey {
+pub(in crate::tree) struct DeclKey {
     start: u32,
     end: u32,
     src: u8,
@@ -69,6 +69,11 @@ struct DeclKey {
 impl Plain for DeclKey {}
 
 impl DeclKey {
+    /// `path` の `d`（属性か、CSS の `path()`）。
+    pub(in crate::tree) fn path_data(src: u8, span: Span, attr: bool) -> DeclKey {
+        DeclKey::new(src, span, if attr { KEY_D_ATTR } else { KEY_D_CSS })
+    }
+
     fn new(src: u8, span: Span, kind: u8) -> DeclKey {
         DeclKey { start: span.start, end: span.end, src, kind, pad: [0; 2] }
     }
@@ -4390,7 +4395,7 @@ fn geometry_slot(
 /// 宣言 `key` の幾何を読んで `verbs`・`coords` に足す（`f32` なら数を Chrome の積み方で読み、点を足すたびに f32 に丸める：照明の
 /// 中身の箱だけ。M4 の単位 E2d）。`scratch`・`points` は一時の置き場。
 #[allow(clippy::too_many_arguments, reason = "置き場の欄を分けて渡す")]
-fn read_geometry<'b>(
+pub(in crate::tree) fn read_geometry<'b>(
     d: &Document<'_>,
     key: &DeclKey,
     verbs: &mut MVec<'b, u8>,

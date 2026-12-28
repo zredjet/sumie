@@ -1850,3 +1850,60 @@ fn vertical_text_runs_down() {
     let (g, _) = one("text-orientation:sideways", "text-anchor='end'");
     assert!(g[0].x == 50.0 && g[0].y < 0.0 && g[2].y < 10.0);
 }
+
+/// 道に沿う文字：字の真ん中を道に置いて、道の向きに回す。はみ出す字は出ず、後ろの字は道の終わりから続く。道がなければ中の字は出ない。
+#[test]
+fn text_follows_a_path() {
+    let one = |defs: &str, body: &str| {
+        let t = tree(&format!("<defs>{defs}</defs><text font-size='10'>{body}</text>"));
+        let mut out = Vec::new();
+        for n in texts(&t) {
+            for g in glyphs(&t, &n) {
+                out.push((
+                    g.x,
+                    g.y,
+                    t.text.linears.as_slice()[g.linear.0 as usize].0.map(|v| (v * 1e6).round() / 1e6 + 0.0),
+                ));
+            }
+        }
+        out
+    };
+    let down = "<path id='p' d='M30 10V60' pathLength='5'/>";
+    let g = one(down, "<textPath href='#p'>aba</textPath>");
+    assert_eq!(g.len(), 3);
+    assert!(g.iter().all(|g| (g.0 - 30.0).abs() < 0.02 && g.2 == [0.0, 10.0, 10.0, 0.0]), "{g:?}");
+    assert!((g[0].1 - 10.0).abs() < 0.02 && g[1].1 > 14.0 && g[2].1 > g[1].1);
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} {b}");
+    for offset in ["50%", "2.5", "+2.5e0"] {
+        near(one(down, &format!("<textPath href='#p' startOffset='{offset}'>a</textPath>"))[0].1, 35.0);
+    }
+    // 道の外の字は出ない。`x` は道に沿うずれ
+    assert_eq!(one(down, "<textPath href='#p'>aaaaaaaaaaaaaaaaaaaa</textPath>").len(), 9);
+    let shifted =
+        tree(&format!("<defs>{down}</defs><text x='7' y='9' font-size='10'><textPath href='#p'>a</textPath></text>"));
+    near(glyphs(&shifted, &texts(&shifted)[0])[0].y, 17.0);
+    // 後ろの字
+    let g = one(down, "<textPath href='#p'>a</textPath>b");
+    near(g[1].0, 30.0);
+    near(g[1].1, 60.0);
+    // 道の変形・`path` 属性・裏返し
+    near(one("<path id='p' d='M30 10V60' transform='translate(5 1)'/>", "<textPath href='#p'>a</textPath>")[0].0, 35.0);
+    near(one(down, "<textPath href='#p' path='M3 4H90'>a</textPath>")[0].0, 3.0);
+    let g = one(down, "<textPath href='#p' side='right'>a</textPath>")[0];
+    assert!((g.1 - 60.0).abs() < 0.02 && g.2 == [0.0, -10.0, -10.0, 0.0], "{g:?}");
+    // 決まらない道
+    for defs in [
+        "",
+        "<rect id='p' width='9' height='9'/>",
+        "<path id='p'/>",
+        "<path id='p' d='M1 1'/>",
+        "<path id='p' d='M1 1H1e300'/>",
+    ] {
+        assert_eq!(one(defs, "<textPath href='#p'>a</textPath>").len(), 0, "{defs}");
+    }
+    assert_eq!(one("", "<textPath href='#p'>a</textPath>b")[0].1.round(), 0.0);
+    assert_eq!(
+        one("<path id='p' d='M1 1H99' pathLength='0'/>", "<textPath href='#p' startOffset='1'>a</textPath>").len(),
+        0
+    );
+}

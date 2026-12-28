@@ -14,6 +14,7 @@ use crate::geom::{PathRef, Rect};
 use crate::mem::{Frozen, Plain};
 use crate::text::{GlyphItem, LinearNo, OutlineNo};
 
+mod along;
 pub(super) mod compose;
 pub(crate) mod later;
 mod outlines;

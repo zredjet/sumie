@@ -31,10 +31,16 @@ fn with_rows(
     body: &str,
     each: &mut dyn for<'b> FnMut(&'b Budget<'b>, &TextFlow<'b>, &mut TextRows<'b>) -> Result<(), Error>,
 ) {
-    each_text(body, &mut |b, flow, rows, _| each(b, flow, rows));
+    each_text(body, &mut |b, flow, rows, _, _| each(b, flow, rows));
 }
 
-type Each<'e> = dyn for<'b> FnMut(&'b Budget<'b>, &TextFlow<'b>, &mut TextRows<'b>, &mut TextMaker<'_, '_, 'b>) -> Result<(), Error>
+type Each<'e> = dyn for<'b> FnMut(
+        &'b Budget<'b>,
+        &TextFlow<'b>,
+        &mut TextRows<'b>,
+        &mut TextMaker<'_, '_, 'b>,
+        &AlongPaths<'b>,
+    ) -> Result<(), Error>
     + 'e;
 
 fn each_text(body: &str, each: &mut Each<'_>) {
@@ -48,7 +54,8 @@ fn each_text(body: &str, each: &mut Each<'_>) {
             let Some(s) = start.take() else { return Ok(()) };
             let flow = text_flow(&d, item, &s, m.ids(), &b)?;
             let mut rows = m.values.copy_text(&d, &flow, 1.0)?;
-            each(&b, &flow, &mut rows, m)
+            let paths = AlongPaths::read_paths(&d, &flow, &s.base, &b)?;
+            each(&b, &flow, &mut rows, m, &paths)
         })
     })
     .unwrap();
@@ -57,9 +64,9 @@ fn each_text(body: &str, each: &mut Each<'_>) {
 /// `body` の `text` ごとの鍵（組版の入力を `set` で変えたあと）。
 fn keys(body: &str, set: &dyn Fn(&mut TextRows<'_>)) -> Vec<Keys> {
     let mut out = Vec::new();
-    each_text(body, &mut |b, flow, rows, m| {
+    each_text(body, &mut |b, flow, rows, m, paths| {
         set(rows);
-        m.write_key(flow, rows, 1.0)?;
+        m.write_key(flow, rows, paths, 1.0)?;
         let block = m.key.as_slice().to_vec();
         m.write_shape_key(rows)?;
         let later = later::of_flow(flow, b)?.map(|(l, _)| l);
@@ -144,7 +151,7 @@ fn digits_know_the_directions() {
     ];
     for (row, want) in rows {
         let mut seen = vec![];
-        each_text(&row, &mut |b, flow, rows, m| {
+        each_text(&row, &mut |b, flow, rows, m, _| {
             settle_bidi(b, flow, rows)?;
             m.write_shape_key(rows)?;
             let own = m.key.as_slice().to_vec();
