@@ -795,20 +795,20 @@ pub(crate) struct Gap {
 /// 線を消す矩形：線自身の切れ目は、線の高さの全部。先に描いた外の線の切れ目は、外の線の行（[`Line::rows`]）だけ。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Cut {
+pub(crate) struct InkCut {
     from: f64,
     to: f64,
     top: f64,
     bottom: f64,
 }
 
-impl Plain for Cut {}
+impl Plain for InkCut {}
 
-impl Cut {
+impl InkCut {
     /// `rows` は、先に描いた**同じ種類の**外の線の切れ目なら、その線の行。線自身の切れ目なら None。種類の違う線の切れ目は渡さない。
-    pub(crate) fn new(gap: Gap, rows: Option<(f64, f64)>) -> Cut {
+    pub(crate) fn new(gap: Gap, rows: Option<(f64, f64)>) -> InkCut {
         let (top, bottom) = rows.map_or((-f64::MAX, f64::MAX), |(top, bottom)| (bounded(top), bounded(bottom)));
-        Cut { from: bounded(gap.from), to: bounded(gap.to), top, bottom }
+        InkCut { from: bounded(gap.from), to: bounded(gap.to), top, bottom }
     }
 
     /// 消す矩形（線自身の切れ目は、上下が f64 の端まで）。
@@ -820,12 +820,17 @@ impl Cut {
 /// `area` から `cuts` を抜いた残りを、重ならない矩形に分けて `out` に書く（前の中身は捨てる。上から下、左から右の順）。実線はこの矩形をそのまま塗り、ほかの形は、
 /// この矩形の中だけに描く。切れ目の順は問わない。手間と確保は、行の組の数（違う `rows` の数。線自身の切れ目は数えない）を
 /// `row_sets` として [`keep_cost`] 以下。
-pub(crate) fn keep_rects(area: Rect, cuts: &[Cut], out: &mut MVec<'_, Rect>, budget: &Budget<'_>) -> Result<(), Error> {
+pub(crate) fn keep_rects(
+    area: Rect,
+    cuts: &[InkCut],
+    out: &mut MVec<'_, Rect>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     out.clear();
     if !area.has_area() {
         return Ok(());
     }
-    let mut near: MVec<'_, Cut> = MVec::with_capacity(budget, cuts.len())?;
+    let mut near: MVec<'_, InkCut> = MVec::with_capacity(budget, cuts.len())?;
     let mut edges: MVec<'_, f64> = MVec::with_capacity(budget, cuts.len().saturating_mul(2).saturating_add(2))?;
     edges.push(area.y0)?;
     edges.push(area.y1)?;
@@ -871,7 +876,7 @@ pub(crate) fn keep_rects(area: Rect, cuts: &[Cut], out: &mut MVec<'_, Rect>, bud
 /// 続き（`y`・`dy`・`baseline-shift` の違う字）の切れ目をまとめて渡せば、続きの数だけある（少なく渡すと、上限にならない）。
 #[allow(dead_code, reason = "D をつなぐ単位の見積もりが使う")]
 pub(crate) const fn keep_cost(cuts: u64, row_sets: u64) -> (u64, u64) {
-    cost::decor_keep(cuts, row_sets, size_of::<Cut>() as u64, size_of::<Rect>() as u64)
+    cost::decor_keep(cuts, row_sets, size_of::<InkCut>() as u64, size_of::<Rect>() as u64)
 }
 
 #[cfg(test)]

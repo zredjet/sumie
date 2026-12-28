@@ -70,6 +70,8 @@ pub(crate) struct Styles {
     pub(crate) unsure: u32,
     /// 入れ子の svg などの大きさの印（`unsure` にはもう入れてある）
     nested: NestedSize,
+    /// 飾りの線を書いた要素があるか
+    pub(crate) decor: bool,
     /// use の中身の影の木の指定の値（ADR-114 (8)。文脈で照らし方の変わる規則がなければ空）
     pub(crate) shadow: Shadow,
     /// 文字だけに効くプロパティ（[`TEXT_PROPS`]）と、まとめから分けた文字の長い名前を持つか（`text` の要素のある文書）
@@ -429,6 +431,8 @@ struct Acc<'b> {
     warns: MVec<'b, Warn>,
     unsure: u32,
     nested: NestedSize,
+    /// 飾りの線を書いた要素があるか
+    pub(crate) decor: bool,
 }
 
 /// カスケードする範囲の種類。
@@ -461,6 +465,7 @@ pub(crate) fn cascade(
         warns: core::mem::replace(&mut prep.warns, MVec::new(budget)),
         unsure: prep.unsure,
         nested: NestedSize::EMPTY,
+        decor: false,
     };
     let out = cascade_scope(&prep, doc, input, sheet, &mut matcher, None, acc, Scope::Doc, budget)?;
     drop(matcher);
@@ -476,6 +481,7 @@ pub(crate) fn cascade(
         warnings: w.freeze(),
         unsure: first_node(out.unsure, out.nested.node()),
         nested: out.nested,
+        decor: out.decor,
         shadow: Shadow::empty(budget),
         text,
         attrs,
@@ -513,6 +519,7 @@ pub(crate) fn add_shadow(
         warns: MVec::new(budget),
         unsure: NONE,
         nested: styles.nested,
+        decor: styles.decor,
     };
     for k in keys {
         budget.spend(cost::OP_STEP)?;
@@ -523,7 +530,7 @@ pub(crate) fn add_shadow(
     }
     drop(matcher);
     drop(prep);
-    let nested = acc.nested;
+    let (nested, decor) = (acc.nested, acc.decor);
     let unsure = first_node(first_node(styles.unsure, acc.unsure), nested.node());
     // 影の木だけで効く箱のプロパティの警告を、文書の警告に重ねずに足す（文書の箱の警告は要素の順＝位置の順。単位 B の
     // 1 回目のレビュー）
@@ -536,7 +543,7 @@ pub(crate) fn add_shadow(
     let mut table: MVec<'_, UseRoot> = MVec::with_capacity(budget, uses.len())?;
     table.append_slice(uses)?;
     let shadow = Shadow { roots: roots.freeze(), specs: exact.freeze(), index: index.freeze(), uses: table.freeze() };
-    Ok(Styles { unsure, nested, shadow, warnings, ..styles })
+    Ok(Styles { unsure, nested, decor, shadow, warnings, ..styles })
 }
 
 /// 文書の警告 `doc` に、影の木の箱のプロパティの警告 `extra` のうち、文書にない位置のものを位置の順に 1 度ずつ足す。
@@ -738,6 +745,7 @@ fn cascade_scope<'b>(
         rule_unsure: false,
         unsure: acc.unsure,
         nested: acc.nested,
+        decor: acc.decor,
         viewport: prep.viewport,
         budget,
         slots: MVec::with_capacity(budget, slots)?,
@@ -766,8 +774,8 @@ fn cascade_scope<'b>(
         let end = out.index.len() == last;
         out.index.push(if end { n } else { n | skipped })?;
     }
-    let Out { specs, index, warns, unsure, nested, .. } = out;
-    Ok(Acc { specs, index, warns, unsure, nested })
+    let Out { specs, index, warns, unsure, nested, decor, .. } = out;
+    Ok(Acc { specs, index, warns, unsure, nested, decor })
 }
 
 fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
@@ -946,6 +954,8 @@ struct Out<'a, 'b> {
     unsure: u32,
     /// 入れ子の svg などの大きさの印
     nested: NestedSize,
+    /// 飾りの線を書いた要素があるか
+    pub(crate) decor: bool,
     /// 表示の領域の単位を読めるか
     viewport: bool,
     budget: &'b Budget<'b>,
@@ -1292,6 +1302,7 @@ impl Out<'_, '_> {
         } else {
             spec
         };
+        self.decor |= self.short.decoration == Some(prop);
         let Some(s) = self.slots.get_mut(usize::from(prop)) else { return Ok(()) };
         if s.set != 0 && key < s.key() {
             return Ok(());

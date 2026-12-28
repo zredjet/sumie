@@ -883,11 +883,8 @@ fn later_features() {
         ("<text>a<textPath href='#p'>b</textPath></text>", Some(Later::TextPath)),
         ("<text>a<textPath href='#p'><tspan> b</tspan></textPath></text>", Some(Later::TextPath)),
         ("<text>a<textPath href='#p'> </textPath></text>", None),
-        ("<text text-decoration='underline'>a</text>", Some(Later::TextDecoration)),
-        (
-            "<g style='text-decoration:line-through red'><text text-decoration='none'>a</text></g>",
-            Some(Later::TextDecoration),
-        ),
+        ("<text text-decoration='underline'>a</text>", None),
+        ("<g style='text-decoration:line-through red'><text text-decoration='none'>a</text></g>", None),
         ("<text>a<tspan text-decoration='overline'/></text>", None),
         ("<text text-decoration='underline' visibility='hidden'>a</text>", None),
         ("<text style='text-decoration:blink'>a</text>", None),
@@ -917,17 +914,17 @@ fn later_features() {
         // 線は受け継がないが、`inherit` は親の書いた線を写す（箱のない親のものも）
         (
             "<g style='display:contents;text-decoration:underline'><text style='text-decoration:inherit'>a</text></g>",
-            Some(Later::TextDecoration),
+            None,
         ),
         (
             "<text><tspan style='display:contents;text-decoration:underline'>\
              <tspan style='text-decoration-line:inherit'>b</tspan></tspan></text>",
-            Some(Later::TextDecoration),
+            None,
         ),
         (
             "<text><tspan style='display:contents;text-decoration:underline'><tspan style='display:contents;text-decoration:inherit'>\
              <a style='text-decoration:inherit'>b</a></tspan></tspan></text>",
-            Some(Later::TextDecoration),
+            None,
         ),
         (
             "<text><tspan style='display:contents;text-decoration:underline'><tspan>\
@@ -937,7 +934,7 @@ fn later_features() {
         (
             "<text visibility='hidden' text-decoration='underline'>a\
              <tspan style='display:contents;visibility:visible'>b</tspan></text>",
-            Some(Later::TextDecoration),
+            None,
         ),
         (
             "<text visibility='hidden' dominant-baseline='hanging'>a\

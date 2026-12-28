@@ -617,7 +617,7 @@ struct LengthCx {
     vertical: u8,
 }
 
-/// 字の要素の、まだ描かない機能（M6）。飾りと基準線は、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
+/// 字の要素の、まだ描かない機能（M6）。基準線は、見える字だけに効く。`unicode-bidi` だけでは順が変わらない（右から左の字は組版の段が
 /// 印を付ける）。
 fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
     if on_path {
@@ -628,8 +628,6 @@ fn later_of(v: &TextValues, on_path: bool, visible: bool) -> Option<Later> {
         Some(Later::Direction)
     } else if visible && v.baseline != 0 {
         Some(Later::Baseline)
-    } else if visible && v.lines != 0 {
-        Some(Later::TextDecoration)
     } else {
         None
     }

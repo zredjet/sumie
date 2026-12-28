@@ -72,6 +72,13 @@ pub(crate) const LINE_UNDER: u8 = 1;
 pub(crate) const LINE_OVER: u8 = 2;
 pub(crate) const LINE_THROUGH: u8 = 4;
 pub(crate) const LINE_ERROR: u8 = 8;
+/// 線の種類の位の全部と、その上に置く線の形（`text-decoration` のまとめの `double` など。0 は実線）。
+pub(crate) const LINE_KINDS: u8 = 0x0F;
+pub(crate) const LINE_STYLE_SHIFT: u32 = 4;
+pub(crate) const LINE_DOUBLE: u8 = 1;
+pub(crate) const LINE_DOTTED: u8 = 2;
+pub(crate) const LINE_DASHED: u8 = 3;
+pub(crate) const LINE_WAVY: u8 = 4;
 
 /// `font-variant` の長い名前の値（どれも 0 が `normal`）。
 #[repr(C)]
@@ -470,22 +477,22 @@ fn decoration_line(v: &mut Values<'_, '_>) -> Result<Option<u8>, Error> {
     Ok(any.then_some(bits & !BLINK))
 }
 
-/// `text-decoration` のまとめ：線の種類・形・色・太さを順を問わずに 1 度ずつ（線の種類のほかは確かめるだけ。描くのは M6）。
+/// `text-decoration` のまとめ：線の種類・形・色・太さを順を問わずに 1 度ずつ（色と太さは確かめるだけで、描くのには使わない）。
 fn decoration(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
     const STYLES: &[&[u8]] = &[b"solid", b"double", b"dotted", b"dashed", b"wavy"];
-    let (mut line, mut style, mut thick, mut color) = (None, false, false, false);
+    let (mut line, mut style, mut thick, mut color) = (None, None::<u8>, false, false);
     let mut any = false;
     while !v.at_end()? {
         v.budget().spend(cost::OP_STEP)?;
         any = true;
         let t = v.peek()?;
         let is = |x: &[u8]| t.kind == Tk::Ident && ident_is(v.s, t.inner, t.escaped, x);
-        if STYLES.iter().any(|x| is(x)) {
-            if style {
+        if let Some(k) = STYLES.iter().position(|x| is(x)) {
+            if style.is_some() {
                 return Ok(None);
             }
             v.next()?;
-            style = true;
+            style = u8::try_from(k).ok();
             continue;
         }
         if is(b"auto") || is(b"from-font") {
@@ -519,7 +526,7 @@ fn decoration(v: &mut Values<'_, '_>, cx: Ctx) -> Result<Option<u8>, Error> {
         }
         color = true;
     }
-    Ok(any.then_some(line.unwrap_or(0)))
+    Ok(any.then_some(line.unwrap_or(0) | (style.unwrap_or(0) << LINE_STYLE_SHIFT)))
 }
 
 /// 4 文字の札（`"liga"`・`"wght"`。U+0020〜U+007E の 4 つ。escape を解いて読む）。

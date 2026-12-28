@@ -12,13 +12,31 @@ use crate::font::outline::{Outlines, Scratch, State};
 use crate::font::set::FontSet;
 use crate::font::sfnt::Table;
 use crate::font::var::Variations;
-use crate::font::{FaceNo, OutlineKey};
-use crate::geom::{PathRef, PathSeg, Point, Rect};
+use crate::font::{FaceNo, OutlineKey, Synth};
+use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect};
+use crate::math;
 use crate::mem::{Interner, MVec};
 use crate::text::OutlineNo;
 
 /// 覚える書体の数（書体の混ざった文で、頭の表を読み直さない。多ければ古いものから捨てる。答えは変わらない）。
 const FACES: usize = 4;
+
+/// 飾りの線を組み立てる部品（単位の大きさの輪郭。字形と同じに、線形の変形で伸ばして置く）。
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    /// 角が原点の、高さ 1 の四角（横の長さは高さに対する比。横に伸ばすと、縁の線まで伸びる）
+    Bar,
+    /// 中心が原点の、直径 1 の円
+    Dot,
+    /// 波の 1 周期（長さ 1）
+    Wave,
+}
+
+/// 波の 1 周期の分け方と、周期に対する振れと太さの半分。
+const WAVE_STEPS: u32 = 16;
+const WAVE_SWING: f64 = 0.2;
+const WAVE_HALF: f64 = 0.1;
 
 pub(super) struct OutlineTable<'a, 'b> {
     budget: &'b Budget<'b>,
@@ -74,6 +92,72 @@ impl<'a, 'b> OutlineTable<'a, 'b> {
     /// 壊れているか、字形ごとの上限を超えた字形か。
     pub(super) fn is_broken(&self, no: OutlineNo) -> bool {
         self.broken.get(no.0 as usize).copied().unwrap_or(false)
+    }
+
+    /// 飾りの線の部品の輪郭（同じ形は文書で 1 度だけ作る）。`long` は四角の横の長さ（ほかの部品は 1）。
+    pub(super) fn mark_no(&mut self, mark: Mark, long: f64) -> Result<OutlineNo, Error> {
+        // 書体の番号に u32 の上の端は来ない
+        let (no, new) = self.keys.number(&[
+            u32::MAX,
+            mark as u32,
+            long.to_bits() as u32,
+            long.to_bits().wrapping_shr(32) as u32,
+            0,
+        ])?;
+        if new {
+            self.draw_mark(mark, long)?;
+        }
+        Ok(OutlineNo(no))
+    }
+
+    #[inline(never)]
+    fn draw_mark(&mut self, mark: Mark, long: f64) -> Result<(), Error> {
+        let budget = self.budget;
+        budget.spend(cost::GLYPH_POINT.saturating_mul(64))?;
+        let place = |n: usize| u32::try_from(n).map_err(|_| budget.too_large());
+        let (v0, c0) = (self.verbs.len(), self.coords.len());
+        let mut w = PathWriter::new(&mut self.verbs, &mut self.coords);
+        let bounds = match mark {
+            Mark::Bar => {
+                geom::rect(&mut w, 0.0, 0.0, long, 1.0, 0.0, 0.0)?;
+                Rect { x0: 0.0, y0: 0.0, x1: long, y1: 1.0 }
+            }
+            Mark::Dot => {
+                // 4 つの 3 次曲線の円（直径 1）
+                const K: f64 = 0.276_142_374_915_397_1;
+                let p = Point::new;
+                w.move_to(p(0.5, 0.0))?;
+                w.cubic_to(p(0.5, K), p(K, 0.5), p(0.0, 0.5))?;
+                w.cubic_to(p(-K, 0.5), p(-0.5, K), p(-0.5, 0.0))?;
+                w.cubic_to(p(-0.5, -K), p(-K, -0.5), p(0.0, -0.5))?;
+                w.cubic_to(p(K, -0.5), p(0.5, -K), p(0.5, 0.0))?;
+                w.close()?;
+                Rect { x0: -0.5, y0: -0.5, x1: 0.5, y1: 0.5 }
+            }
+            Mark::Wave => {
+                let at = |k: u32, side: f64| {
+                    let x = f64::from(k) / f64::from(WAVE_STEPS);
+                    Point::new(x, WAVE_SWING * math::sin(core::f64::consts::TAU * x) + side * WAVE_HALF)
+                };
+                w.move_to(at(0, 1.0))?;
+                for k in 1..=WAVE_STEPS {
+                    w.line_to(at(k, 1.0))?;
+                }
+                for k in (0..=WAVE_STEPS).rev() {
+                    w.line_to(at(k, -1.0))?;
+                }
+                w.close()?;
+                let y = WAVE_SWING + WAVE_HALF;
+                Rect { x0: 0.0, y0: -y, x1: 1.0, y1: y }
+            }
+        };
+        self.rows.push(OutlineRec {
+            verbs: [place(v0)?, place(self.verbs.len().saturating_sub(v0))?],
+            coords: [place(c0)?, place(self.coords.len().saturating_sub(c0))?],
+            bounds,
+            synth: Synth { slant: 0, bold: 0 },
+        })?;
+        self.broken.push(false)
     }
 
     fn read_outline(&mut self, key: &OutlineKey, variations: &mut Variations<'b>) -> Result<(), Error> {

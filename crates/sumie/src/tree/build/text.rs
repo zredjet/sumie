@@ -20,8 +20,9 @@ use crate::font::set::FontSet;
 use crate::geom::{Rect, Transform};
 use crate::mem::MVec;
 use crate::style::computed::{Base, Computed, FX_CLIP, FX_MASK, PAINT_NONE, VISIBLE};
+use crate::style::text::LINE_KINDS;
 use crate::tree::filter::image_targets;
-use crate::tree::text::compose::{BlockPart, Composed, TextMaker, TextOut, with_maker};
+use crate::tree::text::compose::{BlockPart, Composed, LineRun, TextMaker, TextOut, with_maker};
 use crate::tree::{PathNode, SHAPE_GLYPHS, per_unit};
 use crate::values::Color;
 use crate::xml::{KIND_ELEMENT, NS_SVG};
@@ -171,6 +172,11 @@ pub(super) fn estimate(d: &Document<'_>, set: &FontSet, budget: &Budget<'_>) -> 
         for part in parts {
             if let Some(inner) = drawn_part(item, made.flow, part) {
                 part_paints(d, &inner, budget)?;
+            }
+            for run in &part.lines {
+                if let Some(inner) = drawn_line(item, made.flow, part, run, budget)? {
+                    part_paints(d, &inner, budget)?;
+                }
             }
         }
         Ok(())
@@ -428,6 +434,26 @@ fn drawn_part(text: &WalkItem, flow: &TextFlow<'_>, part: &BlockPart) -> Option<
     (e.visible != 0 && part.glyphs[1] != 0).then(|| inner_item(text, flow, e))
 }
 
+/// 飾りの線 `run` を塗る要素（たどりの要素の形）：線をいちばん近くで書いた、箱のある祖先（自分も。なければ `text`）。描く線がなければ None。
+fn drawn_line(
+    text: &WalkItem,
+    flow: &TextFlow<'_>,
+    part: &BlockPart,
+    run: &LineRun,
+    budget: &Budget<'_>,
+) -> Result<Option<WalkItem>, Error> {
+    let mut at = flow.elems.get(part.elem as usize).filter(|e| e.visible != 0 && run.glyphs[1] != 0);
+    while let Some(e) = at {
+        budget.spend(cost::OP_STEP)?;
+        let own = flow.values.get(e.values as usize).is_some_and(|v| v.own_lines & LINE_KINDS != 0);
+        match flow.elems.get(e.parent as usize) {
+            Some(up) if !(own && e.boxless == 0) => at = Some(up),
+            _ => return Ok(Some(inner_item(text, flow, e))),
+        }
+    }
+    Ok(None)
+}
+
 /// 続き 1 つの塗りと線。clipPath の中身は形だけ（塗り・線・不透明度を見ない）。
 fn part_paints(d: &Document<'_>, item: &WalkItem, budget: &Budget<'_>) -> Result<(Painted, Painted), Error> {
     if item.mode == MODE_CLIP {
@@ -455,8 +481,36 @@ fn add_text_part(
         let line = stroke_reach(style.unwrap_or(&text.computed));
         lit::lit_text(out, (whole, stroke_reach(&text.computed)), (&part.bounds, line))?;
     }
-    let bounds = part.bounds.transformed(&text.ctm);
-    let Some(item) = &drawn_part(text, flow, part).filter(|_| usable(&bounds)) else { return Ok(()) };
+    let [before, after] = &part.lines;
+    let line_box = part.line_bounds.transformed(&text.ctm);
+    if let Some(item) = &drawn_line(text, flow, part, before, budget)? {
+        add_run(d, item, (before.glyphs, before.pieces, true), line_box, (whole, scale), to, budget)?;
+    }
+    if let Some(item) = &drawn_part(text, flow, part) {
+        let bounds = part.bounds.transformed(&text.ctm);
+        add_run(d, item, (part.glyphs, part.pieces, part.exact != 0), bounds, (whole, scale), to, budget)?;
+    }
+    if let Some(item) = &drawn_line(text, flow, part, after, budget)? {
+        add_run(d, item, (after.glyphs, after.pieces, true), line_box, (whole, scale), to, budget)?;
+    }
+    Ok(())
+}
+
+/// 字形の項目の並び 1 つ（字か、飾りの線の部品）を節にする。
+#[inline(never)]
+fn add_run(
+    d: &Document<'_>,
+    item: &WalkItem,
+    (glyphs, pieces, exact): ([u32; 2], [u32; 2], bool),
+    bounds: Rect,
+    (whole, scale): (&Rect, f64),
+    to: &mut TextPlace<'_, '_>,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
+    if !usable(&bounds) {
+        return Ok(());
+    }
+    let out = &mut *to.out;
     let c = &item.computed;
     let (fill, stroke) = part_paints(d, item, budget)?;
     let p = node_paints(d, item, fill, stroke)?;
@@ -486,7 +540,7 @@ fn add_text_part(
         let (x0, y0) = (f32x(b.x0), f32x(b.y0));
         pend_paints(out, &p.grads, b, [x0, y0, f32x(b.x1) - x0, f32x(b.y1) - y0])?;
     }
-    let unit = line_unit(c, part.exact != 0, scale);
+    let unit = line_unit(c, exact, scale);
     let (w, h) = item.viewport.unwrap_or((0.0, 0.0));
     out.nodes.push(PathNode {
         transform: item.ctm,
@@ -500,8 +554,8 @@ fn add_text_part(
         font_size: c.font_size,
         line_height: c.line_height,
         viewport: [w, h],
-        verbs: part.glyphs,
-        coords: part.pieces,
+        verbs: glyphs,
+        coords: pieces,
         dashes,
         // 字形はいつも非ゼロの規則で塗り、`shape-rendering` は効かない（Chrome と同じ）。画面の単位の線は、割った太さのふつうの線にしてある
         flags: line_flags(item, p.fill.is_some(), p.stroke.is_some())
@@ -513,7 +567,7 @@ fn add_text_part(
         paints: p.marks,
         marks: crate::tree::NO_MARKS,
         pad: (if c.line.dash_vertical != 0 { crate::tree::DASH_VERTICAL } else { 0 })
-            | (if part.exact != 0 { crate::tree::TEXT_EXACT } else { 0 }),
+            | (if exact { crate::tree::TEXT_EXACT } else { 0 }),
         ctx_opacity: p.ctx_opacity,
     })?;
     attach_marks(out, p.ctx_bits, [crate::xml::NONE; 3], None, c)?;

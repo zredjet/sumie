@@ -9,7 +9,10 @@
 //!   場所だけ違う同じ文（地図や図の札）では、手間の大半の組版をやり直さない
 
 use super::values::{TextRows, ValueStore, fallbacks, number_words};
-use super::{GlyphPiece, LinearRec, TextParts, outlines::OutlineTable};
+use super::{
+    GlyphPiece, LinearRec, TextParts,
+    outlines::{Mark, OutlineTable},
+};
 use crate::budget::Budget;
 use crate::cost;
 use crate::doc::Document;
@@ -26,7 +29,12 @@ use crate::geom::{Point, Rect, Transform};
 use crate::math;
 use crate::mem::{Frozen, Interner, MVec, Memo, Plain, stable_sort};
 use crate::report::{Added, MissingChar, WarningKind};
+use crate::style::text::{
+    LINE_DASHED, LINE_DOTTED, LINE_DOUBLE, LINE_KINDS, LINE_OVER, LINE_STYLE_SHIFT, LINE_THROUGH, LINE_UNDER, LINE_WAVY,
+};
+use crate::text::baseline::Extents;
 use crate::text::book::StyleBook;
+use crate::text::decor::{Axis, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, line, line_weight};
 use crate::text::input::TextRendering;
 use crate::text::layout::{
     CharPlace, TextLayout, TextPiece, arrange_text, assign_places, main_px, text_scale, turn_of, usable_scale,
@@ -58,6 +66,19 @@ pub(in crate::tree) struct TextBlock {
 
 impl Plain for TextBlock {}
 
+/// 飾りの線の部品の項目とかけら（[`TextParts`] の範囲。始めと数）。
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::tree) struct LineRun {
+    pub(in crate::tree) glyphs: [u32; 2],
+    pub(in crate::tree) pieces: [u32; 2],
+}
+
+impl Plain for LineRun {}
+
+/// かけら 1 つの、点・棒・波の数の頭打ち（超えたら 1 本の線にする）。
+const MOST_MARKS: u64 = 4096;
+
 /// 組んだ `text` の中の、同じ要素の直の字の続き（節 1 つになる）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,6 +91,9 @@ pub(in crate::tree) struct BlockPart {
     pub(in crate::tree) pieces: [u32; 2],
     /// 描く字の形の外接矩形（`text` の座標系）
     pub(in crate::tree) bounds: Rect,
+    /// 飾りの線（字の前に描く下線・上線と、後に描く取り消し線）と、その外接矩形（`text` の座標系）
+    pub(in crate::tree) lines: [LineRun; 2],
+    pub(in crate::tree) line_bounds: Rect,
     /// 画面での大きさが 0 でない（1 か 0。要素の値で決まる）
     pub(in crate::tree) sized: u32,
     /// 画面の大きさで組まない（`text-rendering: geometricPrecision`。1 か 0）
@@ -449,7 +473,10 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 key.append_slice(&[r.from, r.to])?;
             }
             key.append_slice(&number_words(s.length))?;
-            key.append_slice(&[packed([s.fit as u8, s.anchor as u8, s.keeps as u8, 0]), e.values])?;
+            key.append_slice(&[
+                packed([s.fit as u8, s.anchor as u8, s.keeps as u8, lines_of(flow, e.values)]),
+                e.values,
+            ])?;
         }
         for &x in flow.nums.as_slice() {
             key.append_slice(&number_words(x))?;
@@ -599,16 +626,29 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let budget = self.budget;
         let mut part: Option<BlockPart> = None;
         let mut flat = Rect::EMPTY;
-        for piece in layout.pieces.as_slice() {
+        let mut first = 0usize;
+        for (at, piece) in layout.pieces.as_slice().iter().enumerate() {
             budget.spend(cost::TEXT_PIECE)?;
             let Some(head) = flow.chars.get(piece.chars.from as usize) else { continue };
             if part.is_none_or(|p| p.elem != head.elem) {
-                self.close_part(part.take())?;
+                self.close_part(part.take(), flow, rows, layout.pieces.as_slice().get(first..at), scale)?;
+                first = at;
                 let (glyphs, pieces) = (self.index(self.glyphs.len())?, self.index(self.pieces.len())?);
                 let (elem, from) = (head.elem, piece.chars.from);
                 let bounds = Rect::EMPTY;
                 let (glyphs, pieces) = ([glyphs, 0], [pieces, 0]);
-                part = Some(BlockPart { elem, from, glyphs, pieces, bounds, sized: 0, exact: 0 });
+                let lines = [LineRun::default(); 2];
+                part = Some(BlockPart {
+                    elem,
+                    from,
+                    glyphs,
+                    pieces,
+                    bounds,
+                    lines,
+                    line_bounds: bounds,
+                    sized: 0,
+                    exact: 0,
+                });
             }
             let turn = turn_of(piece.rotate);
             let style = flow.elems.get(head.elem as usize).map_or(0, |e| e.values);
@@ -618,8 +658,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 p.sized = u32::from(tall.is_some());
                 p.exact = u32::from(exact == Some(true));
             }
-            let shift = tall.map_or((0.0, 0.0), |(up, _, s)| piece_shift(piece, turn, up, s));
-            let tall = tall.map_or((0.0, 0.0), |(up, down, s)| (up / s, down / s));
+            let shift = tall.map_or((0.0, 0.0), |(up, _, s, _)| piece_shift(piece, turn, up, s));
+            let tall = tall.map_or((0.0, 0.0), |(up, down, s, _)| (up / s, down / s));
             let (shape, drawn) = self.add_glyphs(piece, (turn, shift), (shaped, layout), &mut block.warn)?;
             let own = reference_box(piece, turn, tall, &shape);
             if own.has_area() {
@@ -635,21 +675,149 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if block.bounds.is_empty() {
             block.bounds = flat;
         }
-        self.close_part(part)
+        self.close_part(part, flow, rows, layout.pieces.as_slice().get(first..), scale)
     }
 
     /// 続きを閉じて、部分に足す（描く字形がなくても足す：群の順は、字形のない部分でも決まる）。
-    fn close_part(&mut self, part: Option<BlockPart>) -> Result<(), Error> {
+    fn close_part(
+        &mut self,
+        part: Option<BlockPart>,
+        flow: &TextFlow<'_>,
+        rows: &TextRows<'_>,
+        pieces: Option<&[TextPiece]>,
+        scale: f64,
+    ) -> Result<(), Error> {
         let Some(mut p) = part else { return Ok(()) };
         p.glyphs[1] = self.index(self.glyphs.len())?.saturating_sub(p.glyphs[0]);
         p.pieces[1] = self.index(self.pieces.len())?.saturating_sub(p.pieces[0]);
+        let style = flow.elems.get(p.elem as usize).map_or(0, |e| e.values);
+        let lines = lines_of(flow, style);
+        if lines & LINE_KINDS != 0
+            && let Some(tall) = self.piece_height(rows, style, scale)?
+        {
+            let pieces = pieces.unwrap_or(&[]);
+            let form = lines >> LINE_STYLE_SHIFT;
+            let kinds = |sets: &[(u8, LineKind)]| -> [Option<LineKind>; 2] {
+                let mut out = [None; 2];
+                for (slot, (bit, kind)) in out.iter_mut().zip(sets) {
+                    *slot = (lines & bit != 0).then_some(*kind);
+                }
+                out
+            };
+            let under = kinds(&[(LINE_UNDER, LineKind::Under), (LINE_OVER, LineKind::Over)]);
+            let through = kinds(&[(LINE_THROUGH, LineKind::Through)]);
+            let before = self.add_lines(pieces, (under, form), tall, &mut p.line_bounds)?;
+            let after = self.add_lines(pieces, (through, form), tall, &mut p.line_bounds)?;
+            p.lines = [before, after];
+        }
         self.parts.push(p)
+    }
+
+    /// かけらごとに、飾りの線（`kinds`）を部品で組み立てる。太さはいつも自動（文字の大きさの 1/10）で、字の下に出る所でも切らない。
+    #[inline(never)]
+    fn add_lines(
+        &mut self,
+        pieces: &[TextPiece],
+        (kinds, form): ([Option<LineKind>; 2], u8),
+        (up, down, s, px): (f64, f64, f64, f64),
+        bounds: &mut Rect,
+    ) -> Result<LineRun, Error> {
+        let budget = self.budget;
+        let glyphs = self.index(self.glyphs.len())?;
+        let at = self.index(self.pieces.len())?;
+        let look = match form {
+            LINE_DOUBLE => LineStyle::Double,
+            LINE_DOTTED => LineStyle::Dotted,
+            LINE_DASHED => LineStyle::Dashed,
+            LINE_WAVY => LineStyle::Wavy,
+            _ => LineStyle::Solid,
+        };
+        let extents = Extents::new(up, down, 0.0, px);
+        let rule = LineRule::Plain { middle: false };
+        for kind in kinds.into_iter().flatten() {
+            let Some(line) = line(kind, look, line_weight(Thickness::Auto, px), rule, &extents) else { continue };
+            for piece in pieces {
+                budget.spend(cost::TEXT_PIECE)?;
+                let still = Axis { by: 0.0, back: false };
+                let len = piece.width * s;
+                let run = Run { x: 0.0, y: 0.0, len, lead: 0.0, across: still, down: still, snap: WaveSnap::Off };
+                let shape = line.form(&run);
+                let many = shape.count() > MOST_MARKS;
+                match shape {
+                    LineShape::Empty => {}
+                    LineShape::Bars(b) => {
+                        self.add_mark(piece, Mark::Bar, [b.from, b.top + b.t, b.to - b.from, b.t], s, bounds)?;
+                        if let Some(top) = b.second {
+                            self.add_mark(piece, Mark::Bar, [b.from, top + b.t, b.to - b.from, b.t], s, bounds)?;
+                        }
+                    }
+                    LineShape::Dashes(d) if many => {
+                        self.add_mark(piece, Mark::Bar, [d.from, d.y + d.t / 2.0, d.to - d.from, d.t], s, bounds)?;
+                    }
+                    LineShape::Dashes(d) => {
+                        for k in 0..d.count {
+                            let (from, to) = d.dash(k);
+                            if d.round {
+                                self.add_mark(piece, Mark::Dot, [from, d.y, d.t, d.t], s, bounds)?;
+                            } else {
+                                self.add_mark(piece, Mark::Bar, [from, d.y + d.t / 2.0, to - from, d.t], s, bounds)?;
+                            }
+                        }
+                    }
+                    LineShape::Wave(w) if many => {
+                        self.add_mark(piece, Mark::Bar, [w.from, w.y + w.t / 2.0, w.to - w.from, w.t], s, bounds)?;
+                    }
+                    // 周期の数を整数にして、線の両端でちょうど終わらせる
+                    LineShape::Wave(w) => {
+                        let n = math::max(((w.to - w.from) / (2.0 * w.half)).floor(), 1.0);
+                        let step = (w.to - w.from) / n;
+                        for k in 0..(n as u64) {
+                            let from = w.from + k as f64 * step;
+                            self.add_mark(piece, Mark::Wave, [from, w.y, step, 2.0 * w.half], s, bounds)?;
+                        }
+                    }
+                }
+            }
+        }
+        let n = self.index(self.glyphs.len())?.saturating_sub(glyphs);
+        if n == 0 {
+            return Ok(LineRun::default());
+        }
+        self.pieces.push(GlyphPiece { glyphs: [glyphs, n], lines: [0; 2] })?;
+        Ok(LineRun { glyphs: [glyphs, n], pieces: [at, 1] })
+    }
+
+    /// 部品 1 つを置く：かけらの中の原点 (u, v) と、横と縦の大きさ（画面の px）。
+    fn add_mark(
+        &mut self,
+        piece: &TextPiece,
+        mark: Mark,
+        [u, v, w, h]: [f64; 4],
+        s: f64,
+        bounds: &mut Rect,
+    ) -> Result<(), Error> {
+        self.budget.spend(cost::TEXT_GLYPH)?;
+        if !(w > 0.0 && h > 0.0) {
+            return Ok(());
+        }
+        let turn = turn_of(piece.rotate);
+        let (x, y) = piece.point(turn, u / s, v / s);
+        let [_, _, c, d] = piece.linear(h / s);
+        // 四角は縦横に同じ倍率で置く
+        let (long, [a, b, ..]) =
+            if mark == Mark::Bar { (w / h, piece.linear(h / s)) } else { (1.0, piece.linear(w / s)) };
+        let outline = self.outlines.mark_no(mark, long)?;
+        let linear = self.linear_no([a, b, c, d])?;
+        if let Some(rec) = self.outlines.row(outline) {
+            *bounds = bounds.union(&rec.bounds.transformed(&Transform { a, b, c, d, e: x, f: y }));
+        }
+        self.glyphs.push(GlyphItem { outline, linear, x, y })
     }
 
     /// かけらの箱の高さ（基準線から上と下。画面の px の整数）と、画面への倍率：要素の値の主な書体の高さに、画面での大きさを掛けて別々に
     /// 四捨五入する（B13。倍率で割ると、ユーザー単位の高さになる）。代わりの書体で描く字や、縮めた大文字でも変わらない。画面での大きさが
     /// 0 なら None。
-    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<Option<(f64, f64, f64)>, Error> {
+    fn piece_height(&mut self, rows: &TextRows<'_>, style: u32, scale: f64) -> Result<Option<Tall>, Error> {
         let input = self.values.input(rows);
         let Some(style) = input.style(style) else { return Ok(None) };
         let MainFont { face, coords, scale: adjust, .. } =
@@ -671,7 +839,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.set.family_no(face).is_some_and(|f| self.taller.contains(&Some(f))) {
             up += round((up + down) * 0.15);
         }
-        Ok(Some((up, down, s)))
+        Ok(Some((up, down, s, px)))
     }
 
     /// 送りの箱（まとまりごとの送り × その書体の高さ。丸めない）を足す。
@@ -796,6 +964,14 @@ fn settle_places<'b>(
     let places = assign_places(budget, &rows.place(flow, scale), rows.styles(), chars.as_mut_slice());
     rows.chars = chars;
     places
+}
+
+/// かけらの箱の、基準線から上と下の高さ・画面への倍率・主な書体の大きさ（倍率のほかは画面の px）。
+type Tall = (f64, f64, f64, f64);
+
+/// 値の組の、飾りの線の位（`style::text::LINE_UNDER` など）。
+fn lines_of(flow: &TextFlow<'_>, values: u32) -> u8 {
+    flow.values.get(values as usize).map_or(0, |v| v.lines)
 }
 
 /// 画面の px を、1/64 px の 0 の側へ切り捨てたときの動き。先に f32 に丸めるので、1/64 px の倍数に誤差が付いた値は、その倍数に寄る。32 ビットの

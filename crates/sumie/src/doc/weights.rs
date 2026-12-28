@@ -1052,8 +1052,13 @@ pub(crate) fn node_weights<'b>(
 }
 
 /// 節ごとの、文字を持つ要素（`text`・`tspan`・`textPath` と、その中の `a`）が木に作りうる節の数の上限：直下の文字の節の数 ＋ 1
-/// （m5-plan.md §3.4。書体の替わり・`rotate` では節を分けない）。ほかの節は 0。
-pub(crate) fn text_parts<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>) -> Result<MVec<'b, u32>, Error> {
+/// （m5-plan.md §3.4。書体の替わり・`rotate` では節を分けない）。飾りの線のある文書（`decor`）では、字の前と後ろの線の節の分も数える。ほかの節は 0。
+pub(crate) fn text_parts<'b>(
+    doc: &XmlDoc,
+    input: &[u8],
+    decor: bool,
+    budget: &'b Budget<'b>,
+) -> Result<MVec<'b, u32>, Error> {
     let nodes = doc.nodes.as_slice();
     let mut parts: MVec<'b, u32> = MVec::with_capacity(budget, nodes.len())?;
     for node in nodes {
@@ -1066,7 +1071,7 @@ pub(crate) fn text_parts<'b>(doc: &XmlDoc, input: &[u8], budget: &'b Budget<'b>)
         if node.kind == KIND_TEXT
             && let Some(x) = parts.get_mut(node.parent as usize).filter(|x| **x != 0)
         {
-            *x = x.saturating_add(1);
+            *x = x.saturating_add(if decor { 3 } else { 1 });
         }
         parts.push(u32::from(holds))?;
     }

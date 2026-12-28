@@ -2827,7 +2827,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
     use crate::geom::{PathRef, PathWriter, Point, Transform};
     use crate::text::baseline::{Baseline, Extents, Placing, Shift, Shifts, bounded, screen_px, x_height};
     use crate::text::decor::{
-        Axis, Cut, Gap, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, above, from_font, ink,
+        Axis, Gap, InkCut, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, above, from_font, ink,
         ink_cost, keep_cost, keep_rects, line, line_weight, noskip::uncut,
     };
     let mut d = DecorBytes { data };
@@ -2935,8 +2935,8 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
         glyphs.push(DecorGlyph { verbs_from, verbs_to, coords_from, coords_to, cubics, at, scale })?;
     }
     // 線を外から順に：前の線の切れ目は、後の線にも残る（使う側は同じ種類の線だけに渡す。ここでは、行の組を増やすために全部渡す）
-    let mut carried: MVec<'_, Cut> = MVec::new(budget);
-    let mut cuts: MVec<'_, Cut> = MVec::new(budget);
+    let mut carried: MVec<'_, InkCut> = MVec::new(budget);
+    let mut cuts: MVec<'_, InkCut> = MVec::new(budget);
     let mut gaps: MVec<'_, DecorGap> = MVec::new(budget);
     let mut left = MVec::new(budget);
     for (n, (style, line)) in (0u64..).zip(lines.iter().flatten()) {
@@ -2991,7 +2991,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
                         return Ok(Check::Violation("切れ目が壊れている"));
                     }
                     gaps.push(DecorGap { from, to })?;
-                    cuts.push(Cut::new(Gap { from, to }, None))?;
+                    cuts.push(InkCut::new(Gap { from, to }, None))?;
                 }
             }
         }
@@ -3017,7 +3017,7 @@ fn run_decor_ops<'b>(budget: &'b Budget<'b>, data: &[u8], out: &mut DecorOutcome
         out.rects = out.rects.saturating_add(fresh.len());
         let rows = line.rows(y, run.down);
         for g in gaps.as_slice() {
-            carried.push(Cut::new(Gap { from: g.from, to: g.to }, Some(rows)))?;
+            carried.push(InkCut::new(Gap { from: g.from, to: g.to }, Some(rows)))?;
         }
     }
     Ok(Check::Ok)
@@ -3152,7 +3152,7 @@ fn ink_holds(
 fn keep_holds(
     budget: &Budget<'_>,
     area: &crate::geom::Rect,
-    cuts: &[crate::text::decor::Cut],
+    cuts: &[crate::text::decor::InkCut],
     left: &[crate::geom::Rect],
 ) -> Result<bool, Error> {
     let mut xs: MVec<'_, f64> = MVec::new(budget);

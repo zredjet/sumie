@@ -1378,7 +1378,11 @@ fn finish(doc: &XmlDoc, input: &[u8], parts: Parts<'_>, lists: &[ListRec], budge
     let (weights, mut globals, groupish, fitems) =
         crate::doc::weights::node_weights(doc, input, sheet, styles, start.as_slice(), ids, budget)?;
     // 文字の節（字を持つ要素ごとの、木に作りうる節の数。文字のない文書では空で、払いも確保もない）
-    let texts = if styles.text { crate::doc::weights::text_parts(doc, input, budget)? } else { MVec::new(budget) };
+    let texts = if styles.text {
+        crate::doc::weights::text_parts(doc, input, styles.decor, budget)?
+    } else {
+        MVec::new(budget)
+    };
     // 参照の辺の数（要素の辺と並びの節の辺。M4 の単位 C）
     globals.set_edges(u64::from(start.last().copied().unwrap_or(0)).saturating_add(ledges.len() as u64));
     // 並びの節の辺（並びの番号の順）

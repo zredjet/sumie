@@ -132,7 +132,7 @@ pub(crate) struct TextValues {
     /// 自分と祖先の飾りの線（`style::text::LINE_UNDER` など。中の `none` では消えない）
     pub(crate) lines: u8,
     /// 自分の `text-decoration-line`（受け継がないが、`inherit` が写す。箱のない要素のものも）
-    own_lines: u8,
+    pub(crate) own_lines: u8,
     /// 直の字の基準線が動く印（[`BASE_DOMINANT`] など。箱のない要素では、箱のある親のもの。`text` の外では 0）
     pub(crate) baseline: u8,
     /// `dominant-baseline` の言葉（[`WORD_AUTO`] など）
@@ -217,7 +217,9 @@ impl TextValues {
             (self.base_box, self.base_text) = (parent.base_box, parent.base_text);
             return;
         }
-        self.lines = self.own_lines | parent.lines;
+        // 線の形は、線をいちばん近くで書いた要素のもの
+        let shape = if self.own_lines & text::LINE_KINDS != 0 { self.own_lines } else { parent.lines };
+        self.lines = ((self.own_lines | parent.lines) & text::LINE_KINDS) | (shape & !text::LINE_KINDS);
         let inside = matches!(role, Role::Span | Role::Link);
         let dominant = match self.base_word {
             WORD_MOVES => 1,

@@ -1803,3 +1803,28 @@ fn joined_letters_take_their_forms() {
         assert_eq!(look(body), want, "{body}");
     }
 }
+
+/// 飾りの線は、下線と上線が字の前、取り消し線が字の後の節になり、線をいちばん近くで書いた要素の塗りを使う。
+#[test]
+fn decoration_lines_become_nodes() {
+    let t = tree(
+        "<text x='5' y='50' font-size='20' fill='red' text-decoration='underline'>ab\
+         <tspan fill='blue'>c</tspan><tspan fill='lime' text-decoration='line-through'>d</tspan></text>",
+    );
+    let n = texts(&t);
+    let color = |n: &PathNode| (n.fill[0] > 0.0, n.fill[1] > 0.0, n.fill[2] > 0.0);
+    let (red, lime, blue) = ((true, false, false), (false, true, false), (false, false, true));
+    assert_eq!(n.iter().map(color).collect::<Vec<_>>(), [red, red, red, blue, lime, lime, lime]);
+    // 部品の置き場（四角の左下）：下線はベースラインの下、取り消し線は上
+    assert!((50.0..54.0).contains(&glyphs(&t, &n[0])[0].y));
+    assert!((40.0..48.0).contains(&glyphs(&t, &n[6])[0].y));
+    // 点線は、点ごとの部品にする
+    let dots = |len: &str| {
+        let t = tree(&format!(
+            "<text font-size='20' textLength='{len}' lengthAdjust='spacingAndGlyphs' \
+             style='text-decoration:underline dotted'>aaaaaaaaaa</text>"
+        ));
+        glyphs(&t, &texts(&t)[0]).len()
+    };
+    assert!(dots("100") > 10);
+}

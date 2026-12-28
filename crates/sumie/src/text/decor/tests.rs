@@ -927,12 +927,12 @@ fn keep_matches_a_grid() {
         let (x0, y0) = (n(5), n(5));
         let area = Rect { x0, y0, x1: x0 + n(20), y1: y0 + n(12) };
         let lines: Vec<(f64, f64)> = (0..case % 4).map(|_| (n(18) - 2.0, n(18))).collect();
-        let cuts: Vec<Cut> = (0..n(9) as usize)
+        let cuts: Vec<InkCut> = (0..n(9) as usize)
             .map(|_| {
                 let from = n(26) - 2.0;
                 let gap = Gap { from, to: from + n(7) };
                 let row = n(lines.len() as u64 + 1) as usize;
-                Cut::new(gap, lines.get(row).copied())
+                InkCut::new(gap, lines.get(row).copied())
             })
             .collect();
         let b = free();
@@ -969,10 +969,10 @@ fn keep_matches_a_grid() {
 fn keep_cost_of_nested_rows() {
     for n in [1u64, 4, 16, 60] {
         let area = Rect { x0: -1.0, y0: 0.0, x1: 10.0 * n as f64, y1: 200.0 };
-        let cuts: Vec<Cut> = (0..n)
+        let cuts: Vec<InkCut> = (0..n)
             .map(|k| {
                 let from = 10.0 * k as f64;
-                Cut::new(Gap { from, to: from + 5.0 }, Some((1.0 + k as f64, 199.0 - k as f64)))
+                InkCut::new(Gap { from, to: from + 5.0 }, Some((1.0 + k as f64, 199.0 - k as f64)))
             })
             .collect();
         let b = free();
@@ -992,9 +992,9 @@ fn keep_cost_of_many_cuts() {
         let area = Rect { x0: -1.0, y0: 0.0, x1: 10.0 * n as f64, y1: 200.0 };
         // 2 で割り切れない歩幅で、全部の位置を 1 度ずつ回る
         let step = 2 * (n / 3) + 1;
-        let cuts: Vec<Cut> = (0..n)
+        let cuts: Vec<InkCut> = (0..n)
             .map(|k| 10.0 * ((k * step) % n) as f64)
-            .map(|from| Cut::new(Gap { from, to: from + 5.0 }, Some((1.0, 199.0))))
+            .map(|from| InkCut::new(Gap { from, to: from + 5.0 }, Some((1.0, 199.0))))
             .collect();
         let b = free();
         let mut out = MVec::new(&b);
@@ -1021,14 +1021,14 @@ fn work_is_paid_everywhere() {
     let before = b.work();
     ink(path, &Transform::IDENTITY, Band { lo: 2.0, hi: 4.0 }, 0.0, &b).unwrap();
     assert_eq!(b.work() - before, 1584, "墨");
-    let cut = |from: f64, rows| Cut::new(Gap { from, to: from + 2.0 }, rows);
+    let cut = |from: f64, rows| InkCut::new(Gap { from, to: from + 2.0 }, rows);
     let cuts = [cut(1.0, None), cut(5.0, Some((2.0, 4.0))), cut(9.0, Some((3.0, 6.0))), cut(4.0, Some((50.0, 60.0)))];
     let mut out = MVec::new(&b);
     let before = b.work();
     keep_rects(Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }, &cuts, &mut out, &b).unwrap();
     assert_eq!(b.work() - before, 800, "残す矩形");
     // 全部が覆われて、矩形を 1 つも書かない
-    let cuts: Vec<Cut> = (0..8).map(|_| Cut::new(Gap { from: -1.0, to: 30.0 }, None)).collect();
+    let cuts: Vec<InkCut> = (0..8).map(|_| InkCut::new(Gap { from: -1.0, to: 30.0 }, None)).collect();
     let before = b.work();
     keep_rects(Rect { x0: 0.0, y0: 0.0, x1: 20.0, y1: 10.0 }, &cuts, &mut out, &b).unwrap();
     assert!(out.is_empty());
@@ -1123,7 +1123,7 @@ fn wild_values_stay_finite() {
                             ) {
                                 assert!(g.from.is_finite() && g.to.is_finite());
                                 let mut out = MVec::new(&b);
-                                let cuts = [Cut::new(g, None), Cut::new(g, Some((top, bottom)))];
+                                let cuts = [InkCut::new(g, None), InkCut::new(g, Some((top, bottom)))];
                                 if shape != LineShape::Empty {
                                     keep_rects(shape.clip_area(), &cuts, &mut out, &b).unwrap();
                                 }
@@ -1278,7 +1278,7 @@ fn digest_is_the_same_everywhere() {
             if let Some(ink) = ink(path, &t, band, 0.0, &b).unwrap() {
                 [ink.left, ink.right].into_iter().for_each(&mut put);
                 for at in [0.0, size * 1.1, size * 2.3] {
-                    cuts.extend(line.gap(ink, run.x, at, 1.0, Some(by(shift.x))).map(|g| Cut::new(g, None)));
+                    cuts.extend(line.gap(ink, run.x, at, 1.0, Some(by(shift.x))).map(|g| InkCut::new(g, None)));
                 }
             }
         }
@@ -1339,10 +1339,10 @@ fn calibrate() {
     let area = Rect { x0: 0.0, y0: 0.0, x1: 9000.0, y1: 40.0 };
     for (name, n, lines) in [("切れ目 1 つ", 1u32, 1u32), ("切れ目 4 千", 4000, 1), ("外の線 20 本 × 200", 4000, 20)]
     {
-        let cuts: Vec<Cut> = (0..n)
+        let cuts: Vec<InkCut> = (0..n)
             .map(|k| {
                 let (from, row) = (f64::from(k.wrapping_mul(7919) % n) * 2.0, f64::from(k % lines));
-                Cut::new(Gap { from, to: from + 1.0 }, (lines > 1).then_some((row, 40.0 - row)))
+                InkCut::new(Gap { from, to: from + 1.0 }, (lines > 1).then_some((row, 40.0 - row)))
             })
             .collect();
         say(name, &|b| {
