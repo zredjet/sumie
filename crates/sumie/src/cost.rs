@@ -552,6 +552,17 @@ pub(crate) const fn aat_replaced(most: u64) -> u64 {
 
 // V：可変の座標・gvar（軸 1 つは上の VAR_AXIS、差分と点の番号 1 つは VAR_DELTA、ほかの 1 歩は OP_STEP）
 
+// V1：縦書きの送りと原点
+
+/// `VORG` の並びが番号の順かを確かめる手間（記録 1 つで 2 バイトを読んで比べる）。
+pub(crate) const fn vert_rows(rows: u64) -> u64 {
+    rows.saturating_mul(2)
+}
+/// 字形 1 つの縦の送りと原点を引く手間（`rows` は `VORG` の記録の数。ない書体は 0）。
+pub(crate) const fn vert_glyph(rows: u64) -> u64 {
+    OP_STEP.saturating_add(search(rows))
+}
+
 // H：字の並びを作る・方式の選び
 
 /// 値の組に入る 1 回：長さの決まった欄と番号を、前の組と比べる（番号を引く手間は別に払う）。

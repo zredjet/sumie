@@ -1146,6 +1146,10 @@ pub mod naive_var;
 pub mod var;
 pub mod var_mix;
 
+// V1：縦書きの表
+
+pub mod vert;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,10 +67,14 @@ pub(crate) enum Table {
     Gvar,
     Hvar,
     Mvar,
+    /// 縦書きの送りと原点（V1）
+    Vhea,
+    Vmtx,
+    Vorg,
 }
 
 /// 使う表の数。
-const TABLES: usize = Table::Mvar as usize + 1;
+const TABLES: usize = Table::Vorg as usize + 1;
 
 /// 名前から表の番号。
 fn table_of(tag: &[u8]) -> Option<Table> {
@@ -103,6 +107,9 @@ fn table_of(tag: &[u8]) -> Option<Table> {
         b"gvar" => Table::Gvar,
         b"HVAR" => Table::Hvar,
         b"MVAR" => Table::Mvar,
+        b"vhea" => Table::Vhea,
+        b"vmtx" => Table::Vmtx,
+        b"VORG" => Table::Vorg,
         _ => return None,
     })
 }
