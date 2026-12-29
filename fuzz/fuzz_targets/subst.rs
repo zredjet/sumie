@@ -7,8 +7,11 @@ use sumie::fuzzing::{Check, build_ops, document_parse, same_pixels};
 
 fuzz_target!(|data: &[u8]| {
     let (var, plain) = sumie_testkit::var_gen::pair(data);
-    let checks =
-        [("document", document_parse(&var).check), ("tree", build_ops(&var).check), ("subst", same_pixels(&var, &plain))];
+    let checks = [
+        ("document", document_parse(&var).check),
+        ("tree", build_ops(&var).check),
+        ("subst", same_pixels(&var, &plain)),
+    ];
     for (stage, check) in checks {
         if let Check::Violation(what) = check {
             panic!("subst（{stage}）：{what}\n{}\n{}", String::from_utf8_lossy(&var), String::from_utf8_lossy(&plain));

@@ -96,9 +96,8 @@ impl<'b> AlongPaths<'b> {
         budget: &'b Budget<'b>,
     ) -> Result<Self, Error> {
         let mut out = AlongPaths::new(budget);
-        let mut parents = flow.elems.as_slice().iter();
         // `textPath` は入れ子にならないので、道の外の親を持つ要素だけを見る
-        while let Some(e) = parents.next() {
+        for e in flow.elems.as_slice() {
             budget.spend(cost::OP_STEP)?;
             let outer = flow.elems.get(e.parent as usize).is_some_and(|p| p.on_path == 0);
             if e.on_path != 0
