@@ -80,6 +80,20 @@ impl<'a, 'b> Shaper<'a, 'b> {
         Ok(MainFont { face, coords, scale: if scale < MOST { scale } else { MOST }, aspect })
     }
 
+    /// 値の組 `style` の主な書体の、`x` の高さ（1 em に対する比。いつも正）。
+    pub(crate) fn ex_height(
+        &mut self,
+        docs: &mut TextDocs<'_, 'a, 'b>,
+        input: &TextInput<'_>,
+        style: &TextStyle,
+    ) -> Result<f64, Error> {
+        let numbers = docs.book.numbers(input, docs.selector, style)?;
+        let font = numbers.font(input, docs.selector, style)?;
+        let coords = self.item_coords((docs.book, docs.variations), input, (font.main, false), style, &numbers)?;
+        let synth = synth_marks(docs.selector.style(font.main, &font), style);
+        self.aspect_of(docs.variations, (font.main, coords, synth), AdjustMetric::ExHeight)
+    }
+
     /// 書体の寸法（1 em に対する比。いつも正）。
     fn aspect_of(
         &mut self,

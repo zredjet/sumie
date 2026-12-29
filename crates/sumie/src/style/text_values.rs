@@ -14,6 +14,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind as Tk, ident_is};
 use crate::error::Error;
+use crate::math;
 use crate::mem::{Frozen, MVec, Plain};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
 use crate::style::computed::{
@@ -65,18 +66,48 @@ pub(crate) const BASE_SHIFT: u8 = 4;
 ///
 /// `auto`：`text` の決まった基準線（`text` とその外では、動かない）
 const WORD_AUTO: u8 = 0;
-/// `alphabetic`・`use-script`：動かない
-const WORD_STILL: u8 = 1;
-/// `hanging` など：動く
-const WORD_MOVES: u8 = 2;
-/// `no-change`・`reset-size`：箱のある親の決まった基準線
-const WORD_PARENT: u8 = 3;
+/// `no-change`・`reset-size`：箱のある親の決まった基準線（ほかの言葉は [`LINE_ALPHABETIC`] など）
+const WORD_PARENT: u8 = 8;
+
+/// 決まった基準線の種類（0 は書いていないのと同じ）。`alphabetic`・`use-script` は、横書きでは動かない。
+pub(crate) const LINE_ALPHABETIC: u8 = 1;
+pub(crate) const LINE_MIDDLE: u8 = 2;
+pub(crate) const LINE_CENTRAL: u8 = 3;
+pub(crate) const LINE_HANGING: u8 = 4;
+pub(crate) const LINE_MATHEMATICAL: u8 = 5;
+pub(crate) const LINE_TOP: u8 = 6;
+pub(crate) const LINE_BOTTOM: u8 = 7;
+
+/// 基準線の言葉の種類（ほかの言葉は 0）。
+fn line_kind(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<u8, Error> {
+    for (kind, words) in [
+        (LINE_ALPHABETIC, &[&b"alphabetic"[..], b"use-script"][..]),
+        (LINE_MIDDLE, &[b"middle"]),
+        (LINE_CENTRAL, &[b"central"]),
+        (LINE_HANGING, &[b"hanging"]),
+        (LINE_MATHEMATICAL, &[b"mathematical"]),
+        (LINE_TOP, &[b"text-before-edge", b"before-edge"]),
+        (LINE_BOTTOM, &[b"text-after-edge", b"after-edge", b"ideographic"]),
+    ] {
+        if is_word(buf, value, words, budget)? {
+            return Ok(kind);
+        }
+    }
+    Ok(0)
+}
 
 /// 自分の `alignment-baseline`・`baseline-shift`（受け継がないが、`inherit` が親の言葉を見る）：`alphabetic`・ほかの動く言葉・0 でない
 /// ずれ（どれもなければ `baseline`）。
 const OWN_ALPHABETIC: u8 = 1;
 const OWN_ALIGNMENT: u8 = 2;
 const OWN_SHIFT: u8 = 4;
+/// ずれが `sub`・`super`（どちらでもなければ長さ：[`TextValues::own_shift`]）
+const OWN_SUB: u8 = 8;
+const OWN_SUPER: u8 = 16;
+const OWN_SHIFTS: u8 = OWN_SHIFT | OWN_SUB | OWN_SUPER;
+
+/// `baseline-shift` の和の頭打ち。
+const MOST_SHIFT: f64 = 1e30;
 
 /// 文字の計算した値。
 #[repr(C)]
@@ -98,6 +129,12 @@ pub(crate) struct TextValues {
     /// 字の間・語の間（% か % の混ざった計算なら、文字の大きさに対するもの。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
     letter: f64,
     word: f64,
+    /// 直の字に効く `baseline-shift` の和（ユーザー単位。上が正）：長さと % の分と、`sub`・`super` を書いた要素の文字の大きさの和（`super`
+    /// が正。書体の高さの半分を掛ける）
+    pub(crate) shift: f64,
+    pub(crate) shift_em: f64,
+    /// 自分の `baseline-shift` の長さ
+    own_shift: f64,
     /// `font-size-adjust: from-font` を書いた要素（値を持つ並びの中の番号。書いた要素の書体で数に直してから受け継ぐ）
     pub(crate) adjust_owner: u32,
     /// 言語を書いた属性（`XmlDoc::attrs` の番号。なければ NONE）
@@ -142,14 +179,18 @@ pub(crate) struct TextValues {
     base_word: u8,
     /// `alignment-baseline` と `baseline-shift` の自分の言葉（[`OWN_ALPHABETIC`] など）
     base_own: u8,
-    /// `dominant-baseline` の決まった基準線が動くか（1 か 0）：箱のあるいちばん近い要素（自分も）と、`text`
+    /// `dominant-baseline` の決まった基準線（[`LINE_ALPHABETIC`] など）：箱のあるいちばん近い要素（自分も）と、`text`
     base_box: u8,
     base_text: u8,
+    /// 自分の `alignment-baseline`（[`LINE_ALPHABETIC`] など）
+    base_align: u8,
+    /// 直の字の基準線を決めるもの（[`LINE_ALPHABETIC`] など）：`text` と、要素の `dominant-baseline`（`auto` なら 0）・`alignment-baseline`
+    pub(crate) base: [u8; 3],
     /// 縦書きか（[`Computed::vertical`] と同じ）
     pub(crate) vertical: u8,
     /// `text-orientation`（`style::text::ORIENT_MIXED` など）
     pub(crate) orient: u8,
-    pad: [u8; 5],
+    pad: [u8; 1],
 }
 
 impl Plain for TextValues {}
@@ -168,6 +209,9 @@ impl TextValues {
             adjust: 0.0,
             letter: 0.0,
             word: 0.0,
+            shift: 0.0,
+            shift_em: 0.0,
+            own_shift: 0.0,
             adjust_owner: NONE,
             lang_at: NONE,
             letter_pct: 0,
@@ -194,9 +238,11 @@ impl TextValues {
             base_own: 0,
             base_box: 0,
             base_text: 0,
+            base_align: 0,
+            base: [0; 3],
             vertical: 0,
             orient: text::ORIENT_MIXED,
-            pad: [0; 5],
+            pad: [0; 1],
         }
     }
 
@@ -230,6 +276,7 @@ impl TextValues {
         if boxless {
             (self.lines, self.baseline) = (parent.lines, parent.baseline);
             (self.base_box, self.base_text) = (parent.base_box, parent.base_text);
+            (self.base, self.shift, self.shift_em) = (parent.base, parent.shift, parent.shift_em);
             return;
         }
         // 線の形は、線をいちばん近くで書いた要素のもの
@@ -237,10 +284,9 @@ impl TextValues {
         self.lines = ((self.own_lines | parent.lines) & text::LINE_KINDS) | (shape & !text::LINE_KINDS);
         let inside = matches!(role, Role::Span | Role::Link);
         let dominant = match self.base_word {
-            WORD_MOVES => 1,
             WORD_PARENT => parent.base_box,
             WORD_AUTO if inside => parent.base_text,
-            _ => 0,
+            kind => kind,
         };
         self.base_box = dominant;
         self.base_text = match role {
@@ -249,13 +295,29 @@ impl TextValues {
             Role::Span | Role::Link => parent.base_text,
         };
         self.baseline = 0;
+        (self.base, self.shift, self.shift_em) = ([0; 3], 0.0, 0.0);
         if role == Role::Outer {
             return;
         }
+        let own = if self.base_word == WORD_AUTO { 0 } else { dominant };
+        // `text` に書いた `alignment-baseline` は効かない
+        self.base = [self.base_text, own, if inside { self.base_align } else { 0 }];
+        if inside {
+            (self.shift, self.shift_em) = (parent.shift, parent.shift_em);
+        }
+        if self.base_own & OWN_SUPER != 0 {
+            self.shift_em += self.size;
+        } else if self.base_own & OWN_SUB != 0 {
+            self.shift_em -= self.size;
+        } else if self.base_own & OWN_SHIFT != 0 {
+            self.shift += self.own_shift;
+        }
+        self.shift = math::clamp(self.shift, -MOST_SHIFT, MOST_SHIFT);
+        self.shift_em = math::clamp(self.shift_em, -MOST_SHIFT, MOST_SHIFT);
         // `alignment-baseline: alphabetic` は `dominant-baseline` の言葉を打ち消すが、`auto` は打ち消さない
         if self.base_own & OWN_ALIGNMENT != 0 {
             self.baseline |= BASE_ALIGNMENT;
-        } else if dominant != 0 && (self.base_own & OWN_ALPHABETIC == 0 || self.base_word == WORD_AUTO) {
+        } else if dominant > LINE_ALPHABETIC && (self.base_own & OWN_ALPHABETIC == 0 || self.base_word == WORD_AUTO) {
             self.baseline |= BASE_DOMINANT;
         }
         if self.base_own & OWN_SHIFT != 0 || (inside && parent.baseline & BASE_SHIFT != 0) {
@@ -519,7 +581,16 @@ pub(crate) fn text_values(
     budget.spend(cost::TEXT_VALUES)?;
     let init = TextValues::initial(cx.base.default_font);
     // 受け継がないものは初期の値から
-    let mut v = TextValues { size: c.font_size, vertical: c.vertical, bidi: 0, base_own: 0, own_lines: 0, ..*parent };
+    let mut v = TextValues {
+        size: c.font_size,
+        vertical: c.vertical,
+        bidi: 0,
+        base_own: 0,
+        base_align: 0,
+        own_shift: 0.0,
+        own_lines: 0,
+        ..*parent
+    };
     let (mut space, mut wrap) = (None, None);
     for s in specs {
         budget.spend(cost::OP_STEP)?;
@@ -636,8 +707,14 @@ fn copy_slot(v: &mut TextValues, slot: Slot, from: &TextValues) {
         // 祖先の線は要素の値に依らず足す（[`TextValues::settle`]）
         Slot::Lines => v.own_lines = from.own_lines,
         Slot::Dominant => v.base_word = from.base_word,
-        Slot::Alignment => v.base_own = (v.base_own & OWN_SHIFT) | (from.base_own & !OWN_SHIFT),
-        Slot::Shift => v.base_own = (v.base_own & !OWN_SHIFT) | (from.base_own & OWN_SHIFT),
+        Slot::Alignment => {
+            v.base_own = (v.base_own & OWN_SHIFTS) | (from.base_own & !OWN_SHIFTS);
+            v.base_align = from.base_align;
+        }
+        Slot::Shift => {
+            v.base_own = (v.base_own & !OWN_SHIFTS) | (from.base_own & OWN_SHIFTS);
+            v.own_shift = from.own_shift;
+        }
     }
 }
 
@@ -724,12 +801,10 @@ fn read_slot(
         Slot::Dominant => {
             v.base_word = if is_word(buf, s.value, &[b"auto"], budget)? {
                 WORD_AUTO
-            } else if is_word(buf, s.value, &[b"alphabetic", b"use-script"], budget)? {
-                WORD_STILL
             } else if is_word(buf, s.value, &[b"no-change", b"reset-size"], budget)? {
                 WORD_PARENT
             } else {
-                WORD_MOVES
+                line_kind(buf, s.value, budget)?
             };
         }
         Slot::Alignment => {
@@ -738,14 +813,30 @@ fn read_slot(
             } else {
                 flag(!is_word(buf, s.value, &[b"auto", b"baseline"], budget)?, OWN_ALIGNMENT)
             };
-            v.base_own = (v.base_own & OWN_SHIFT) | own;
+            v.base_own = (v.base_own & OWN_SHIFTS) | own;
+            v.base_align = line_kind(buf, s.value, budget)?;
         }
         Slot::Shift => {
-            // % は行の高さに対して（0 かだけを見る）
-            let math_at = MathAt { basis: Some(c.line_height), ..math_at };
+            // % は文字の大きさに対して
+            let math_at = MathAt { basis: Some(c.font_size), ..math_at };
             let mut x = Values::new(buf, s.value, budget).with_math(math_at);
-            let still = x.eat_ident(b"baseline")? || x.length(true)?.is_some_and(|l| l.value == 0.0);
-            v.base_own = (v.base_own & !OWN_SHIFT) | flag(!still, OWN_SHIFT);
+            let own = if x.eat_ident(b"baseline")? {
+                0
+            } else if x.eat_ident(b"sub")? {
+                OWN_SHIFT | OWN_SUB
+            } else if x.eat_ident(b"super")? {
+                OWN_SHIFT | OWN_SUPER
+            } else if let Some(l) = x.length(true)? {
+                v.own_shift = if l.unit == Unit::Percent {
+                    l.value / 100.0 * c.font_size
+                } else {
+                    resolve(l, c.font_size, c.line_height, &cx.base, Axis::X).unwrap_or(0.0)
+                };
+                flag(l.value != 0.0, OWN_SHIFT)
+            } else {
+                0
+            };
+            v.base_own = (v.base_own & !OWN_SHIFTS) | own;
         }
     }
     Ok(())

@@ -34,7 +34,10 @@ use crate::report::{Added, MissingChar, WarningKind};
 use crate::style::text::{
     LINE_DASHED, LINE_DOTTED, LINE_DOUBLE, LINE_KINDS, LINE_OVER, LINE_STYLE_SHIFT, LINE_THROUGH, LINE_UNDER, LINE_WAVY,
 };
-use crate::text::baseline::{Extents, bounded};
+use crate::style::text_values::{
+    LINE_ALPHABETIC, LINE_BOTTOM, LINE_CENTRAL, LINE_HANGING, LINE_MATHEMATICAL, LINE_MIDDLE, LINE_TOP,
+};
+use crate::text::baseline::{Baseline, Extents, Placing, Shifts, bounded};
 use crate::text::bidi::{BidiMark, BidiWay, settle_levels};
 use crate::text::book::StyleBook;
 use crate::text::decor::{Axis, LineKind, LineRule, LineShape, LineStyle, Run, Thickness, WaveSnap, line, line_weight};
@@ -484,6 +487,15 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 span_word(s, bidi_way(flow, e), rows.mode),
                 e.values | u32::from(lines_of(flow, e.values)) << 24,
             ])?;
+            if let Some(v) = flow.values.get(e.values as usize) {
+                let [text, own, align] = v.base;
+                let moved = v.shift != 0.0 || v.shift_em != 0.0;
+                key.push(packed([text, own, align, u8::from(moved) | u8::from(e.boxed != 0) << 1]))?;
+                if moved {
+                    key.append_slice(&number_words(v.shift))?;
+                    key.append_slice(&number_words(v.shift_em))?;
+                }
+            }
         }
         // 数は、上の語の `unicode-bidi` でわかる
         for s in rows.bidi.as_slice() {
@@ -684,11 +696,13 @@ impl<'b> TextMaker<'_, '_, 'b> {
                 p.exact = u32::from(exact == Some(true));
             }
             let shift = tall.map_or((0.0, 0.0), |(up, _, s, _)| piece_shift(piece, turn, up, s));
-            let orient = self.values.input(rows).style(style).map_or(Stance::Flat, |s| s.stance);
-            let sink = tall.map_or(0.0, |t| central_sink(orient, &t));
+            let (sink, middle) = match &tall {
+                Some(t) => self.settle_sink(flow, rows, head.elem, t)?,
+                None => (0.0, 0.0),
+            };
             let piece = &TextPiece { sink, ..*piece };
             let tall = tall.map_or((0.0, 0.0), |(up, down, s, _)| (up / s, down / s));
-            let (shape, drawn) = self.add_glyphs(piece, (turn, shift), (shaped, layout), &mut block.warn)?;
+            let (shape, drawn) = self.add_glyphs(piece, (turn, shift, middle), (shaped, layout), &mut block.warn)?;
             let own = reference_box(piece, turn, tall, &shape);
             if own.has_area() {
                 block.bounds = block.bounds.union(&own);
@@ -725,7 +739,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         {
             let pieces = pieces.unwrap_or(&[]);
             let form = lines >> LINE_STYLE_SHIFT;
-            let orient = self.values.input(rows).style(style).map_or(Stance::Flat, |s| s.stance);
+            let sunk = self.settle_sink(flow, rows, p.elem, &tall)?;
             let kinds = |sets: &[(u8, LineKind)]| -> [Option<LineKind>; 2] {
                 let mut out = [None; 2];
                 for (slot, (bit, kind)) in out.iter_mut().zip(sets) {
@@ -735,8 +749,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
             };
             let under = kinds(&[(LINE_UNDER, LineKind::Under), (LINE_OVER, LineKind::Over)]);
             let through = kinds(&[(LINE_THROUGH, LineKind::Through)]);
-            let before = self.add_lines(pieces, (under, form, orient), tall, &mut p.line_bounds)?;
-            let after = self.add_lines(pieces, (through, form, orient), tall, &mut p.line_bounds)?;
+            let before = self.add_lines(pieces, (under, form, sunk), tall, &mut p.line_bounds)?;
+            let after = self.add_lines(pieces, (through, form, sunk), tall, &mut p.line_bounds)?;
             p.lines = [before, after];
         }
         self.parts.push(p)
@@ -747,7 +761,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
     fn add_lines(
         &mut self,
         pieces: &[TextPiece],
-        (kinds, form, orient): ([Option<LineKind>; 2], u8, Stance),
+        (kinds, form, (sink, middle)): ([Option<LineKind>; 2], u8, (f64, f64)),
         (up, down, s, px): (f64, f64, f64, f64),
         bounds: &mut Rect,
     ) -> Result<LineRun, Error> {
@@ -762,12 +776,11 @@ impl<'b> TextMaker<'_, '_, 'b> {
             _ => LineStyle::Solid,
         };
         let extents = Extents::new(up, down, 0.0, px);
-        let sink = central_sink(orient, &(up, down, s, px));
         let rule = LineRule::Plain { middle: false };
         for kind in kinds.into_iter().flatten() {
             let Some(line) = line(kind, look, line_weight(Thickness::Auto, px), rule, &extents) else { continue };
             // 縦書きの下線は、立てた字の左の端の外に引く
-            let under = if sink != 0.0 && kind == LineKind::Under { px / 2.0 / s - sink } else { 0.0 };
+            let under = if middle != 0.0 && kind == LineKind::Under { px / 2.0 / s - middle } else { 0.0 };
             for piece in pieces {
                 budget.spend(cost::TEXT_PIECE)?;
                 let piece = &TextPiece { sink: sink + under, ..*piece };
@@ -875,6 +888,48 @@ impl<'b> TextMaker<'_, '_, 'b> {
         Ok(Some((up, down, s, px)))
     }
 
+    /// 要素の直の字を、基準線の指定（`dominant-baseline`・`alignment-baseline`・`baseline-shift`）で下（縦書きは左）へずらす量と、そのうち
+    /// 縦書きの既定の真ん中の分（ユーザー単位）。`sub`・`super` の高さは、書いた要素の大きさと、字の要素の書体で決める。
+    fn settle_sink(
+        &mut self,
+        flow: &TextFlow<'_>,
+        rows: &TextRows<'_>,
+        elem: u32,
+        tall: &Tall,
+    ) -> Result<(f64, f64), Error> {
+        let Some(e) = flow.elems.get(elem as usize) else { return Ok((0.0, 0.0)) };
+        let Some(v) = flow.values.get(e.values as usize) else { return Ok((0.0, 0.0)) };
+        let input = self.values.input(rows);
+        let Some(style) = input.style(e.values) else { return Ok((0.0, 0.0)) };
+        let middle = central_sink(style.stance, tall);
+        if v.base == [0; 3] && v.shift == 0.0 && v.shift_em == 0.0 {
+            return Ok((middle, middle));
+        }
+        let &(up, down, s, px) = tall;
+        let ex = if v.base.contains(&LINE_MIDDLE) {
+            self.shaper.ex_height(&mut self.fonts.docs(), &input, style)? * px
+        } else {
+            0.0
+        };
+        let usual = if matches!(style.stance, Stance::Mixed | Stance::Upright) {
+            Baseline::Central
+        } else {
+            Baseline::Alphabetic
+        };
+        let [text, own, align] = v.base.map(baseline_of);
+        let rise = v.shift * s + v.shift_em / v.size * (up + down) / 2.0;
+        let placing = Placing {
+            text: text.unwrap_or(usual),
+            own,
+            align,
+            usual,
+            shifts: Shifts::NONE.with(-rise),
+            snapped: rows.mode == WritingMode::Horizontal && e.boxed != 0,
+        };
+        let placed = placing.settle(&Extents::new(up, down, ex, px));
+        Ok(((placed.at + placed.nudge) / s, middle))
+    }
+
     /// 送りの箱（まとまりごとの送り × その書体の高さ。丸めない）を足す。
     fn add_cells(
         &mut self,
@@ -908,7 +963,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
     fn add_glyphs(
         &mut self,
         piece: &TextPiece,
-        (turn, shift): ((f64, f64), (f64, f64)),
+        (turn, shift, middle): ((f64, f64), (f64, f64), f64),
         (shaped, layout): (&ShapedText<'_>, &TextLayout<'_>),
         warned: &mut u32,
     ) -> Result<(Rect, Rect), Error> {
@@ -916,7 +971,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let from = self.index(self.glyphs.len())?;
         let (mut bounds, mut drawn) = (Rect::EMPTY, Rect::EMPTY);
         let mut linear: Option<(u32, LinearNo, [f64; 4])> = None;
-        let sunk = TextPiece { x: 0.0, y: 0.0, ..*piece }.point(turn, 0.0, 0.0);
+        let still = TextPiece { x: 0.0, y: 0.0, ..*piece };
+        let (sunk, stood) = (still.point(turn, 0.0, 0.0), still.point(turn, 0.0, -middle));
         for placed in piece.glyphs.of(layout.glyphs.as_slice()) {
             budget.spend(cost::TEXT_GLYPH)?;
             let (Some(glyph), Some(run), Some(look)) = (
@@ -945,10 +1001,16 @@ impl<'b> TextMaker<'_, '_, 'b> {
                     (no, m)
                 }
             };
-            bounds =
-                bounds.union(&shape_box(piece, turn, (placed.x, placed.y), look.size, stands, &swollen(&rec, 1.0)));
-            // 立てた字は、もう真ん中にある
-            let sink = if stands { (0.0, 0.0) } else { sunk };
+            bounds = bounds.union(&shape_box(
+                piece,
+                turn,
+                (placed.x, placed.y),
+                look.size,
+                stands.then_some(middle),
+                &swollen(&rec, 1.0),
+            ));
+            // 立てた字は、もう真ん中にあるので、ほかのずれだけ
+            let sink = if stands { stood } else { sunk };
             let (x, y) = (placed.x + shift.0 + sink.0, placed.y + shift.1 + sink.1);
             let to = Transform { a, b, c, d, e: x, f: y };
             drawn = drawn.union(&swollen(&rec, BOLD_MITER).transformed(&to));
@@ -1011,6 +1073,20 @@ type Tall = (f64, f64, f64, f64);
 /// 書き方では 0。
 fn central_sink(orient: Stance, &(up, down, s, _): &Tall) -> f64 {
     if matches!(orient, Stance::Mixed | Stance::Upright) { (up - down) / 2.0 / s } else { 0.0 }
+}
+
+/// 基準線の種類（書いていなければ None）。
+fn baseline_of(kind: u8) -> Option<Baseline> {
+    Some(match kind {
+        LINE_ALPHABETIC => Baseline::Alphabetic,
+        LINE_MIDDLE => Baseline::Middle,
+        LINE_CENTRAL => Baseline::Central,
+        LINE_HANGING => Baseline::Hanging,
+        LINE_MATHEMATICAL => Baseline::Mathematical,
+        LINE_TOP => Baseline::Top,
+        LINE_BOTTOM => Baseline::Bottom,
+        _ => return None,
+    })
 }
 
 /// 値の組の、飾りの線の位（`style::text::LINE_UNDER` など）。
@@ -1125,7 +1201,14 @@ fn swollen(rec: &super::OutlineRec, grow: f64) -> Rect {
 }
 
 /// 原点が `at`（ユーザー単位）の字形の、字の形の箱 `b`（[`swollen`]）をかけらの中の u・v で返す。
-fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f64, stands: bool, b: &Rect) -> Rect {
+fn shape_box(
+    piece: &TextPiece,
+    (cos, sin): (f64, f64),
+    at: (f64, f64),
+    size: f64,
+    stands: Option<f64>,
+    b: &Rect,
+) -> Rect {
     if b.is_empty() {
         return Rect::EMPTY;
     }
@@ -1134,9 +1217,9 @@ fn shape_box(piece: &TextPiece, (cos, sin): (f64, f64), at: (f64, f64), size: f6
     let (along, down) = if piece.vertical != 0 { (dy, -dx) } else { (dx, dy) };
     let along = if piece.stretch == 0.0 { 0.0 } else { along / piece.stretch };
     let (u, v) = (along * cos + down * sin, down * cos - along * sin);
-    if stands {
-        // 立てた字の右は v の負、上は u の負。箱に掛かるずれは、立てた字には掛からない
-        let v = v - piece.sink;
+    if let Some(middle) = stands {
+        // 立てた字の右は v の負、上は u の負。箱に掛かるずれのうち、真ん中の分は、立てた字には掛からない
+        let v = v - middle;
         return Rect { x0: u - size * b.y1, y0: v - size * b.x1, x1: u - size * b.y0, y1: v - size * b.x0 };
     }
     Rect { x0: u + size * b.x0, y0: v - size * b.y1, x1: u + size * b.x1, y1: v - size * b.y0 }

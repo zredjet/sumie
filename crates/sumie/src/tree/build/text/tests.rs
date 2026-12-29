@@ -1925,3 +1925,42 @@ fn text_follows_a_path() {
         0
     );
 }
+
+/// 基準線の指定：字は、種類と書体の高さで決まる分だけ上下に動く。`baseline-shift` は中の要素へ積もる。
+#[test]
+fn text_moves_to_its_baseline() {
+    let at = |attrs: &str, body: &str| {
+        let t = tree(&format!("<text y='50' font-size='20' {attrs}>{body}</text>"));
+        let mut out = Vec::new();
+        for n in texts(&t) {
+            out.extend(glyphs(&t, &n).iter().map(|g| g.y - 50.0));
+        }
+        out
+    };
+    let one = |attrs: &str| at(attrs, "a")[0];
+    let span = |attrs: &str| at("", &format!("<tspan {attrs}>a</tspan>"))[0];
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.6, "{a} {b}");
+    assert_eq!(one(""), one("dominant-baseline='alphabetic'"));
+    let (top, bottom) = (one("dominant-baseline='text-before-edge'"), one("dominant-baseline='ideographic'"));
+    assert!(top > 10.0 && bottom < 0.0);
+    near(one("dominant-baseline='central'"), (top + bottom) / 2.0);
+    near(one("dominant-baseline='hanging'"), top * 0.8);
+    near(one("dominant-baseline='mathematical'"), top * 0.5);
+    let middle = one("dominant-baseline='middle'");
+    assert!(middle > 1.0 && middle < top / 2.0);
+    near(span("alignment-baseline='middle'"), middle);
+    assert_eq!(one("alignment-baseline='middle'"), one(""));
+    // ずれ：正は上。割合は文字の大きさから。中へ積もる
+    near(span("baseline-shift='5'"), -5.0);
+    near(span("baseline-shift='-50%'"), 10.0);
+    near(span("baseline-shift='calc(1em - 5px)'"), -15.0);
+    near(one("baseline-shift='5'"), -5.0);
+    let rise = span("baseline-shift='super'");
+    near(rise, (bottom - top) / 2.0);
+    // `tspan` の中のずれは整数の px に寄る（ちょうど .5 は下へ）
+    assert!((span("baseline-shift='sub'") + rise).abs() < 1.1);
+    let g = at("", "a<tspan baseline-shift='super'>a<tspan baseline-shift='5'>a</tspan></tspan>a");
+    near(g[1], rise);
+    near(g[2], rise - 5.0);
+    assert_eq!((g[0], g[3]), (0.0, 0.0));
+}

@@ -53,7 +53,13 @@ fn flows(svg: &str) -> Vec<Flow> {
     walk_build(&d, d.refs.wants.as_slice(), &[], &b, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(&d, item, &s, &ids, &b)?;
-        let later = of_flow(&t, &b)?;
+        // 基準線は描くので断らないが、動く印（見える字だけ）を同じ表で確かめる
+        let moved = t.chars.as_slice().iter().find_map(|c| {
+            let e = t.elems.get(c.elem as usize)?;
+            let v = t.values.get(e.values as usize)?;
+            (e.visible != 0 && v.baseline != 0).then_some((Later::Baseline, e.node))
+        });
+        let later = of_flow(&t, &b)?.or(moved);
         let mut lang = Vec::new();
         for e in t.elems.as_slice() {
             let v = t.values.get(e.values as usize).unwrap();
