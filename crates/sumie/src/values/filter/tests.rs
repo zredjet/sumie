@@ -14,10 +14,17 @@ fn read(src: &str, attr: bool) -> Option<Vec<FilterFn>> {
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let mut out = Vec::new();
     let cx = FilterCx { attr, viewport: true };
-    let n = filter_list(src.as_bytes(), Span::new(0, src.len()), cx, &budget, &mut |f| {
-        out.push(f);
-        Ok(())
-    })
+    let n = filter_list(
+        src.as_bytes(),
+        Span::new(0, src.len()),
+        cx,
+        MathAt::shape(cx.viewport, false),
+        &budget,
+        &mut |f| {
+            out.push(f);
+            Ok(())
+        },
+    )
     .unwrap()?;
     assert_eq!(n, out.len());
     Some(out)
@@ -106,6 +113,13 @@ fn css_validity_follows_chrome() {
         "url()",
         "blur(1px)url(#a)",
         "invert(1)invert(1)",
+        "blur(calc(1px + 2px))",
+        "blur(calc(-2px))",
+        "invert(calc(50%))",
+        "brightness(calc(-1))",
+        "hue-rotate(calc(1turn / 4))",
+        "drop-shadow(calc(1px) 0 calc(-1px) red)",
+        "drop-shadow(1px 2px rgb(calc(1) 2 3))",
     ];
     for v in ok {
         assert!(css(v).is_some(), "{v} は受ける");
@@ -142,8 +156,13 @@ fn css_validity_follows_chrome() {
         "foo(1)",
         "blur(1px) foo(1)",
         "red",
+        "blur(calc(2))",
+        "blur(calc(1%))",
+        "blur(calc(1% + 1px))",
+        "hue-rotate(calc(0))",
+        "invert(calc(1px))",
+        "drop-shadow(1px 0 calc(3) red)",
         // sumie がまだ読まない値（Chrome は受ける。M7。ADR-83 (3)）
-        "blur(calc(1px + 2px))",
         "invert(var(--x))",
     ];
     for v in bad {
@@ -285,7 +304,15 @@ fn viewport_units_need_a_viewport() {
     let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
     let cx = FilterCx { attr: false, viewport: false };
     for (src, ok) in [("blur(1vw)", false), ("drop-shadow(1vh 2px)", false), ("blur(1px)", true)] {
-        let r = filter_list(src.as_bytes(), Span::new(0, src.len()), cx, &budget, &mut |_| Ok(())).unwrap();
+        let r = filter_list(
+            src.as_bytes(),
+            Span::new(0, src.len()),
+            cx,
+            MathAt::shape(cx.viewport, false),
+            &budget,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
         assert_eq!(r.is_some(), ok, "{src}");
     }
 }
@@ -329,7 +356,7 @@ fn mutated_values_are_safe() {
         let budget = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
         for attr in [false, true] {
             let cx = FilterCx { attr, viewport: true };
-            let _ = filter_list(&b, Span::new(0, b.len()), cx, &budget, &mut |f| {
+            let _ = filter_list(&b, Span::new(0, b.len()), cx, MathAt::shape(cx.viewport, false), &budget, &mut |f| {
                 match f {
                     FilterFn::Blur(l) => assert!(l.value >= 0.0 && l.value.is_finite()),
                     FilterFn::Amount(_, x) => assert!(x >= 0.0 && x.is_finite()),

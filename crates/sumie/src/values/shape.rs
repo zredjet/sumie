@@ -1,15 +1,16 @@
 //! CSS の基本の形（`clip-path` の `circle()`・`ellipse()`・`inset()`・`rect()`・`xywh()`・`polygon()`・`path()` と参照の箱。
 //! CSS Shapes 1・CSS Masking 1）を読む（ADR-130）。
 //!
-//! Chrome が有効にする形の部分集合だけを読む（厳しい読み）。読めない値（壊れた値と、まだ描かない `calc()`・`min()` などの
-//! 関数・`polygon()` の `round`・`shape()`）は None で、呼び手は描かない（`NotYet`）。読めた値は Chrome でも有効。
-//! 長さは解かずに持つ（% は参照の箱で、ほかは要素の文脈で、木を作る段が解く）。
+//! Chrome が有効にする形の部分集合だけを読む（厳しい読み）。読めない値（壊れた値と、まだ描かない `polygon()` の `round`・
+//! `shape()`）は None で、呼び手は描かない（`NotYet`）。読めた値は Chrome でも有効。
+//! 長さは解かずに持つ（% は参照の箱で、ほかは要素の文脈で、木を作る段が解く）。数学の関数のある形は、参照の箱が決まってから
+//! （パスを書くときに）読み直す（[`Shape::computed`]）。
 
 use crate::budget::Budget;
 use crate::css::lex::{Kind, Token, ident_is};
 use crate::error::Error;
 use crate::mem::{MVec, Plain};
-use crate::values::{Length, Unit, Values};
+use crate::values::{Length, MathAt, Unit, Values};
 use crate::xml::lex::Span;
 
 /// 形の種類（[`Shape::kind`]）。0 は箱だけ。
@@ -79,10 +80,75 @@ pub(crate) struct Shape {
     pub(crate) evenodd: u8,
     pub(crate) round: u8,
     pub(crate) escaped: u8,
-    pub(crate) pad: [u8; 3],
+    /// 数学の関数があったか：割合の混ざった式は参照の箱で決まるので、パスを書くときに読み直す（`list` は宣言の値の範囲。
+    /// polygon の点は、もともと書くときに読む）
+    pub(crate) computed: u8,
+    pub(crate) pad: [u8; 2],
 }
 
 impl Plain for Shape {}
+
+/// 形の長さを読む文脈：数学の関数を計算する口と、参照の箱の幅と高さ（割合の基準。形だけを読む段では何でもよい）。
+pub(crate) struct ShapeCx<'f> {
+    pub(crate) math_at: MathAt<'f>,
+    pub(crate) sides: (f64, f64),
+}
+
+/// 割合の基準：参照の箱の幅・高さ・対角（circle の半径）。
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Width,
+    Height,
+    Diagonal,
+}
+
+/// 形の長さを読む口。
+struct ShapeReader<'s, 'b> {
+    v: Values<'s, 'b>,
+    sides: (f64, f64),
+    computed: bool,
+}
+
+/// 参照の箱の対角（circle の半径の割合の基準）。
+pub(crate) fn diagonal(w: f64, h: f64) -> f64 {
+    crate::math::hypot(w, h) / core::f64::consts::SQRT_2
+}
+
+impl<'s, 'b> core::ops::Deref for ShapeReader<'s, 'b> {
+    type Target = Values<'s, 'b>;
+    fn deref(&self) -> &Values<'s, 'b> {
+        &self.v
+    }
+}
+
+impl core::ops::DerefMut for ShapeReader<'_, '_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.v
+    }
+}
+
+impl ShapeReader<'_, '_> {
+    /// 長さか割合（単位のない数は 0 だけ）。`nonneg` なら負を受けない（計算の答えは 0 に切る）。
+    fn lp(&mut self, nonneg: bool, side: Side) -> Result<Option<Length>, Error> {
+        let t = self.v.peek()?;
+        if self.v.next_is_math()? {
+            self.computed = true;
+            let (w, h) = self.sides;
+            self.v.percents_of(Some(match side {
+                Side::Width => w,
+                Side::Height => h,
+                Side::Diagonal => diagonal(w, h),
+            }));
+            let l = self.v.length(false)?;
+            return Ok(l.and_then(|l| if nonneg { self.v.not_negative(l) } else { Some(l) }));
+        }
+        // 負を受けないなら読む前に見る（読み進めない）
+        if !matches!(t.kind, Kind::Number | Kind::Percentage | Kind::Dimension) || (nonneg && t.value < 0.0) {
+            return Ok(None);
+        }
+        self.v.length(false)
+    }
+}
 
 impl Shape {
     const EMPTY: Shape = Shape {
@@ -95,15 +161,21 @@ impl Shape {
         evenodd: 0,
         round: 0,
         escaped: 0,
-        pad: [0; 3],
+        computed: 0,
+        pad: [0; 2],
     };
 }
 
 /// `clip-path` の値（`range`）を読む（形の関数と箱の言葉をそれぞれ 1 つまで、順は問わない。どちらかは要る）。読めなければ
 /// None（壊れた値と、まだ描かない形）。
-pub(crate) fn read_clip_shape(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Shape>, Error> {
-    let budget = budget_ref(budget);
-    let mut v = Values::new(s, range, budget);
+pub(crate) fn read_clip_shape(
+    s: &[u8],
+    range: Span,
+    cx: &ShapeCx<'_>,
+    budget: &Budget<'_>,
+) -> Result<Option<Shape>, Error> {
+    let v = Values::new(s, range, budget_ref(budget)).with_math(cx.math_at);
+    let mut v = ShapeReader { v, sides: cx.sides, computed: false };
     let mut out = Shape::EMPTY;
     let (mut has_fn, mut has_box) = (false, false);
     while !v.at_end()? {
@@ -154,6 +226,10 @@ pub(crate) fn read_clip_shape(s: &[u8], range: Span, budget: &Budget<'_>) -> Res
             _ => return Ok(None),
         }
     }
+    if v.computed && out.kind != SHAPE_POLYGON {
+        out.computed = 1;
+        out.list = range;
+    }
     Ok((has_fn || has_box).then_some(out))
 }
 
@@ -179,32 +255,22 @@ fn box_word(s: &[u8], t: &Token) -> Option<u8> {
     }
 }
 
-/// 長さか割合（単位のない数は 0 だけ。関数（calc など）は読まない）。`nonneg` なら負を受けない。
-fn lp(v: &mut Values<'_, '_>, nonneg: bool) -> Result<Option<Length>, Error> {
-    let t = v.peek()?;
-    // 負を受けないなら読む前に見る（読み進めない）
-    if !matches!(t.kind, Kind::Number | Kind::Percentage | Kind::Dimension) || (nonneg && t.value < 0.0) {
-        return Ok(None);
-    }
-    v.length(false)
-}
-
 /// 閉じかっこまで読んだか（引数の終わり）。
-fn close(v: &mut Values<'_, '_>) -> Result<bool, Error> {
+fn close(v: &mut ShapeReader<'_, '_>) -> Result<bool, Error> {
     v.eat(Kind::RParen)
 }
 
 /// `circle( [<半径>]? [at <位置>]? )`・`ellipse( [<半径>{2}]? [at <位置>]? )`。半径は負でない長さか割合か closest-side・
 /// farthest-side。
-fn circle(v: &mut Values<'_, '_>, out: &mut Shape, ellipse: bool) -> Result<bool, Error> {
-    let radius = |v: &mut Values<'_, '_>| -> Result<Option<Lp>, Error> {
+fn circle(v: &mut ShapeReader<'_, '_>, out: &mut Shape, ellipse: bool) -> Result<bool, Error> {
+    let radius = |v: &mut ShapeReader<'_, '_>, side: Side| -> Result<Option<Lp>, Error> {
         if v.eat_ident(b"closest-side")? {
             return Ok(Some(Lp::word(LP_CLOSEST)));
         }
         if v.eat_ident(b"farthest-side")? {
             return Ok(Some(Lp::word(LP_FARTHEST)));
         }
-        Ok(lp(v, true)?.map(Lp::len_of))
+        Ok(v.lp(true, side)?.map(Lp::len_of))
     };
     let n = if ellipse { 2 } else { 1 };
     // 既定は closest-side
@@ -213,12 +279,12 @@ fn circle(v: &mut Values<'_, '_>, out: &mut Shape, ellipse: bool) -> Result<bool
             *x = Lp::word(LP_CLOSEST);
         }
     }
-    if let Some(r) = radius(v)? {
+    if let Some(r) = radius(v, if ellipse { Side::Width } else { Side::Diagonal })? {
         if let Some(x) = out.v.get_mut(0) {
             *x = r;
         }
         if ellipse {
-            let Some(r2) = radius(v)? else { return Ok(false) };
+            let Some(r2) = radius(v, Side::Height)? else { return Ok(false) };
             if let Some(x) = out.v.get_mut(1) {
                 *x = r2;
             }
@@ -231,7 +297,7 @@ fn circle(v: &mut Values<'_, '_>, out: &mut Shape, ellipse: bool) -> Result<bool
 }
 
 /// 位置（CSS Values 4 の `<position>`：値 1 つ・2 つ・4 つ。3 つは Chrome も読まない）。
-fn position(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+fn position(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     // 部品：横の言葉（left・right）・縦の言葉（top・bottom）・center・長さ
     #[derive(Clone, Copy, PartialEq)]
     enum P {
@@ -253,10 +319,20 @@ fn position(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
             P::V(true)
         } else if v.eat_ident(b"center")? {
             P::C
-        } else if let Some(l) = lp(v, false)? {
-            P::L(l)
         } else {
-            break;
+            // 長さの向き：1 つ目は横、2 つ目は縦。言葉と長さの組 2 つの形では、前の言葉の向き
+            let after = n.checked_sub(1).and_then(|k| parts.get(k).copied().flatten());
+            let wide = n == 0 || (n == 3 && matches!(after, Some(P::H(_))));
+            let back = v.v;
+            let Some(l) = v.lp(false, if wide { Side::Width } else { Side::Height })? else { break };
+            let l = if n == 1 && matches!(after, Some(P::H(_))) && v.is_computed() && v.peek()?.kind == Kind::Ident {
+                // `left <長さ> top …`：縦の言葉が続くなら、この長さは横（`left <長さ>` だけなら縦）
+                v.v = back;
+                v.lp(false, Side::Width)?.unwrap_or(l)
+            } else {
+                l
+            };
+            P::L(l)
         };
         if let Some(x) = parts.get_mut(n) {
             *x = Some(p);
@@ -315,12 +391,12 @@ fn position(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
 }
 
 /// `round <border-radius>` の続き（横 1〜4 つと、`/` のあとに縦 1〜4 つ。負でない長さか割合）。
-fn round(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
-    let list = |v: &mut Values<'_, '_>| -> Result<Option<[Length; 4]>, Error> {
+fn round(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+    let list = |v: &mut ShapeReader<'_, '_>, side: Side| -> Result<Option<[Length; 4]>, Error> {
         let mut got: [Length; 4] = [Length::new(0.0, Unit::None); 4];
         let mut n = 0usize;
         while n < 4 {
-            let Some(l) = lp(v, true)? else { break };
+            let Some(l) = v.lp(true, side)? else { break };
             if let Some(x) = got.get_mut(n) {
                 *x = l;
             }
@@ -336,13 +412,18 @@ fn round(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
             _ => None,
         })
     };
-    let Some(h) = list(v)? else { return Ok(false) };
+    let back = v.v;
+    let Some(h) = list(v, Side::Width)? else { return Ok(false) };
     let vt = if v.peek()?.is_delim(b'/') {
         v.next()?;
-        match list(v)? {
+        match list(v, Side::Height)? {
             Some(x) => x,
             None => return Ok(false),
         }
+    } else if v.computed {
+        // 縦を書いていなければ、同じ式を高さに対して計算し直す
+        v.v = back;
+        list(v, Side::Height)?.unwrap_or(h)
     } else {
         h
     };
@@ -354,11 +435,12 @@ fn round(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
 }
 
 /// `inset( <長さか割合>{1,4} [round <border-radius>]? )`（上・右・下・左。書いていない辺は向かいの辺）。
-fn inset(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+fn inset(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     let mut got: [Length; 4] = [Length::new(0.0, Unit::None); 4];
     let mut n = 0usize;
+    let back = v.v;
     while n < 4 {
-        let Some(l) = lp(v, false)? else { break };
+        let Some(l) = v.lp(false, if n.is_multiple_of(2) { Side::Height } else { Side::Width })? else { break };
         if let Some(x) = got.get_mut(n) {
             *x = l;
         }
@@ -366,6 +448,12 @@ fn inset(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     }
     let [a, b, c, d] = got;
     let sides = match n {
+        1 if v.computed => {
+            // 左右を書いていなければ、同じ式を幅に対して計算し直す
+            v.v = back;
+            let wide = v.lp(false, Side::Width)?.unwrap_or(a);
+            [a, wide, a, wide]
+        }
         1 => [a, a, a, a],
         2 => [a, b, a, b],
         3 => [a, b, c, b],
@@ -381,12 +469,14 @@ fn inset(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
 
 /// `rect( [<長さか割合> | auto]{4} [round …]? )`（上・右・下・左の辺の位置）と `xywh( x y 幅 高さ [round …]? )`（幅と高さは
 /// 負でない）。
-fn four(v: &mut Values<'_, '_>, out: &mut Shape, auto: bool, xywh: bool) -> Result<bool, Error> {
+fn four(v: &mut ShapeReader<'_, '_>, out: &mut Shape, auto: bool, xywh: bool) -> Result<bool, Error> {
     for k in 0..4usize {
         let item = if auto && v.eat_ident(b"auto")? {
             Lp::word(LP_AUTO)
         } else {
-            match lp(v, xywh && k >= 2)? {
+            // rect は上・右・下・左、xywh は横・縦の順
+            let side = if k.is_multiple_of(2) == xywh { Side::Width } else { Side::Height };
+            match v.lp(xywh && k >= 2, side)? {
                 Some(l) => Lp::len_of(l),
                 None => return Ok(false),
             }
@@ -402,7 +492,7 @@ fn four(v: &mut Values<'_, '_>, out: &mut Shape, auto: bool, xywh: bool) -> Resu
 }
 
 /// 塗りの規則（`nonzero`・`evenodd`）と続く `,`。書いていなければ nonzero。
-fn fill_rule(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+fn fill_rule(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     let even = if v.eat_ident(b"evenodd")? {
         true
     } else if v.eat_ident(b"nonzero")? {
@@ -415,7 +505,7 @@ fn fill_rule(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
 }
 
 /// `polygon( [<塗りの規則>,]? [<長さか割合> <長さか割合>]# )`（点は 1 つ以上。`round` はまだ描かない）。点の並びの範囲を持つ。
-fn polygon(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+fn polygon(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     if !fill_rule(v, out)? {
         return Ok(false);
     }
@@ -423,14 +513,15 @@ fn polygon(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     let mut end = start;
     loop {
         v.budget().spend(crate::cost::OP_STEP)?;
-        if lp(v, false)?.is_none() {
+        if v.lp(false, Side::Width)?.is_none() {
             return Ok(false);
         }
         let t = v.peek()?;
-        if lp(v, false)?.is_none() {
+        if v.lp(false, Side::Height)?.is_none() {
             return Ok(false);
         }
-        end = end.max(t.span.end);
+        // 関数の字句は名前だけなので、読み終えた所まで
+        end = if t.kind == Kind::Function { v.peek()?.span.start } else { end.max(t.span.end) };
         if !v.eat(Kind::Comma)? {
             break;
         }
@@ -440,7 +531,7 @@ fn polygon(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
 }
 
 /// `path( [<塗りの規則>,]? <文字列> )`（パスのデータとして最後まで読めること。空は読まない）。文字列の中身の範囲を持つ。
-fn path(v: &mut Values<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
+fn path(v: &mut ShapeReader<'_, '_>, out: &mut Shape) -> Result<bool, Error> {
     if !fill_rule(v, out)? {
         return Ok(false);
     }

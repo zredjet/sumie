@@ -12,12 +12,13 @@ use crate::cost;
 use crate::error::Error;
 use crate::geom::{PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain};
-use crate::style::computed::{Axis, Base, Bufs, Computed, resolve, upright};
+use crate::style::computed::{Axis, Base, Bufs, Computed, Metric, resolve, upright};
 use crate::values::shape::{
     LP_AUTO, LP_CLOSEST, LP_FARTHEST, Lp, SHAPE_BOX, SHAPE_CIRCLE, SHAPE_ELLIPSE, SHAPE_INSET, SHAPE_PATH,
     SHAPE_POLYGON, SHAPE_RECT, SHAPE_XYWH, Shape,
 };
-use crate::values::{Length, Unit, Values};
+use crate::values::{Length, MathAt, Unit, Values};
+use crate::xml::lex::Span;
 
 /// 要素の clip-path の形（% のほかの長さは px に解いたもの）と、polygon の点の長さを解く文脈。
 #[repr(C)]
@@ -57,9 +58,40 @@ pub(crate) fn resolve_clip_shape(
     if d.set == 0 {
         return Ok(None);
     }
-    let Some(mut sh) = crate::values::shape::read_clip_shape(bufs.of(d.src), d.span, budget)? else { return Ok(None) };
     // em・vi などは宣言した要素の文字の大きさと書字の向きで（inherit は親の値：Chrome と同じ）
     let font = (d.font_size, d.line_height, d.vertical);
+    // 数学の関数の割合の基準（参照の箱）はまだ決まらないので、ここでは形と、長さが解けるかだけを見る
+    let Some(sh) = fixed_shape(bufs.of(d.src), d.span, font, base, (100.0, 100.0), budget)? else { return Ok(None) };
+    let (vw, vh, has_vp) = match base.viewport {
+        Some((w, h)) => (w, h, 1),
+        None => (0.0, 0.0, 0),
+    };
+    Ok(Some(ShapeRec {
+        shape: sh,
+        vp: [vw, vh],
+        font_size: d.font_size,
+        line_height: d.line_height,
+        src: d.src,
+        has_vp,
+        vertical: d.vertical,
+        pad: [0; 5],
+    }))
+}
+
+/// 値 `buf` の `span` の形を読み、% のほかの長さを解く（数学の関数は、参照の箱の幅と高さ `sides` で計算する）。
+fn fixed_shape(
+    buf: &[u8],
+    span: Span,
+    font: (f64, f64, u8),
+    base: &Base,
+    sides: (f64, f64),
+    budget: &Budget<'_>,
+) -> Result<Option<Shape>, Error> {
+    let metric = Metric { font: font.0, line: font.1, vertical: font.2, base };
+    let unit_px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &unit_px, basis: None, numbers: false };
+    let cx = crate::values::shape::ShapeCx { math_at, sides };
+    let Some(mut sh) = crate::values::shape::read_clip_shape(buf, span, &cx, budget)? else { return Ok(None) };
     let axes: [Axis; 4] = match sh.kind {
         SHAPE_CIRCLE => [Axis::Diag; 4],
         SHAPE_ELLIPSE | SHAPE_XYWH => [Axis::X, Axis::Y, Axis::X, Axis::Y],
@@ -92,7 +124,7 @@ pub(crate) fn resolve_clip_shape(
     // polygon の点の長さも解けるか（解けなければ描かない。ほかの形と同じ）
     if sh.kind == SHAPE_POLYGON {
         let budget = budget_ref(budget);
-        let mut vals = Values::new(bufs.of(d.src), sh.list, budget);
+        let mut vals = Values::new(buf, sh.list, budget).with_math(MathAt { basis: Some(100.0), ..math_at });
         loop {
             budget.spend(cost::OP_STEP)?;
             let (Some(lx), Some(ly)) = (vals.length(false)?, vals.length(false)?) else { break };
@@ -104,20 +136,7 @@ pub(crate) fn resolve_clip_shape(
             }
         }
     }
-    let (vw, vh, has_vp) = match base.viewport {
-        Some((w, h)) => (w, h, 1),
-        None => (0.0, 0.0, 0),
-    };
-    Ok(Some(ShapeRec {
-        shape: sh,
-        vp: [vw, vh],
-        font_size: d.font_size,
-        line_height: d.line_height,
-        src: d.src,
-        has_vp,
-        vertical: d.vertical,
-        pad: [0; 5],
-    }))
+    Ok(Some(sh))
 }
 
 /// 解いた長さ（% は `basis` に対して）。
@@ -139,13 +158,17 @@ pub(crate) fn write_clip_shape(
     budget: &Budget<'_>,
 ) -> Result<Transform, Error> {
     let budget = budget_ref(budget);
-    let sh = &rec.shape;
+    let font = (rec.font_size, rec.line_height, rec.vertical);
     let r = if rbox.is_empty() || ![rbox.x0, rbox.y0, rbox.x1, rbox.y1].iter().all(|v| v.is_finite()) {
         Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }
     } else {
         rbox
     };
     let (x0, y0, bw, bh) = (r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+    // 数学の関数のある形は、参照の箱が決まったので読み直す（形は前に確かめた）
+    let again =
+        if rec.shape.computed != 0 { fixed_shape(buf, rec.shape.list, font, base, (bw, bh), budget)? } else { None };
+    let sh = again.as_ref().unwrap_or(&rec.shape);
     let v = |k: usize| sh.v.get(k).copied().unwrap_or(Lp { kind: LP_AUTO, ..Lp::ZERO });
     match sh.kind {
         SHAPE_CIRCLE | SHAPE_ELLIPSE => {
@@ -161,7 +184,7 @@ pub(crate) fn write_clip_shape(
             let (rx, ry) = if sh.kind == SHAPE_CIRCLE {
                 let near = crate::math::min(crate::math::min(dl, dr), crate::math::min(dt, db));
                 let far = crate::math::max(crate::math::max(dl, dr), crate::math::max(dt, db));
-                let diag = crate::math::hypot(bw, bh) / core::f64::consts::SQRT_2;
+                let diag = crate::values::shape::diagonal(bw, bh);
                 let rr = side(v(0), near, far, diag);
                 (rr, rr)
             } else {
@@ -212,7 +235,10 @@ pub(crate) fn write_clip_shape(
             Ok(Transform::IDENTITY)
         }
         SHAPE_POLYGON => {
-            let mut vals = Values::new(buf, sh.list, budget);
+            let metric = Metric { font: font.0, line: font.1, vertical: font.2, base };
+            let unit_px = |v, unit| metric.unit_px(v, unit);
+            let math_at = MathAt { px: &unit_px, basis: Some(bw), numbers: false };
+            let mut vals = Values::new(buf, sh.list, budget).with_math(math_at);
             let resolve_pt = |l: Length, basis: f64, axis: Axis| -> f64 {
                 match l.unit {
                     Unit::Percent | Unit::None => px(l, basis),
@@ -222,7 +248,10 @@ pub(crate) fn write_clip_shape(
             let mut first = true;
             loop {
                 budget.spend(cost::OP_STEP)?;
-                let (Some(lx), Some(ly)) = (vals.length(false)?, vals.length(false)?) else { break };
+                vals.percents_of(Some(bw));
+                let Some(lx) = vals.length(false)? else { break };
+                vals.percents_of(Some(bh));
+                let Some(ly) = vals.length(false)? else { break };
                 let p = Point::new(x0 + resolve_pt(lx, bw, Axis::X), y0 + resolve_pt(ly, bh, Axis::Y));
                 if first {
                     w.move_to(p)?;

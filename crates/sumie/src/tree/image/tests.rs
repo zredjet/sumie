@@ -306,6 +306,17 @@ fn image_geometry_follows_chrome() {
         )),
         vec![[0.0, 0.0, 20.0, 20.0]]
     );
+    // 長さとして読めない属性は、同じ名前の CSS の宣言があれば無視し、なければ描かない（使うときに壊れた `var()` は auto）
+    for (attr, css) in [("width", "height"), ("height", "width")] {
+        for bad in ["foo", "var(--n,60px) !important"] {
+            let get = |rule: &str| {
+                bounds(&format!("<style>image{{{rule}}}</style><image href=\"{u}\" {attr}=\"{bad}\"/>")).len()
+            };
+            let shapes =
+                [get(""), get(&format!("{css}:5px")), get(&format!("{attr}:5px")), get(&format!("{attr}:var(--q)"))];
+            assert_eq!(shapes, [0, 0, 1, 1], "{attr} {bad}");
+        }
+    }
     // slice の写す部分は見える部分を外へ丸めた整数の矩形
     let t = build_with(
         &svg(&format!(

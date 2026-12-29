@@ -80,3 +80,28 @@ fn root_font_size_keywords_resolve_em() {
         assert!((s.width - want).abs() < 1e-9 && (s.height - want).abs() < 1e-9, "{fs}：{s:?}");
     }
 }
+
+/// 根の幅と高さの数学の関数：割合だけの式は割合、ほかは割合と vw などを 0 とみた px の部分だけ（Chrome 159 の始まりの値）。
+#[test]
+fn math_functions_in_the_root_size() {
+    let w = |v: &str| size(&format!("width=\"{v}\" height=\"50\" viewBox=\"0 0 200 100\"")).unwrap().map(|s| s.0);
+    for (v, want) in [
+        ("calc(20px * 2)", 40.0),
+        ("calc(40)", 40.0),
+        ("calc(2em)", 24.0),
+        ("max(1em,2in)", 192.0),
+        ("calc(30% + 20%)", 100.0),
+        ("max(50%,10%)", 100.0),
+        ("calc(10px + 50%)", 10.0),
+        ("calc(10px + 5vw)", 10.0),
+        ("max(1px,100%)", 1.0),
+        // 書き方の壊れた値は、高さと viewBox の比で決める
+        ("calc(10px + 1)", 100.0),
+        ("calc(10px) 5", 100.0),
+    ] {
+        assert_eq!(w(v), Some(want), "{v}");
+    }
+    for v in ["calc(100% - 0px)", "calc(0px)", "min(1000px,100%)", "calc(-5px)"] {
+        assert!(matches!(size(&format!("width=\"{v}\" height=\"50\"")), Err(Error::Invalid(_))), "{v}");
+    }
+}

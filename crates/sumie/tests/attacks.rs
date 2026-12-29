@@ -158,6 +158,72 @@ fn entity_bombs_are_refused() {
     assert_eq!(s.size, Some((2.0, 2.0)));
 }
 
+// ---- `var()` の爆弾（M7 の単位 V） ----
+
+/// 倍々の `--a1:var(--a0) var(--a0); …` を `n` 段（はじめの値は `first`、間は `sep`）。
+fn doubling(n: usize, first: &str, sep: &str) -> String {
+    let mut s = format!("--a0:{first};");
+    for i in 1..=n {
+        s.push_str(&format!("--a{i}:var(--a{p}){sep}var(--a{p});", p = i - 1));
+    }
+    s
+}
+
+#[test]
+fn var_bombs_are_bounded() {
+    let doc = |body: &str| run(format!(r##"<svg {X} width="20" height="20">{body}</svg>"##));
+    let rect = |fill: &str| format!(r##"<rect width="9" height="9" style="fill:{fill}"/>"##);
+    // 1 つの値が 2²¹ 文字を超えたら、その値だけ壊れた値（写す前に長さで分かるので、100 段でも軽い）
+    for n in [16, 40, 100] {
+        let s = doc(&format!(r##"<g style="{}">{}</g>"##, doubling(n, "x", " "), rect(&format!("var(--a{n})"))));
+        assert!(s.ok() && s.build_ok(), "{n}：{s:?}");
+        // 長すぎた `--a` の値と、それを使った fill
+        let bad = if n > 20 { 2 } else { 1 };
+        assert_eq!(s.warnings, vec![WarningKind::InvalidValue; bad], "{n}");
+    }
+    // 空の値の倍々は、どの段も空
+    let s = doc(&format!(r##"<g style="{}">{}</g>"##, doubling(100, "", ""), rect("var(--a100) red")));
+    assert!(s.ok() && s.build_ok() && s.warnings.is_empty(), "{s:?}");
+    // 要素ごとに別の値で作り直す形は、写したバイトの合計で断る
+    let sheet = doubling(19, "", " ").replace("--a0:;", "");
+    let many: String = (0..80).map(|i| format!(r##"<rect style="--a0:x{i};fill:var(--a19)"/>"##)).collect();
+    assert_eq!(doc(&format!("<style>rect{{{sheet}}}</style>{many}")).limit(), Some(Resource::Expanded));
+    // 使わない長い代わりの値を、たくさんの要素に
+    let long = "x ".repeat(50_000);
+    let s = doc(&format!(
+        "<style>:root{{--x:red}} rect{{fill:var(--x,{long})}}</style>{}",
+        r##"<rect width="9" height="9"/>"##.repeat(2_000)
+    ));
+    assert!(s.ok() && s.build_ok() && s.warnings.is_empty(), "{s:?}");
+}
+
+#[test]
+fn var_in_use_bombs_are_bounded() {
+    let doc = |body: &str| run(format!(r##"<svg {X} width="20" height="20">{body}</svg>"##));
+    // `use` の輪（1 周ごとに値が伸びる）
+    let ring = r##"<g id="a" style="--a:var(--b)x;--b:var(--a)"><rect width="9" height="9" fill="var(--a)"/><use href="#a" style="--b:var(--a)y"/></g><use href="#a" style="--a:q"/>"##;
+    let s = doc(ring);
+    assert!(s.ok() && s.build_ok() && s.cycles() == 1, "{s:?}");
+    // 違う値で 2 つずつ使う部品の倍々：使えば写しの数で断り、使わなければ描く
+    let mut parts = String::from(r##"<defs><g id="p0"><rect width="9" height="9" fill="var(--c)"/></g>"##);
+    for i in 1..=24 {
+        let one = |c: &str| format!(r##"<use href="#p{}" style="--c:{c}"/>"##, i - 1);
+        parts.push_str(&format!(r##"<g id="p{i}">{}{}</g>"##, one("red"), one("blue")));
+    }
+    parts.push_str("</defs>");
+    assert_eq!(doc(&format!(r##"{parts}<use href="#p24"/>"##)).limit(), Some(Resource::Instances));
+    let s = doc(&format!(r##"{parts}<use href="#p8"/>"##));
+    assert!(s.ok() && s.build_ok(), "{s:?}");
+    let s = doc(&parts);
+    assert!(s.ok() && s.build_ok(), "{s:?}");
+    // 名前がたくさんある所で、たくさんの `use` が別々の値を足す
+    let names: String = (0..5_000).map(|i| format!("--n{i}:{i};")).collect();
+    let uses: String = (0..5_000).map(|i| format!(r##"<use href="#p" style="--c:#{i:06x}"/>"##)).collect();
+    let part = r##"<defs><g id="p"><rect width="9" height="9" fill="var(--c)"/></g></defs>"##;
+    let s = doc(&format!(r##"<g style="{names}">{part}{uses}</g>"##));
+    assert!(s.ok() && s.build_ok() && s.warnings.is_empty(), "{s:?}");
+}
+
 #[test]
 fn instance_bombs_are_refused_before_building() {
     // use の倍々（2²⁹ 個を超える）：読む段は通り、木を作る段の見積もりで断る

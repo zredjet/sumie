@@ -1,0 +1,1 @@
+6translate(calc(10px + 5%),min(1em,2px)) rotate(calc(1turn / 4 + 1deg)) scale(calc(2*1.5),abs(-1))

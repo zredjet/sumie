@@ -16,14 +16,14 @@ use crate::geom::{PathRef, PathWriter, Point, Transform};
 use crate::math;
 use crate::mem::{MVec, Plain};
 use crate::style::cascade::ORIGIN_ATTR;
-use crate::style::computed::{Axis, Base, Bufs, PropIds, compute, resolve};
+use crate::style::computed::{Axis, Base, Metric, PropIds, compute, resolve};
 use crate::style::props::lookup;
 use crate::text::input::{TextChar, TextRange};
 use crate::text::layout::{CharPlace, PlacedCell, PlacedGlyph, TextLayout, TextPiece, place_bits, turn_of};
 use crate::text::shaped::ShapedText;
 use crate::tree::build::{DeclKey, read_geometry};
 use crate::values::path::path_data_as;
-use crate::values::{Unit, Values};
+use crate::values::{MathAt, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{NS_NONE, Node};
 
@@ -86,11 +86,12 @@ impl<'b> AlongPaths<'b> {
         AlongPaths { rows: MVec::new(budget), verbs: MVec::new(budget), coords: MVec::new(budget) }
     }
 
-    /// `flow` の中の `textPath` の道を読む。
+    /// `flow` の中の `textPath` の道を読む（`root` は `text` の文脈。影の根か NONE）。
     #[inline(never)]
     pub(super) fn read_paths(
         d: &Document<'_>,
         flow: &TextFlow<'_>,
+        root: u32,
         base: &Base,
         budget: &'b Budget<'b>,
     ) -> Result<Self, Error> {
@@ -105,7 +106,7 @@ impl<'b> AlongPaths<'b> {
                 && e.from < e.to
                 && let Some(n) = d.xml.node(e.node)
             {
-                out.read_one(d, flow, e, n, base)?;
+                out.read_one(d, flow, e, (n, root), base)?;
             }
         }
         Ok(out)
@@ -117,7 +118,7 @@ impl<'b> AlongPaths<'b> {
         d: &Document<'_>,
         flow: &TextFlow<'_>,
         e: &FlowElem,
-        n: &Node,
+        (n, root): (&Node, u32),
         base: &Base,
     ) -> Result<(), Error> {
         let budget = self.rows.budget();
@@ -133,18 +134,29 @@ impl<'b> AlongPaths<'b> {
             back: u32::from(d.xml.attr(d.input, n, NS_NONE, b"side", budget)? == Some(b"right")),
             pad: 0,
         };
-        if let Some(v) = d.xml.attr(d.input, n, NS_NONE, b"startOffset", budget)? {
-            let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-            let size = flow.values.get(e.values as usize).map_or(0.0, |v| v.size);
+        if let Some(v) = d.length_attr(root, e.node, b"startOffset", budget)? {
+            let font = flow.values.get(e.values as usize).map_or(0.0, |v| v.size);
             let line = flow.styles.get(e.own_style as usize).map_or(0.0, |c| c.line_height);
-            if let Some(l) = vals.length(true)?
-                && vals.at_end()?
-            {
-                if l.unit == Unit::Percent {
-                    row.part = l.value / 100.0;
-                } else {
-                    row.offset = resolve(l, size, line, base, Axis::X).unwrap_or(0.0);
+            let metric = Metric { font, line, vertical: 0, base };
+            // 割合は道の長さに対するもの：100% を 0 と 1 にして 2 度解き、割合と長さに分ける
+            let solve = |whole: f64| -> Result<Option<f64>, Error> {
+                let px = |v, unit| metric.unit_px(v, unit);
+                let at = MathAt { px: &px, basis: Some(whole), numbers: true };
+                let mut vals = Values::new(v, Span::new(0, v.len()), budget).with_math(at);
+                let Some(l) = vals.length(true)? else { return Ok(None) };
+                if !vals.at_end()? {
+                    return Ok(None);
                 }
+                Ok(if l.unit == Unit::Percent {
+                    Some(l.value * whole / 100.0)
+                } else {
+                    resolve(l, font, line, base, Axis::X)
+                })
+            };
+            if let Some(near) = solve(0.0)?
+                && let Some(far) = solve(1.0)?
+            {
+                (row.offset, row.part) = (near, far - near);
             }
         }
         if let Some(v) = d.xml.attr(d.input, n, NS_NONE, b"path", budget)? {
@@ -183,7 +195,7 @@ impl<'b> AlongPaths<'b> {
         read_geometry(d, &key, &mut self.verbs, &mut self.coords, &mut scratch, &mut points, false, budget)?;
         row.from = [target, 0];
         if let Some(outer) = flow.styles.get(0) {
-            let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+            let bufs = d.bufs();
             row.t = compute(outer, specs, &PropIds::new(), &bufs, base, budget)?.transform;
         }
         if let Some(v) = d.xml.attr(d.input, n, NS_NONE, b"pathLength", budget)? {

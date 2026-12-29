@@ -126,19 +126,66 @@ fn estimate_is_exact_and_cancel_is_prompt() {
     let mut w = Watch::default();
     let d = parse_watch(big, &opts, &Never, &mut w).unwrap();
     assert_eq!((w.work, w.peak, d.held_bytes()), (e.work, e.peak_bytes, e.result_bytes));
-    let k = w.work / CI;
-    let mut cancelled = 0;
-    // 40 ほどの所で印を立てる（ほかの所も同じ形）
-    let step = (k / 40).max(1);
-    for calls in (0..=(k + 1)).step_by(step as usize) {
-        let c = After(AtomicU32::new(calls as u32));
-        let mut w2 = Watch::default();
-        if parse_watch(big, &opts, &c, &mut w2).err() == Some(Error::Cancelled) {
-            cancelled += 1;
-            assert!(w2.work - calls * CI < 2 * CI, "{calls} 回目");
+    // 印を `calls` 回読んでから立てたときに、止まるまでに払った手間（止まらなければ全部）
+    let stopped = |calls: u32| {
+        let mut w = Watch::default();
+        let end = parse_watch(big, &opts, &After(AtomicU32::new(calls)), &mut w).err();
+        (end == Some(Error::Cancelled), w.work)
+    };
+    let polls = After(AtomicU32::new(u32::MAX));
+    parse(big, &opts, &polls).unwrap();
+    let polls = u32::MAX - polls.0.load(Ordering::Relaxed);
+    // 見積もりに入れていない仕事の分だけ早く読む所があるので、2¹⁶ ごとより多い
+    assert!(u64::from(polls) >= w.work / CI, "{polls}");
+    // 40 ほどの所で印を立てる（ほかの所も同じ形）。印を読んだ所から次に読む所までの手間が、立ってから止まるまでの山
+    for calls in (0..=polls).step_by((polls / 40).max(1) as usize) {
+        let before = calls.checked_sub(1).map_or(0, |c| stopped(c).1);
+        let (cancelled, at) = stopped(calls);
+        assert_eq!(cancelled, calls < polls, "{calls} 回目");
+        assert!(at - before < 2 * CI, "{calls} 回目");
+    }
+}
+
+/// 中止の印を読む間（[`crate::budget::CANCEL_INTERVAL`]）と、`estimate_parse` の手間・印を読んだ回数。
+fn polled(svg: &str) -> (u64, u64, u64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Count(AtomicU64);
+    impl Cancel for Count {
+        fn cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            false
         }
     }
-    assert!(cancelled >= (k / step).saturating_sub(1), "{cancelled}");
+    let polls = Count(AtomicU64::new(0));
+    let e = estimate_parse(svg.as_bytes(), &ParseOptions::DEFAULT, &polls).unwrap();
+    (crate::budget::CANCEL_INTERVAL, e.work, polls.0.load(Ordering::Relaxed))
+}
+
+/// 要るもののたどりは、宣言のない節の仕事の分も中止の印を多く読む（単位 V の 4 回目のレビュー）。
+#[test]
+fn many_plain_nodes_are_polled() {
+    let count = 40_000u64;
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", "<g/>".repeat(count as usize));
+    let (ci, work, n) = polled(&svg);
+    assert!(n >= (work + count * cost::HIDDEN_LOOK) / ci, "{n} 回、手間 {work}");
+}
+
+/// 入れ子の祖先をみな `use` で指すと、1 つの節を含む影の根は深さの数になる。根ごとの仕事は見積もりに入れていないが、中止の
+/// 印は、その仕事の分だけ多く読む（単位 V の 3 回目のレビュー）。
+#[test]
+fn many_shadow_contexts_are_polled() {
+    let (depth, leaves) = (300u64, 2_000u64);
+    let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg"><style>x > y { fill: red }</style><defs>"#);
+    (0..depth).for_each(|k| svg.push_str(&format!(r#"<g id="a{k}">"#)));
+    svg.push_str(&"<rect/>".repeat(leaves as usize));
+    svg.push_str(&"</g>".repeat(depth as usize));
+    svg.push_str("</defs>");
+    (0..depth).for_each(|k| svg.push_str(&format!(r##"<use href="#a{k}"/>"##)));
+    svg.push_str("</svg>");
+    let (ci, work, n) = polled(&svg);
+    // 節と根の組を回る輪の数（どの輪も、払わない分だけ印を多く読む）
+    let looks = depth * leaves * cost::CONTEXT_LOOK;
+    assert_eq!((n * ci - work) / looks, 6, "{n} 回、手間 {work}");
 }
 
 /// `@media` を照らす大きさは FR-OUT-01 の属性の規則（% は viewBox に対する割合、片方は縦横の比で補う、em は既定の文字の

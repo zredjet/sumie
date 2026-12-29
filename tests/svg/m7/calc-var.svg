@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" font-family="Noto Sans" font-size="15">
+<style>
+:root { --main: #06c; --gap: 20px; --r: calc(var(--gap) * 1.2); --none: ; }
+.card { --main: #c30; }
+.box { fill: var(--main); rx: calc(var(--gap) / 4); }
+.ring { fill: none; stroke: var(--ring, #080); stroke-width: calc(1px + 2 * 2px); stroke-dasharray: calc(6px * 2) 6; }
+.half { width: calc(50% - var(--gap)); height: min(30px, 10%); }
+.turn { transform: rotate(calc(90deg / 6)) translate(calc(var(--gap) * 2), 0); }
+.big { font-size: calc(1em + 9px); font-weight: var(--w, bold); letter-spacing: calc(1px * 2); }
+.clamp { r: clamp(10px, 100px, var(--r)); fill: hsl(calc(100 + 20) 60% 40%); opacity: calc(1 / 2 + .3); }
+.bad { fill: var(--missing); }
+@media (min-width: calc(100px * 2)) { .wide { fill: #808; } }
+</style>
+<rect width="480" height="360" fill="#fff"/>
+<rect class="box" x="20" y="20" width="100" height="60"/>
+<g class="card"><rect class="box" x="140" y="20" width="100" height="60"/></g>
+<circle class="ring" cx="300" cy="50" r="28"/>
+<circle class="ring" cx="380" cy="50" r="28" style="--ring:#f90"/>
+<rect class="box half" x="20" y="100"/>
+<rect class="wide" x="260" y="100" width="200" height="30"/>
+<rect class="box turn" x="20" y="150" width="90" height="24"/>
+<circle class="clamp" cx="200" cy="185" r="4"/>
+<rect class="bad" x="260" y="160" width="60" height="40"/>
+<rect x="calc(300px + 2em)" y="160" width="calc(100px - 20%)" height="40" fill="none"/>
+<line x1="calc(350px + 1em)" y1="160" x2="calc(100% - 20px)" y2="200" stroke="#000" stroke-width="3"/>
+<text class="big" x="20" y="250" fill="var(--main)">calc font size</text>
+<text x="calc(10%*5)" y="250" style="text-decoration:var(--line);--line:underline">x = calc(10%*5)</text>
+<path id="p" d="M20 320Q240 250 460 320" fill="none" stroke="#ccc"/>
+<text style="--o:20px" text-anchor="middle"><textPath href="#p" startOffset="calc(50% + var(--o))">startOffset calc(50% + var)</textPath></text>
+</svg>

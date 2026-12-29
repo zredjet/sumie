@@ -25,8 +25,8 @@ use crate::error::Error;
 use crate::mem::{MVec, Plain};
 use crate::style::computed::{
     Axis, Base, Bufs, CDecl, CPaint, Computed, FALLBACK_COLOR, FX_BLEND, FX_CLIP, FX_CONTENTS, FX_FILTER, FX_ISOLATE,
-    FX_MASK, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL, PropIds,
-    compute, resolve, upright,
+    FX_MASK, G_X, G_Y, LINK_CUT, LINK_LIVE, Metric, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, PAINT_NONE, PAINT_URL,
+    PropIds, attr_px, compute, resolve,
 };
 use crate::style::text_values::{Role, TextCx, TextIds, TextValues, text_values};
 use crate::values::{self, Aspect, Color, Length, Transform, Unit, Values, ViewBox, view_box_transform};
@@ -352,7 +352,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let nodes = doc.nodes.as_slice();
         let Some(root) = nodes.first().filter(|n| n.kind == KIND_ELEMENT) else { return Ok(None) };
         let ids = PropIds::new();
-        let bufs = Bufs { input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let known = d.size.known().map(|s| (s.width, s.height));
         // 大きさを中身で決める文書（幅・高さ・viewBox のない根）の表示の領域は、書いた幅・高さ（% は 100 に対する割合）、
         // なければ 100（usvg の既定の大きさ。% の長さを解く基準。大きさそのものは中身の外接矩形で決める。ADR-99 (1)・ADR-102）
@@ -558,6 +558,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             mark & HIDDEN_SWITCH != 0
         };
         let removed_in_use = in_use && !crate::css::matcher::kept_in_use_shadow(n, input);
+        let here = NodePlace { root: top.shadow, node: next };
         let vp = (top.has_vp != 0).then_some((top.vp_w, top.vp_h));
         let b = Base { viewport: vp, ..self.base };
         // 大きな値は写さずに借りる（積み上げの枠を小さくする）
@@ -632,7 +633,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         let mut rel_vp = false;
         // 属性の長さ（書いていない・壊れた値は 0。基準がなく解けない % は 0 にして「解けない」印を付ける）
         let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-            Ok(match attr_len(doc, input, n, name, comp, &b, axis, budget)? {
+            Ok(match attr_len(d, here, name, comp, &b, axis, budget)? {
                 Some(Some(v)) => v,
                 Some(None) => {
                     known_ctm = false;
@@ -660,14 +661,14 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
             // 属性の % は CSS の x・y が上書きしても数える。置き場は上の計算した値のまま。E1c の 4 回目のレビュー。引くのは
             // 見積もりが use に数える x・y の 2 回）
             if self.opts.build && top.mode == MODE_IMAGE {
-                rel_vp = use_attr_relative(doc, input, n, comp, &b, budget)?;
+                rel_vp = use_attr_relative(d, here, comp, &b, budget)?;
             }
             ctm = ctm.then(&Transform { e: x, f: y, ..Transform::IDENTITY });
             child_ctm = ctm;
         } else if svg_ns && (local == b"svg" || symbol_instance) {
             // 入れ子の svg：x・y・width・height（既定 100%）と viewBox。use の中の symbol は use の width・height が勝つ
-            let use_node = if use_single { nodes.get(top.node as usize) } else { None };
-            let v = viewport_of(doc, input, n, use_node, comp, &b, &ctm, clips, budget)?;
+            let of = if use_single { self.use_place(&top) } else { None };
+            let v = viewport_of(d, (n, here), of, comp, &b, &ctm, clips, budget)?;
             child_ctm = v.child_ctm;
             if v.sized {
                 child_vp = v.child_vp;
@@ -923,6 +924,7 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
     fn computed_of(&self, top: &Frame, next: u32, base: &Base) -> Result<Computed, Error> {
         // use の中身は影の木の指定の値（ADR-114 (8)）
         let specs = self.d.styles.of_in(top.shadow, next);
+        self.budget.unpaid(cost::COMPUTED)?;
         let mut comp = compute(&top.computed, specs, &self.ids, &self.bufs, base, self.budget);
         if let Ok(c) = &mut comp
             && self.opts.build
@@ -1079,6 +1081,12 @@ impl<'a, 'd, 'b> Walker<'a, 'd, 'b> {
         Ok(())
     }
 
+    /// 参照先を見る段 `top` の use の場所（use のいる文脈は、1 つ下の、use の自分の段が持つ）。
+    fn use_place(&self, top: &Frame) -> Option<NodePlace> {
+        let own = self.stack.len().checked_sub(2).and_then(|k| self.stack.get(k));
+        Some(NodePlace { root: own.map_or(NONE, |f| f.shadow), node: top.node })
+    }
+
     /// use の参照先を use の文脈で展開する段を積む（参照先が積み上げにあれば輪：積まない。取り除いた参照は、描き直しの
     /// 中でなければ 1 段だけ描き直す）。
     fn expand_use(
@@ -1206,13 +1214,13 @@ pub(super) fn filter_links(
 /// marker の幅か高さ（`markerWidth`・`markerHeight`。書いていないか、解けない % なら 3）。
 pub(crate) fn marker_side(
     d: &Document<'_>,
-    n: &Node,
+    node: u32,
     name: &[u8],
     (c, base): (&Computed, &Base),
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<f64, Error> {
-    Ok(attr_len(&d.xml, d.input, n, name, c, base, axis, budget)?.flatten().unwrap_or(3.0))
+    Ok(attr_len(d, NodePlace::doc(node), name, c, base, axis, budget)?.flatten().unwrap_or(3.0))
 }
 
 /// 段の要素が marker なら、viewBox の変形（使わない・解けないときと、ほかの要素では恒等）。
@@ -1223,8 +1231,8 @@ fn marker_view(d: &Document<'_>, frame: &Frame, base: &Base, budget: &Budget<'_>
     };
     let base = Base { viewport: (frame.has_vp != 0).then_some((frame.vp_w, frame.vp_h)), ..*base };
     let cx = (&frame.computed, &base);
-    let w = marker_side(d, n, b"markerWidth", cx, Axis::X, budget)?;
-    let h = marker_side(d, n, b"markerHeight", cx, Axis::Y, budget)?;
+    let w = marker_side(d, frame.node, b"markerWidth", cx, Axis::X, budget)?;
+    let h = marker_side(d, frame.node, b"markerHeight", cx, Axis::Y, budget)?;
     if !(w > 0.0 && h > 0.0) {
         return Ok(Transform::IDENTITY);
     }
@@ -1260,21 +1268,21 @@ struct ViewportOf {
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "要素の文脈をまとめて渡す")]
 fn viewport_of(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &Node,
-    use_node: Option<&Node>,
+    d: &Document<'_>,
+    (n, here): (&Node, NodePlace),
+    of: Option<NodePlace>,
     comp: &Computed,
     b: &Base,
     ctm: &Transform,
     clips: bool,
     budget: &Budget<'_>,
 ) -> Result<ViewportOf, Error> {
+    let (doc, input) = (&d.xml, d.input);
     let mut known = true;
     // % の長さがあるか（読めた長さの単位。書かない width・height は 100%）
     let rel = core::cell::Cell::new(false);
     let mut len0 = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        Ok(match attr_len_pct(doc, input, n, name, comp, b, axis, budget)? {
+        Ok(match attr_len_pct(d, here, name, comp, b, axis, budget)? {
             Some((v, pct)) => {
                 rel.set(rel.get() || pct);
                 match v {
@@ -1294,9 +1302,9 @@ fn viewport_of(
     // 大きさと、use に書いて長さとして読めない値か（auto・壊れた値・空・あふれる数。Chrome は use の SVG の長さで写すので参照先の
     // 大きさに落とさない：切るなら何も描かず、切らない形は値で描き方が違う。C6 の 3 回目のレビュー）
     let size_of = |name: &[u8], axis: Axis| -> Result<(Option<f64>, bool), Error> {
-        if let Some(u) = use_node {
+        if let Some(u) = of {
             // 書いていないか読めないかを 1 度の引きで分ける（use の属性を引くのは x・y・width・height の 4 回まで：見積もり）
-            match attr_len_read(doc, input, u, name, comp, b, axis, budget)? {
+            match attr_len_read(d, u, name, comp, b, axis, budget)? {
                 AttrLen::Len(v, pct) => {
                     rel.set(rel.get() || pct);
                     return Ok((v, false));
@@ -1305,7 +1313,7 @@ fn viewport_of(
                 AttrLen::Missing => {}
             }
         }
-        Ok(match attr_len_pct(doc, input, n, name, comp, b, axis, budget)? {
+        Ok(match attr_len_pct(d, here, name, comp, b, axis, budget)? {
             Some((v, pct)) => {
                 rel.set(rel.get() || pct);
                 (v, false)
@@ -1470,31 +1478,29 @@ fn overflow_x(
 /// （表示の領域のない % など）なら `Some(None)`。
 #[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
 pub(crate) fn attr_len(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &Node,
+    d: &Document<'_>,
+    at: NodePlace,
     name: &[u8],
     c: &Computed,
     base: &Base,
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<Option<Option<f64>>, Error> {
-    Ok(attr_len_pct(doc, input, n, name, c, base, axis, budget)?.map(|(v, _)| v))
+    Ok(attr_len_pct(d, at, name, c, base, axis, budget)?.map(|(v, _)| v))
 }
 
 /// [`attr_len`] と、読めた長さの単位が % か（feImage の参照先の型紙が % の長さを持つかを見る。M4 の単位 E1c）。
 #[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
 pub(crate) fn attr_len_pct(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &Node,
+    d: &Document<'_>,
+    at: NodePlace,
     name: &[u8],
     c: &Computed,
     base: &Base,
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<Option<(Option<f64>, bool)>, Error> {
-    Ok(match attr_len_read(doc, input, n, name, c, base, axis, budget)? {
+    Ok(match attr_len_read(d, at, name, c, base, axis, budget)? {
         AttrLen::Len(v, pct) => Some((v, pct)),
         AttrLen::Missing | AttrLen::Bad => None,
     })
@@ -1504,19 +1510,32 @@ pub(crate) fn attr_len_pct(
 /// スタックの枠を増やさないよう別の関数にする。
 #[inline(never)]
 fn use_attr_relative(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &Node,
+    d: &Document<'_>,
+    at: NodePlace,
     c: &Computed,
     base: &Base,
     budget: &Budget<'_>,
 ) -> Result<bool, Error> {
     for (name, axis) in [(&b"x"[..], Axis::X), (&b"y"[..], Axis::Y)] {
-        if matches!(attr_len_read(doc, input, n, name, c, base, axis, budget)?, AttrLen::Len(_, true)) {
+        if matches!(attr_len_read(d, at, name, c, base, axis, budget)?, AttrLen::Len(_, true)) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// 属性を読む場所：文脈（影の根か NONE）と節。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NodePlace {
+    pub(crate) root: u32,
+    pub(crate) node: u32,
+}
+
+impl NodePlace {
+    /// 書いてある場所。
+    pub(crate) fn doc(node: u32) -> NodePlace {
+        NodePlace { root: NONE, node }
+    }
 }
 
 /// 属性の長さの読み（[`attr_len_read`]）。
@@ -1525,16 +1544,15 @@ pub(crate) enum AttrLen {
     Missing,
     /// 書いてあるが長さとして読めない（`auto`・壊れた値・空）
     Bad,
-    /// 読めた：解いた値（基準がなく解けなければ None）と、単位が % か
+    /// 読めた：解いた値（基準がなく解けなければ None）と、割合か（割合だけの計算も）
     Len(Option<f64>, bool),
 }
 
 /// 属性の長さを 1 度だけ引いて読む（書いていないか、読めないかを分ける）。
 #[allow(clippy::too_many_arguments, reason = "長さの文脈をまとめて渡す")]
 pub(crate) fn attr_len_read(
-    doc: &XmlDoc,
-    input: &[u8],
-    n: &Node,
+    d: &Document<'_>,
+    at: NodePlace,
     name: &[u8],
     c: &Computed,
     base: &Base,
@@ -1542,14 +1560,12 @@ pub(crate) fn attr_len_read(
     budget: &Budget<'_>,
 ) -> Result<AttrLen, Error> {
     let budget = budget_ref(budget);
-    let Some(v) = doc.attr(input, n, NS_NONE, name, budget)? else { return Ok(AttrLen::Missing) };
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget);
-    let Some(l) = vals.length(true)? else { return Ok(AttrLen::Bad) };
-    if !vals.at_end()? {
-        return Ok(AttrLen::Bad);
-    }
-    let l = upright(l, c.vertical);
-    Ok(AttrLen::Len(resolve(l, c.font_size, c.line_height, base, axis), l.unit == Unit::Percent))
+    let Some(v) = d.length_attr(at.root, at.node, name, budget)? else { return Ok(AttrLen::Missing) };
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: c.vertical, base };
+    Ok(match attr_px(v, Span::new(0, v.len()), &metric, axis, budget)? {
+        Some(x) => AttrLen::Len(x.px, x.relative),
+        None => AttrLen::Bad,
+    })
 }
 
 /// 大きさを中身で決める文書で、根の viewBox の幅か高さが 0 か（大きさは viewBox がないものとして中身の外接矩形で決め、
@@ -1644,7 +1660,7 @@ pub(crate) fn used_paint(
         _ => return Ok(Used::Color(p.used_color(color))),
     }
     let doc = &d.xml;
-    let bufs = Bufs { input: d.input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(p.src);
     let mut scratch: MVec<'_, u8> = MVec::new(budget);
     if p.escaped != 0 {
@@ -1691,7 +1707,7 @@ pub(crate) fn used_marker(
     }
     let href = urls.href.get(k).copied().unwrap_or(Span::new(0, 0));
     let doc = &d.xml;
-    let bufs = Bufs { input: d.input, store: doc.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(urls.src.get(k).copied().unwrap_or(0));
     let mut scratch: MVec<'_, u8> = MVec::new(budget);
     if urls.escaped.get(k).copied() == Some(1) {

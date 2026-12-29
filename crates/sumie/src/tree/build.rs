@@ -20,17 +20,17 @@ use crate::cost;
 use crate::css::lex::{Kind as Tk, decode_string, ident_is};
 use crate::doc::refs::{EDGE_CLIP, EDGE_FILTER, EDGE_MASK};
 use crate::doc::walk::{
-    MODE_CLIP, MODE_GRADIENT, MODE_IMAGE, MODE_IMAGE_PASS, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, Used,
-    WalkItem, used_paint, walk_build,
+    MODE_CLIP, MODE_GRADIENT, MODE_IMAGE, MODE_IMAGE_PASS, MODE_MAIN, MODE_MARKER, MODE_MASK, MODE_PATTERN, NodePlace,
+    Used, WalkItem, used_paint, walk_build,
 };
 use crate::doc::{Document, Size};
 use crate::error::{Error, Feature, Later, LimitError, Stage, Unsupported};
 use crate::geom::{self, PathRef, PathSeg, PathWriter, Point, Rect, Transform};
 use crate::mem::{MVec, Plain, lower_bound, lower_bound_try, stable_sort};
-use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE};
+use crate::style::cascade::{ORIGIN_ATTR, SRC_INPUT, SRC_STORE, WIDE_NONE, spec_of};
 use crate::style::computed::{
-    Axis, Base, Bufs, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX,
-    G_RY, G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
+    Axis, Base, CPaint, Computed, DASH_NONE, FX_CLIP, FX_CSS_TRANSFORM, FX_MASK, G_CX, G_CY, G_HEIGHT, G_R, G_RX, G_RY,
+    G_WIDTH, G_X, G_Y, LINK_CUT, LINK_LIVE, Metric, PAINT_CONTEXT_FILL, PAINT_CONTEXT_STROKE, VISIBLE, resolve,
 };
 use crate::style::props::lookup;
 use crate::tree::resources::Resources;
@@ -41,7 +41,7 @@ use crate::tree::{
     JOIN_MITER, JOIN_ROUND, NO_PAINT, NON_SCALING, OWNER_SHAPE, PATH_LENGTH_ZERO, PaintRec, PathNode, STROKE_FIRST,
     TEMPLATE_CLIP, TEMPLATE_FILTER, TEMPLATE_MASK, TEMPLATE_SHAPE, Template, Tree,
 };
-use crate::values::{Color, Length, Values, path};
+use crate::values::{Color, Length, MathAt, Values, path};
 use crate::xml::lex::Span;
 use crate::xml::{FLAG_IN_STORE, KIND_ELEMENT, NS_NONE, NS_SVG};
 
@@ -303,11 +303,13 @@ const BUILD_FIXED_BYTES: u64 = 4096;
 /// 文字を組む道具も大きいので、たどる間だけ持つ。
 pub(crate) fn build_tree(d: &Document<'_>, res: &Resources<'_>, budget: &Budget<'_>) -> Result<Tree, Error> {
     let budget = budget_ref(budget);
-    // 値の分からない `@supports` の条件の宣言が効く要素があれば断る（Chrome の値が条件の真偽で変わりうる）
+    // 値の分からない `@supports` の条件の宣言か、`@property` で登録した名前を使う宣言が効く要素があれば断る（Chrome の値が、条件の
+    // 真偽や登録した型と初期の値で変わりうる）
     let unsure = d.styles.unsure;
     if unsure != crate::xml::NONE {
         let pos = d.xml.nodes.as_slice().get(unsure as usize).map(|n| u64::from(n.pos));
-        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(Later::Supports), position: pos }));
+        let later = if d.styles.registered { Later::RegisteredProperty } else { Later::Supports };
+        return Err(Error::Unsupported(Unsupported { feature: Feature::NotYet(later), position: pos }));
     }
     let mut out = empty_out(d, budget);
     gather_refs(d, res, &mut out, budget)?;
@@ -647,6 +649,7 @@ fn finish_tree<'b>(
     };
     let servers = crate::tree::paint::Servers { grads: &mut out.grads, pats: out.pats.as_slice() };
     let (mut paints, stops) = crate::tree::paint::finish(
+        d,
         &mut out.nodes,
         servers,
         taken(&mut out.gstops),
@@ -801,7 +804,7 @@ fn root_background(d: &Document<'_>, root: Option<&Computed>, budget: &Budget<'_
 /// ADR-97 (4)）。
 fn background_of(d: &Document<'_>, root: &Computed, budget: &Budget<'_>) -> Result<[f64; 4], Error> {
     let budget = budget_ref(budget);
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     // 画像の層（勝った background-image。まとめから分けたものは印で、長い名前は値を読む）：グラデーションと data: の画像は
     // まだ描かない（Chrome は描く。黙って違う絵にしない。ADR-101 (8)・ADR-102）
     if let Some(img) = lookup(b"background-image", false) {
@@ -1288,7 +1291,7 @@ fn open_group(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: &Bud
     let in_clip = item.mode == MODE_CLIP;
     // CSS の基本の形の clip-path（clipPath の中身と、箱を作らない要素では使わない。読めない形は visit が断る。ADR-130）
     let shape = if !in_clip && !item.contents && c.fx & FX_CLIP != 0 {
-        let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let base = Base {
             default_font: d.font_size,
             root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -1915,7 +1918,7 @@ fn shape_clip(d: &Document<'_>, out: &mut Out<'_>, o: &Open, gi: usize, budget: 
             _ => o.sbox,
         }
     };
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let base = Base {
         default_font: d.font_size,
         root_font: out.root.as_ref().map_or(d.font_size, |r| r.font_size),
@@ -2054,7 +2057,7 @@ fn url_target(d: &Document<'_>, p: &CPaint, budget: &Budget<'_>) -> Result<Optio
     if p.kind != crate::style::computed::PAINT_URL {
         return Ok(None);
     }
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     href_target(d, bufs.of(p.src), p.href, p.escaped != 0, budget)
 }
 
@@ -2104,12 +2107,12 @@ fn open_filters(
     let budget = budget_ref(budget);
     let c = &item.computed;
     let decl = c.filter;
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(decl.src);
     let cx = FilterCx { attr: decl.origin == ORIGIN_ATTR, viewport: true };
     // 1 度目：並びの長さと url の数（読めない値は filter なし：カスケードが確かめたので来ない）
     let mut urls = 0usize;
-    let Some(len) = filter_list(buf, decl.span, cx, budget, &mut |f| {
+    let Some(len) = filter_list(buf, decl.span, cx, MathAt::shape(true, false), budget, &mut |f| {
         if matches!(f, FilterFn::Url { .. }) {
             urls = urls.saturating_add(1);
         }
@@ -2138,6 +2141,9 @@ fn open_filters(
         outermost: false,
         content_sized: false,
     };
+    let metric = Metric { font: decl.font_size, line: decl.line_height, vertical: decl.vertical, base: &base };
+    let px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &px, basis: None, numbers: false };
     let first = u32::try_from(out.effects.len()).map_err(|_| too_big())?;
     let (vp_known, vp) = item.viewport.map_or((0u8, [0.0; 2]), |(w, h)| (1, [w, h]));
     let effect = |template: u32| Effect {
@@ -2156,7 +2162,7 @@ fn open_filters(
     // 引けた url は、領域が解けなければ飛ばすので、切るかは閉じるときに決まる（ADR-210 (3)(d)）
     let mut moves = 0u8;
     // 2 度目：並びを解いて効果を積む
-    filter_list(buf, decl.span, cx, budget, &mut |f| {
+    filter_list(buf, decl.span, cx, math_at, budget, &mut |f| {
         if let FilterFn::Url { href, escaped } = f {
             if cut {
                 return Ok(());
@@ -2172,7 +2178,8 @@ fn open_filters(
             if !single && !out.fset.has_prims(i) {
                 return Ok(());
             }
-            if mixed {
+            // 領域の割合の混ざった計算を根の表示の領域で決めたので、違う表示の領域の中で使えばまだ描かない
+            if mixed || out.fset.other_viewport(i, item.viewport) {
                 later = true;
                 return Ok(());
             }
@@ -2386,7 +2393,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
                 Some((w, h)) => frac * if axis == Axis::X { w } else { h },
                 None => 0.0,
             };
-            *slot = match crate::doc::walk::attr_len(doc, input, n, name, c, &base, axis, budget)? {
+            *slot = match crate::doc::walk::attr_len(d, NodePlace::doc(item.node), name, c, &base, axis, budget)? {
                 Some(Some(v)) => v,
                 _ => fallback,
             };
@@ -2439,7 +2446,7 @@ fn start_template(d: &Document<'_>, item: &WalkItem, out: &mut Out<'_>, budget: 
 fn mask_type_alpha(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
     let Some(id) = lookup(b"mask-type", false) else { return Ok(false) };
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     for sp in d.styles.of(node) {
         budget.spend(cost::OP_STEP)?;
         if sp.prop != id || sp.wide != WIDE_NONE {
@@ -2679,7 +2686,7 @@ fn too_big() -> Error {
 #[inline(never)]
 fn line_shape(
     d: &Document<'_>,
-    n: &crate::xml::Node,
+    at: NodePlace,
     c: &Computed,
     base: &Base,
     out: &mut Out<'_>,
@@ -2688,7 +2695,7 @@ fn line_shape(
     // 読めた長さが % か（feImage の参照先の型紙の印。[`visit`] の注）
     let mut pct = false;
     let mut get = |name: &[u8], axis: Axis| -> Result<f64, Error> {
-        let (v, p) = attr_length(d, n, name, c, base, axis, budget)?;
+        let (v, p) = attr_length(d, at, name, c, base, axis, budget)?;
         pct = pct || p;
         Ok(v.unwrap_or(0.0))
     };
@@ -2902,7 +2909,7 @@ fn visit(
             let mut pw = PathWriter::new(&mut out.verbs, &mut out.coords);
             geom::ellipse(&mut pw, cx, cy, rx, ry)?;
         }
-        b"line" => line32 = line_shape(d, n, c, &base, out, budget)?,
+        b"line" => line32 = line_shape(d, NodePlace { root: item.shadow, node: item.node }, c, &base, out, budget)?,
         _ => return Ok(()),
     }
     let (verbs, coords) = match shared {
@@ -2978,6 +2985,10 @@ fn visit(
     // Chrome は描かない）と、marker の中身の文脈の塗り（付けた要素の色だけ。fill-opacity・stroke-opacity は掛けない。C5）
     let (mark_targets, mark_ctx) = marker_targets(d, item, local, in_clip, &fill, &stroke, budget)?;
     let marked = mark_ctx.is_some();
+    // marker は線を描かなくても線の太さを使う
+    if marked && !in_clip && c.unfit_width(&base) {
+        return later_in(out.templates.as_mut_slice(), pattern_t, Later::TransformBox, n.pos);
+    }
     // feImage の参照先の型紙の中の marker を付けた図形：型紙を見える矩形で切らない（Chrome は marker も見える矩形に入れる。
     // M4 の単位 E1c）
     if marked
@@ -3199,7 +3210,8 @@ fn line_flags(item: &WalkItem, fill: bool, stroke: bool) -> u8 {
     flags
 }
 
-/// 線の破線の並び（先に読んでいれば `read`）と位相。位相は要素の文脈で解く。
+/// 線の破線の並び（先に読んでいれば `read`）と位相。位相は要素の文脈で解く。線の太さか、破線の位相が、書いた要素と基準の違うこの
+/// 要素では解けない計算なら断る（使われるか分からない型紙の中では、型紙に印を付ける）。
 #[inline(never)]
 #[allow(clippy::too_many_arguments, reason = "宣言の鍵と置き場を分けて渡す")]
 fn used_dash(
@@ -3214,6 +3226,15 @@ fn used_dash(
 ) -> Result<([u32; 2], f64), Error> {
     let c = &item.computed;
     let l = &c.line;
+    let unfit_line = |out: &mut Out<'_>, lost: bool| -> Result<(), Error> {
+        if !lost {
+            return Ok(());
+        }
+        let template = if in_template(item.mode) { out.open.last().and_then(|o| o.owner.checked_sub(1)) } else { None };
+        let pos = d.xml.node(item.node).map_or(0, |n| n.pos);
+        later_in(out.templates.as_mut_slice(), template, Later::TransformBox, pos)
+    };
+    unfit_line(out, c.unfit_width(base))?;
     if l.dash_src == DASH_NONE {
         return Ok(([0, 0], 0.0));
     }
@@ -3221,7 +3242,42 @@ fn used_dash(
         Some(r) => r,
         None => dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?.0,
     };
+    let dashes = if dashes == DASH_MATH { element_dashes(d, c, base, out, budget)? } else { dashes };
+    unfit_line(out, dashes[1] != 0 && c.unfit_offset(base))?;
     Ok((dashes, resolve(l.dash_offset, c.font_size, c.line_height, base, Axis::Diag).unwrap_or(0.0)))
+}
+
+/// [`dash_slot`] の答え：数学の関数があるので、要素の文脈で計算して、要素ごとに並べる（[`element_dashes`]）。
+const DASH_MATH: [u32; 2] = [u32::MAX, 0];
+
+/// 数学の関数のある破線の並びを、線を描く要素の文脈で px にして置き場に足す（解けない長さがあれば実線）。
+#[inline(never)]
+fn element_dashes(
+    d: &Document<'_>,
+    c: &Computed,
+    base: &Base,
+    out: &mut Out<'_>,
+    budget: &Budget<'_>,
+) -> Result<[u32; 2], Error> {
+    let l = &c.line;
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: l.dash_vertical, base };
+    let unit_px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &unit_px, basis: base.hundred(Axis::Diag), numbers: true };
+    let bufs = d.bufs();
+    let mut v = Values::new(bufs.of(l.dash_src), l.dash, budget_ref(budget)).with_math(math_at);
+    let start = out.dashes.len();
+    while !v.at_end()? {
+        budget.spend(cost::OP_STEP)?;
+        let Some(x) = v.length(true)?.and_then(|x| v.not_negative(x)).and_then(|x| v.settled(x)) else {
+            out.dashes.truncate(start);
+            break;
+        };
+        out.dashes.push(Length::new(x, crate::values::Unit::Px))?;
+        if v.peek()?.kind == Tk::Comma {
+            v.next()?;
+        }
+    }
+    range_of(start, out.dashes.len())
 }
 
 /// 次に積む節の、木の終わりに解く塗り（グラデーション・pattern）を覚える。`bbox`・`box32` は objectBoundingBox の箱（節の座標）。
@@ -3448,13 +3504,13 @@ fn bad_size_attr(d: &Document<'_>, node: u32, budget: &Budget<'_>) -> Result<boo
     let Some(n) = d.xml.node(node) else { return Ok(false) };
     for name in [b"width".as_slice(), b"height"] {
         let Some(v) = d.xml.attr(d.input, n, NS_NONE, name, budget)? else { continue };
-        let mut vals = Values::new(v, Span::new(0, v.len()), budget);
+        let mut vals = Values::new(v, Span::new(0, v.len()), budget).with_math(MathAt::shape(true, true));
         let ok = vals.length(true)?.is_some() && vals.at_end()?;
         if ok {
             continue;
         }
         let id = lookup(name, false);
-        if !d.styles.of(node).iter().any(|s| Some(s.prop) == id) {
+        if spec_of(d.styles.of(node), id).is_none() {
             return Ok(true);
         }
     }
@@ -4348,21 +4404,17 @@ fn with_opacity(c: Color, opacity: f64) -> [f64; 4] {
 /// 属性の長さ（単位のない数も受ける。書いていない・壊れた値・解けない長さは None）と、読めた長さの単位が % か。
 fn attr_length(
     d: &Document<'_>,
-    n: &crate::xml::Node,
+    at: NodePlace,
     name: &[u8],
     c: &Computed,
     base: &Base,
     axis: Axis,
     budget: &Budget<'_>,
 ) -> Result<(Option<f64>, bool), Error> {
-    let Some(v) = d.xml.attr(d.input, n, NS_NONE, name, budget)? else { return Ok((None, false)) };
-    let mut vals = Values::new(v, Span::new(0, v.len()), budget_ref(budget));
-    let Some(l) = vals.length(true)? else { return Ok((None, false)) };
-    if !vals.at_end()? {
-        return Ok((None, false));
-    }
-    let l = crate::style::computed::upright(l, c.vertical);
-    Ok((resolve(l, c.font_size, c.line_height, base, axis), l.unit == crate::values::Unit::Percent))
+    let Some(v) = d.length_attr(at.root, at.node, name, budget)? else { return Ok((None, false)) };
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: c.vertical, base };
+    let x = crate::style::computed::attr_px(v, Span::new(0, v.len()), &metric, axis, budget)?;
+    Ok(x.map_or((None, false), |x| (x.px, x.relative)))
 }
 
 /// 置き場の範囲（命令と座標）。
@@ -4405,7 +4457,7 @@ pub(in crate::tree) fn read_geometry<'b>(
     f32: bool,
     budget: &Budget<'_>,
 ) -> Result<(), Error> {
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(key.src);
     let span = Span::new(key.start as usize, key.end as usize);
     match key.kind {
@@ -4486,7 +4538,12 @@ fn mark_relative(
     }
     let c = &item.computed;
     let pct = c.geo.pct;
-    let any = |ks: &[usize]| ks.iter().any(|&k| pct & 1u16.checked_shl(k as u32).unwrap_or(0) != 0);
+    let any = |ks: &[usize]| {
+        ks.iter().any(|&k| {
+            pct & 1u16.checked_shl(k as u32).unwrap_or(0) != 0
+                || c.geo.calc_pct & crate::style::computed::calc_group(k) != 0
+        })
+    };
     let mut rel = item.rel_vp
         || match local {
             b"rect" => any(&[G_X, G_Y, G_WIDTH, G_HEIGHT, G_RX, G_RY]),
@@ -4499,7 +4556,7 @@ fn mark_relative(
     let mut dash_read = None;
     if matches!(local, b"rect" | b"circle" | b"ellipse" | b"line" | b"polyline" | b"polygon" | b"path") {
         let l = &c.line;
-        rel = rel || c.sw_is_pct != 0 || l.dash_offset.unit == crate::values::Unit::Percent;
+        rel = rel || c.sw_is_pct != 0 || l.dash_offset.relative();
         // 破線の並びは宣言ごとに 1 度だけ読む（線のない図形でも：% があるかは読んだ結果の覚えから）
         if !rel && l.dash_src != DASH_NONE {
             let (r, p) = dash_slot(d, keys, slots, out, &DeclKey::new(l.dash_src, l.dash, KEY_DASH), budget)?;
@@ -4528,18 +4585,23 @@ fn dash_slot(
     {
         return Ok((s.a, s.pct != 0));
     }
-    let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     let buf = bufs.of(key.src);
     let start = out.dashes.len();
-    let mut v = Values::new(buf, Span::new(key.start as usize, key.end as usize), budget_ref(budget));
+    let math_at = MathAt::shape(d.media_size.is_some(), true);
+    let mut v =
+        Values::new(buf, Span::new(key.start as usize, key.end as usize), budget_ref(budget)).with_math(math_at);
     let mut ok = !v.eat_ident(b"none")?;
-    let mut pct = false;
+    let (mut pct, mut math) = (false, false);
     while ok && !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
-        match v.length(true)? {
-            Some(l) if l.value >= 0.0 && l.value.is_finite() => {
-                pct = pct || l.unit == crate::values::Unit::Percent;
-                out.dashes.push(l)?;
+        match v.length(true)?.and_then(|l| v.not_negative(l)) {
+            Some(l) if l.value.is_finite() => {
+                pct = pct || l.unit == crate::values::Unit::Percent || v.is_relative();
+                math = math || v.is_computed();
+                if !math {
+                    out.dashes.push(l)?;
+                }
             }
             _ => ok = false,
         }
@@ -4547,11 +4609,11 @@ fn dash_slot(
             v.next()?;
         }
     }
-    if !ok {
+    if !ok || math {
         out.dashes.truncate(start);
-        pct = false;
     }
-    let r = range_of(start, out.dashes.len())?;
+    pct = pct && ok;
+    let r = if ok && math { DASH_MATH } else { range_of(start, out.dashes.len())? };
     if let Some(s) = slots.get_mut(i) {
         *s = DeclSlot { a: r, b: [0, 0], done: 1, pct: u8::from(pct), pad: [0; 2] };
     }

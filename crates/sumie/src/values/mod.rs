@@ -10,11 +10,14 @@
 
 #![allow(dead_code, reason = "値そのものは木を作る段（M2）から使う。M1 は形の確かめだけ")]
 
+pub(crate) mod calc;
 pub(crate) mod filter;
 pub(crate) mod names;
 pub(crate) mod path;
 pub(crate) mod shape;
 pub(crate) mod svgnum;
+
+use core::cell::Cell;
 
 use crate::budget::Budget;
 use crate::cost;
@@ -59,6 +62,10 @@ pub(crate) enum Unit {
     /// 行の向きと並びの向きの表示の領域の 1%（横書きなので vw・vh と同じ）
     Vi,
     Vb,
+    /// px と割合の和（[`Length::pair`]。割合は使う要素の基準で解く）
+    Sum,
+    /// 割合と長さに分けられない式の答えと、計算したときの割合の基準（[`Length::pair`]。ほかの基準では解けない）
+    Split,
 }
 
 impl Unit {
@@ -81,9 +88,53 @@ pub(crate) struct Length {
 
 impl Plain for Length {}
 
+/// [`Length::pad`] の頭：数学の関数の場所だけを持つ長さ。
+const UNSOLVED: u8 = 1;
+
 impl Length {
+    /// まだ計算していない数学の関数：値の置き場 `src` の範囲 `at`（使う要素が決まってから計算する値）。
+    pub(crate) fn unsolved(src: u8, at: Span) -> Length {
+        let [a, b, c, d] = at.end.saturating_sub(at.start).to_le_bytes();
+        Length { value: f64::from(at.start), unit: Unit::None, pad: [UNSOLVED, src, a, b, c, d, 0] }
+    }
+
+    /// [`Length::unsolved`] の置き場と範囲。
+    pub(crate) fn unsolved_at(&self) -> Option<(u8, Span)> {
+        let [mark, src, a, b, c, d, _] = self.pad;
+        let start = self.value as u32;
+        let end = start.saturating_add(u32::from_le_bytes([a, b, c, d]));
+        (mark == UNSOLVED).then_some((src, Span { start, end }))
+    }
+
     pub(crate) const fn new(value: f64, unit: Unit) -> Length {
         Length { value, unit, pad: [0; 7] }
+    }
+
+    /// [`Unit::Sum`] か [`Unit::Split`] の長さ：有限の f32 の 2 つを `value` のビットに詰める（上の半分が有限なので、f64 としても有限。
+    /// Chrome も f32 の組で持つ）。
+    fn pair(unit: Unit, a: f64, b: f64) -> Length {
+        let bits = u64::from((a as f32).to_bits()).wrapping_shl(32) | u64::from((b as f32).to_bits());
+        Length::new(f64::from_bits(bits), unit)
+    }
+
+    /// 割合の基準で値が変わる長さか。
+    pub(crate) fn relative(&self) -> bool {
+        matches!(self.unit, Unit::Percent | Unit::Sum | Unit::Split)
+    }
+
+    /// 割合の基準で値が変わる長さを、100% が `basis` のときの px にする（基準がないか、[`Unit::Split`] の基準と違えば None）。
+    pub(crate) fn on(&self, basis: Option<f64>) -> Option<f64> {
+        let basis = basis?;
+        let bits = self.value.to_bits();
+        let part = |x: u64| f64::from(f32::from_bits(x as u32));
+        let (a, b) = (part(bits.wrapping_shr(32)), part(bits));
+        let v = match self.unit {
+            Unit::Sum => a + b * basis / 100.0,
+            Unit::Split if f64::from(basis as f32) == b => a,
+            Unit::Split => return None,
+            _ => self.value * basis / 100.0,
+        };
+        Some(v).filter(|x| x.is_finite())
     }
 
     /// 絶対の単位を px（ユーザー単位）にする（96 dpi）。文脈の要る単位は None。
@@ -225,6 +276,26 @@ impl Aspect {
     pub(crate) const DEFAULT: Aspect = Aspect { align: Align::XMidYMid, slice: false };
 }
 
+/// 計算の答えを長さにする（数は [`MathAt::numbers`] のときだけ）。
+fn length_of(x: calc::Num, math_at: MathAt<'_>) -> Option<Length> {
+    // 組で書けない式は、基準がなければ決まらない
+    if x.flags & calc::SPLIT != 0 && math_at.basis.is_none() {
+        return None;
+    }
+    if let Some(n) = x.as_number() {
+        return math_at.numbers.then(|| Length::new(n, Unit::None));
+    }
+    let (px, pct) = x.as_length()?;
+    if x.flags & calc::HAS_PERCENT == 0 {
+        Some(Length::new(px, Unit::Px))
+    } else if x.pure_percent() {
+        Some(Length::new(pct, Unit::Percent))
+    } else {
+        // 基準が要る
+        math_at.basis.and(x.as_px()).map(|v| Length::new(v, Unit::Px))
+    }
+}
+
 /// 値の字句を、空白を飛ばしながら読む口（複製すると、読めるかを試してから戻せる。読み直す分も払う）。
 #[derive(Clone, Copy)]
 pub(crate) struct Values<'s, 'b> {
@@ -234,11 +305,209 @@ pub(crate) struct Values<'s, 'b> {
     budget: &'b Budget<'b>,
     /// 最後に読んだ色が、昔の書き方（`,` で区切る）の rgb()・rgba() か（[`Values::color`]）
     pub(crate) comma_rgb: bool,
+    /// 最後に読んだ数・長さ・角度が、数学の関数の答えか（範囲の外なら、捨てずに端に切る）
+    computed: bool,
+    /// 最後に読んだ数学の関数の答えが、割合の基準に依るか
+    relative: bool,
+    /// [`Values::is_percentage`] の計算の分
+    percentage: bool,
+    /// 数学の関数を計算する文脈（なければ数学の関数を読まない）
+    math_at: Option<MathAt<'b>>,
+}
+
+/// 数学の関数（`calc()` など）を計算する文脈。
+#[derive(Clone, Copy)]
+pub(crate) struct MathAt<'f> {
+    /// 文脈の要る長さの単位（em・vw など）を px にする口（[`calc::Scene`]）
+    pub(crate) px: &'f (dyn Fn(f64, Unit) -> Option<f64> + 'f),
+    /// 100% の長さ（決まらなければ None：割合と長さの混ざった式は読めない）
+    pub(crate) basis: Option<f64>,
+    /// 答えが単位のない数でも長さとして受けるか（SVG のプロパティとプレゼンテーション属性）
+    pub(crate) numbers: bool,
+}
+
+impl MathAt<'static> {
+    /// 文字の大きさや表示の領域に依らない計算だけを読む文脈（宣言ごとに 1 度だけ読んで、要素が分け合う値）。
+    pub(crate) fn fixed() -> MathAt<'static> {
+        fn none(_: f64, _: Unit) -> Option<f64> {
+            None
+        }
+        MathAt { px: &none, basis: None, numbers: false }
+    }
+
+    /// 値の形だけを確かめる文脈（答えの数に意味はない）。`viewport` は表示の領域で決まる単位を受けるか。
+    pub(crate) fn shape(viewport: bool, numbers: bool) -> MathAt<'static> {
+        fn any(v: f64, _: Unit) -> Option<f64> {
+            Some(v)
+        }
+        fn fixed(v: f64, u: Unit) -> Option<f64> {
+            (!u.viewport()).then_some(v)
+        }
+        MathAt { px: if viewport { &any } else { &fixed }, basis: Some(100.0), numbers }
+    }
+}
+
+/// 長さか割合（[`Values::len_or_sum`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Extent {
+    One(Length),
+    /// 長さ（px）と割合の和
+    Sum(f64, f64),
+    /// 長さと割合に分けられない式（`min(10px, 5%)` など。[`MathAt::basis`] での px。基準がなければ None）
+    Whole(Option<f64>),
+}
+
+/// 数・長さ・角度のどれか（[`Values::quantity`]）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Quantity {
+    Number(f64),
+    Length(Length),
+    Angle(f64),
 }
 
 impl<'s, 'b> Values<'s, 'b> {
     pub(crate) fn new(s: &'s [u8], range: Span, budget: &'b Budget<'b>) -> Values<'s, 'b> {
-        Values { s, lex: Lexer::over(s, range, budget), peeked: None, budget, comma_rgb: false }
+        let lex = Lexer::over(s, range, budget);
+        Values {
+            s,
+            lex,
+            peeked: None,
+            budget,
+            comma_rgb: false,
+            computed: false,
+            relative: false,
+            percentage: false,
+            math_at: None,
+        }
+    }
+
+    /// 数学の関数を `math_at` で計算して読むようにする。
+    pub(crate) fn with_math(mut self, math_at: MathAt<'b>) -> Values<'s, 'b> {
+        self.math_at = Some(math_at);
+        self
+    }
+
+    /// 100% の長さを替える（向きの違う長さが並ぶ値）。
+    pub(crate) fn percents_of(&mut self, basis: Option<f64>) {
+        if let Some(p) = self.math_at.as_mut() {
+            p.basis = basis;
+        }
+    }
+
+    /// 次が、この口が計算する数学の関数か。
+    pub(crate) fn next_is_math(&mut self) -> Result<bool, Error> {
+        let t = self.peek()?;
+        Ok(self.math_at.is_some() && calc::is_math(self.s, &t))
+    }
+
+    /// 最後に読んだ数・長さ・角度が、数学の関数の答えか。
+    pub(crate) fn is_computed(&self) -> bool {
+        self.computed
+    }
+
+    /// 最後に読んだ長さが、割合の入った計算の答えか（割合だけの式も）。
+    pub(crate) fn is_relative(&self) -> bool {
+        self.computed && self.relative
+    }
+
+    /// 最後に読んだ長さが、割合だけの計算の答えか（`calc(5% * 2)`・`min(5%, 9%)`。長さの項があれば、0px でも違う）。
+    pub(crate) fn is_percentage(&self) -> bool {
+        self.computed && self.percentage
+    }
+
+    /// いま読んだ値 `v` を `lo` 以上にする：直に書いた値なら範囲の外は壊れた値、計算の答えなら端に切る。
+    pub(crate) fn at_least(&self, v: f64, lo: f64) -> Option<f64> {
+        if v >= lo { Some(v) } else { self.computed.then_some(lo) }
+    }
+
+    /// いま読んだ長さを 0 以上にする（[`Values::at_least`] と同じ決まり）。
+    pub(crate) fn not_negative(&self, l: Length) -> Option<Length> {
+        self.at_least(l.value, 0.0).map(|v| Length::new(v, l.unit))
+    }
+
+    /// 次が数学の関数なら、計算して `to_kind` の型で読む。文脈がない・書き方が違う・型が合わないなら、読む前の位置に戻して None。
+    fn figure<T>(
+        &mut self,
+        percents: calc::Percents,
+        to_kind: impl FnOnce(calc::Num) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let Some(math_at) = self.math_at else { return Ok(None) };
+        let back = *self;
+        if let calc::Read::Value(x) = self.math(&calc::Scene { percents, px: math_at.px, size: None })?
+            && let (relative, percentage) = (x.needs_basis(), x.is_percentage())
+            && let Some(x) = to_kind(x)
+        {
+            (self.computed, self.relative, self.percentage) = (true, relative, percentage);
+            return Ok(Some(x));
+        }
+        *self = back;
+        Ok(None)
+    }
+
+    /// 次の数・長さか割合・角度を、型を決めずに読む（数学の関数を型ごとに計算し直さないため）。
+    pub(crate) fn quantity(&mut self) -> Result<Option<Quantity>, Error> {
+        if let Some(x) = self.number_token()? {
+            return Ok(Some(Quantity::Number(x)));
+        }
+        if self.peek()?.kind == Kind::Function {
+            let math_at = self.math_at;
+            return self.figure(calc::Percents::Of(math_at.and_then(|p| p.basis)), |x| {
+                let length = |x| math_at.and_then(|p| length_of(x, p)).map(Quantity::Length);
+                x.as_number().map(Quantity::Number).or_else(|| x.as_angle().map(Quantity::Angle)).or_else(|| length(x))
+            });
+        }
+        if let Some(l) = self.length(false)? {
+            return Ok(Some(Quantity::Length(l)));
+        }
+        Ok(self.angle(false)?.map(Quantity::Angle))
+    }
+
+    /// 長さか割合を、割合を解かずに読む（使う所で基準が変わりうる値）。
+    pub(crate) fn len_or_sum(&mut self, unitless: bool) -> Result<Option<Extent>, Error> {
+        let math_at = self.math_at;
+        if let Some(math_at) = math_at
+            && self.peek()?.kind == Kind::Function
+        {
+            return self.figure(calc::Percents::Of(math_at.basis), |x| {
+                let px = x.as_px();
+                if px.is_some() && x.flags & calc::SPLIT != 0 {
+                    Some(Extent::Whole(math_at.basis.and(px)))
+                } else if px.is_some() && x.flags & calc::HAS_PERCENT != 0 && !x.pure_percent() {
+                    x.as_length().map(|(px, pct)| Extent::Sum(px, pct))
+                } else {
+                    length_of(x, math_at).map(Extent::One)
+                }
+            });
+        }
+        Ok(self.length(unitless)?.map(Extent::One))
+    }
+
+    /// 受け継ぐ長さ：割合の混ざった計算は、使う要素の基準で解けるように、組か、基準と組にした答えで返す。
+    pub(crate) fn carried(&mut self, unitless: bool) -> Result<Option<Length>, Error> {
+        let basis = self.math_at.and_then(|p| p.basis);
+        Ok(match self.len_or_sum(unitless)? {
+            Some(Extent::One(l)) => Some(l),
+            Some(Extent::Sum(px, pct)) => Some(Length::pair(Unit::Sum, px, pct)),
+            Some(Extent::Whole(v)) => v.zip(basis).map(|(v, basis)| Length::pair(Unit::Split, v, basis)),
+            None => None,
+        })
+    }
+
+    /// `calc-size()` の 2 つ目の引数を、関数の閉じのかっこまで読む：式の答えの px。`size` は 1 つ目の引数の px
+    /// （None なら `size` と書けない）。1 つ目の引数の長さか割合の px は [`Values::settled`]。
+    pub(crate) fn sized(&mut self, size: Option<f64>) -> Result<Option<f64>, Error> {
+        let Some(math_at) = self.math_at else { return Ok(None) };
+        let scene = calc::Scene { percents: calc::Percents::Of(math_at.basis), px: math_at.px, size };
+        Ok(self.size_sum(&scene)?.and_then(|x| self.settled(length_of(x, math_at)?)))
+    }
+
+    /// 長さか割合 `l` を、数学の関数の文脈で px にする。
+    pub(crate) fn settled(&self, l: Length) -> Option<f64> {
+        let math_at = self.math_at?;
+        if l.relative() {
+            return l.on(math_at.basis);
+        }
+        l.absolute_px().or_else(|| (math_at.px)(l.value, l.unit)).filter(|x| x.is_finite())
     }
 
     pub(crate) fn budget(&self) -> &'b Budget<'b> {
@@ -337,23 +606,86 @@ impl<'s, 'b> Values<'s, 'b> {
         })
     }
 
-    /// 数（有限のものだけ）。
-    pub(crate) fn number(&mut self) -> Result<Option<f64>, Error> {
+    /// 直に書いた数（有限のものだけ）。
+    fn number_token(&mut self) -> Result<Option<f64>, Error> {
         let t = self.peek()?;
         if t.kind == Kind::Number && t.finite {
             self.next()?;
+            self.computed = false;
             return Ok(Some(t.value));
         }
         Ok(None)
     }
 
-    /// 長さか割合（`unitless` なら単位のない数も受ける）。
+    /// 数（有限のものだけ）。
+    pub(crate) fn number(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::No, |x| x.as_number());
+        }
+        self.number_token()
+    }
+
+    /// 整数（計算の答えは、近い整数に丸める。ちょうど半分は大きい方。Chrome と同じ）。
+    pub(crate) fn integer(&mut self) -> Result<Option<f64>, Error> {
+        let whole = self.peek()?.flag;
+        let Some(x) = self.number()? else { return Ok(None) };
+        Ok(if self.computed { Some((x + 0.5).floor()) } else { whole.then_some(x) })
+    }
+
+    /// 数か割合（割合は 100 分の 1 の数で）。
+    pub(crate) fn ratio(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::Own, |x| x.as_number().or_else(|| x.as_percent().map(|p| p / 100.0)));
+        }
+        if let Some(x) = self.number_token()? {
+            return Ok(Some(x));
+        }
+        Ok(self.percent()?.map(|p| p / 100.0))
+    }
+
+    /// 割合（`50%` は 50）。
+    pub(crate) fn percent(&mut self) -> Result<Option<f64>, Error> {
+        let t = self.peek()?;
+        if t.kind == Kind::Function {
+            return self.figure(calc::Percents::Own, |x| x.as_percent());
+        }
+        if t.kind != Kind::Percentage || !t.finite {
+            return Ok(None);
+        }
+        self.next()?;
+        self.computed = false;
+        Ok(Some(t.value))
+    }
+
+    /// `font-weight` の数（1〜1000。計算の答えは端に切り、1/4 刻みにする。Chrome と同じ）。
+    pub(crate) fn weight_number(&mut self) -> Result<Option<f64>, Error> {
+        let Some(x) = self.number()? else { return Ok(None) };
+        if self.computed {
+            return Ok(Some((math::clamp(x, 1.0, 1000.0) * 4.0).trunc() / 4.0));
+        }
+        Ok(Some(x).filter(|x| (1.0..=1000.0).contains(x)))
+    }
+
+    /// `oblique` の角度（度。−90〜90。計算の答えは、∞ も端に切る）。
+    pub(crate) fn oblique(&mut self) -> Result<Option<f64>, Error> {
+        if self.peek()?.kind == Kind::Function {
+            return self.figure(calc::Percents::No, |x| x.as_angle_raw().map(|a| math::clamp(a, -90.0, 90.0)));
+        }
+        Ok(self.angle(false)?.filter(|a| (-90.0..=90.0).contains(a)))
+    }
+
+    /// 長さか割合（`unitless` なら直に書いた単位のない数も受ける。計算の答えの数は [`MathAt::numbers`]）。割合と長さの混ざった式は
+    /// [`MathAt::basis`] で px にし、割合だけの式は割合のまま返す。
     pub(crate) fn length(&mut self, unitless: bool) -> Result<Option<Length>, Error> {
         let t = self.peek()?;
         if !t.finite {
             return Ok(None);
         }
         let l = match t.kind {
+            Kind::Function => {
+                let Some(math_at) = self.math_at else { return Ok(None) };
+                return self.figure(calc::Percents::Of(math_at.basis), |x| length_of(x, math_at));
+            }
             Kind::Number if unitless || t.value == 0.0 => Length::new(t.value, Unit::None),
             Kind::Percentage => Length::new(t.value, Unit::Percent),
             Kind::Dimension => match self.unit(&t) {
@@ -363,12 +695,13 @@ impl<'s, 'b> Values<'s, 'b> {
             _ => return Ok(None),
         };
         self.next()?;
+        self.computed = false;
         Ok(Some(l))
     }
 
     /// 単位のある角度だけを度で（`rotate` プロパティ：単位のない 0 は角度でない。Chrome と同じ。単位 B の 2 回目のレビュー）。
     pub(crate) fn angle_dim(&mut self) -> Result<Option<f64>, Error> {
-        if self.peek()?.kind != Kind::Dimension {
+        if !matches!(self.peek()?.kind, Kind::Dimension | Kind::Function) {
             return Ok(None);
         }
         self.angle(false)
@@ -381,6 +714,7 @@ impl<'s, 'b> Values<'s, 'b> {
             return Ok(None);
         }
         let deg = match t.kind {
+            Kind::Function => return self.figure(calc::Percents::No, |x| x.as_angle()),
             Kind::Number if unitless || t.value == 0.0 => t.value,
             Kind::Dimension => {
                 let is = |w: &[u8]| ident_is(self.s, t.inner, t.escaped, w);
@@ -402,6 +736,7 @@ impl<'s, 'b> Values<'s, 'b> {
             return Ok(None);
         }
         self.next()?;
+        self.computed = false;
         Ok(Some(deg))
     }
 
@@ -471,14 +806,12 @@ impl<'s, 'b> Values<'s, 'b> {
             false
         };
         if sep {
-            let t = self.peek()?;
-            alpha = match t.kind {
-                Kind::Number if t.finite => t.value,
-                Kind::Percentage if t.finite => t.value / 100.0,
-                Kind::Ident if !legacy && ident_is(self.s, t.inner, t.escaped, b"none") => 0.0,
+            alpha = match self.comp()? {
+                Some(Comp::Num(v)) => v,
+                Some(Comp::Pct(p)) => p / 100.0,
+                Some(Comp::NoneKw) if !legacy => 0.0,
                 _ => return Ok(None),
             };
-            self.next()?;
         }
         if !self.eat(Kind::RParen)? && !self.at_end()? {
             return Ok(None);
@@ -503,6 +836,16 @@ impl<'s, 'b> Values<'s, 'b> {
                 None => return Ok(None),
             },
             Kind::Ident if ident_is(self.s, t.inner, t.escaped, b"none") => Comp::NoneKw,
+            // 数学の関数：色を読む所には要素の文脈がないので、文字の大きさや表示の領域に依る計算（`calc(1em / 1px)`）は読まない
+            Kind::Function => {
+                let math_at = self.math_at.replace(MathAt::fixed());
+                let c = self.figure(calc::Percents::Own, |x| {
+                    let num = x.as_number().map(Comp::Num);
+                    num.or_else(|| x.as_percent().map(Comp::Pct)).or_else(|| x.as_angle().map(Comp::Angle))
+                });
+                self.math_at = math_at;
+                return c;
+            }
             _ => return Ok(None),
         };
         self.next()?;
@@ -942,7 +1285,7 @@ pub(crate) fn has_byte(s: &[u8], range: Span, b: u8, budget: &Budget<'_>) -> Res
 /// CSS の `transform` プロパティの形が正しいか（CSS Transforms 1・2 の 2 次元と 3 次元の関数。長さはどの単位も受け、行列に
 /// するのは [`transform_css`] で文脈を使って行う。`viewport` が偽なら vw などの単位は壊れた値）。
 pub(crate) fn transform_css_valid(s: &[u8], range: Span, viewport: bool, budget: &Budget<'_>) -> Result<bool, Error> {
-    Ok(transform_css(s, range, viewport, &mut |_, _| Some(0.0), budget)?.is_some())
+    Ok(transform_css(s, range, viewport, &|_, _| Some(0.0), budget)?.is_some())
 }
 
 /// CSS の変形（[`transform_css`] と個別の変形の結果）：行列と、3 次元の関数を含むか（含まなければ `m` は 2 次元の行列を
@@ -955,6 +1298,36 @@ pub(crate) struct CssTransform {
 
 impl CssTransform {
     pub(crate) const IDENTITY: CssTransform = CssTransform { m: Matrix4::IDENTITY, is_3d: false };
+}
+
+/// [`transform_css`] の答え。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CssRead {
+    pub(crate) t: CssTransform,
+    /// 長さがすべて解けたか（解けない長さは 0 にしてある）
+    pub(crate) resolved: bool,
+    /// 割合があったか
+    pub(crate) pct: bool,
+    /// 長さと割合に分けられない式（[`Extent::Whole`]）があったか：行列は、ほかの基準では使えない
+    pub(crate) whole: bool,
+}
+
+/// 変形の値を読む口。数学の関数の中の長さは `solve` で px にし、解けない長さは 0 にして `failed` に印を付ける。
+fn unit_solver<'f>(
+    solve: &'f dyn Fn(Length, bool) -> Option<f64>,
+    viewport: bool,
+    failed: &'f Cell<bool>,
+) -> impl Fn(f64, Unit) -> Option<f64> + 'f {
+    move |v, unit| {
+        if unit.viewport() && !viewport {
+            return None;
+        }
+        let x = solve(Length::new(v, unit), true);
+        if x.is_none() {
+            failed.set(true);
+        }
+        Some(x.unwrap_or(0.0))
+    }
 }
 
 /// 関数の引数の種類。
@@ -976,8 +1349,8 @@ const NUM6: [Arg; 6] = [Arg::Num; 6];
 const NUM16: [Arg; 16] = [Arg::Num; 16];
 
 /// CSS の `transform` プロパティを行列にする。長さと割合は `resolve`（長さ, 横の向きか）でユーザー単位に解く（割合は参照の
-/// 箱の幅か高さに対して）。形が壊れていれば None、形は正しいが解けない長さがあれば `Some((_, false))`（行列は解けない長さを
-/// 0 にしたもの）。行列が有限かは呼び手が見る（形の正しさに入れない）。3 次元の関数（`matrix3d`・`translate3d`・`translateZ`・
+/// 箱の幅か高さに対して。数学の関数の中の割合の基準にも使う）。形が壊れていれば None、形は正しいが解けない長さがあれば
+/// [`CssRead::resolved`] が偽（行列は解けない長さを 0 にしたもの）。行列が有限かは呼び手が見る（形の正しさに入れない）。3 次元の関数（`matrix3d`・`translate3d`・`translateZ`・
 /// `scale3d`・`scaleZ`・`rotate3d`・`rotateX`・`rotateY`・`perspective`）は 4 × 4 で掛け、呼び手が原点の移動まで含めてから
 /// 2 次元の 6 項を取る（Chrome と同じ。ADR-113 (1)・ADR-114 (8)）。2 次元の関数だけなら、2 次元の行列で掛けたものを埋める
 /// （M2 の値を変えない）。
@@ -985,9 +1358,9 @@ pub(crate) fn transform_css(
     s: &[u8],
     range: Span,
     viewport: bool,
-    resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    resolve: &dyn Fn(Length, bool) -> Option<f64>,
     budget: &Budget<'_>,
-) -> Result<Option<(CssTransform, bool)>, Error> {
+) -> Result<Option<CssRead>, Error> {
     transform_css_as(s, range, viewport, resolve, None, budget)
 }
 
@@ -996,14 +1369,16 @@ pub(crate) fn transform_css_as(
     s: &[u8],
     range: Span,
     viewport: bool,
-    resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    resolve: &dyn Fn(Length, bool) -> Option<f64>,
     mut chain: Option<&mut Chain>,
     budget: &Budget<'_>,
-) -> Result<Option<(CssTransform, bool)>, Error> {
-    let budget = budget_ref(budget);
-    let mut v = Values::new(s, range, budget);
+) -> Result<Option<CssRead>, Error> {
+    let failed = Cell::new(false);
+    let px = unit_solver(resolve, viewport, &failed);
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(MathAt { px: &px, basis: None, numbers: false });
     if v.eat_ident(b"none")? {
-        return Ok(v.at_end()?.then_some((CssTransform::IDENTITY, true)));
+        let none = CssRead { t: CssTransform::IDENTITY, resolved: true, pct: false, whole: false };
+        return Ok(v.at_end()?.then_some(none));
     }
     if v.at_end()? {
         return Ok(None);
@@ -1011,7 +1386,7 @@ pub(crate) fn transform_css_as(
     let mut m2 = Transform::IDENTITY;
     let mut m4 = Matrix4::IDENTITY;
     let mut is_3d = false;
-    let mut resolved = true;
+    let (mut resolved, mut pct, mut whole) = (true, false, false);
     while !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
         let f = v.next()?;
@@ -1081,37 +1456,43 @@ pub(crate) fn transform_css_as(
             let x = match kind {
                 Arg::Num => v.number()?,
                 Arg::Ang => v.angle(false)?,
-                Arg::NumPct => {
-                    let t = v.peek()?;
-                    if t.finite && matches!(t.kind, Kind::Number | Kind::Percentage) {
-                        v.next()?;
-                        Some(if t.kind == Kind::Percentage { t.value / 100.0 } else { t.value })
-                    } else {
-                        None
-                    }
-                }
+                Arg::NumPct => v.ratio()?,
                 Arg::LenOrNone if v.eat_ident(b"none")? => {
                     none = true;
                     Some(0.0)
                 }
                 Arg::Lp | Arg::Len | Arg::LenOrNone => {
-                    match v.length(false)?.filter(|l| viewport || !l.unit.viewport()) {
-                        // z と perspective は割合を書けない。perspective は負も書けない
-                        Some(l) if kind != Arg::Lp && l.unit == Unit::Percent => None,
-                        Some(l) if kind == Arg::LenOrNone && l.value < 0.0 => None,
-                        Some(l) => {
-                            // translate の 2 つめと translateY は縦の向き
-                            let horizontal = !(func == 3 || ((func == 1 || func == 13) && n == 1));
-                            match resolve(l, horizontal) {
-                                Some(x) => Some(x),
-                                None => {
-                                    resolved = false;
-                                    Some(0.0)
-                                }
-                            }
-                        }
-                        None => None,
+                    // translate の 2 つめと translateY は縦の向き
+                    let horizontal = !(func == 3 || ((func == 1 || func == 13) && n == 1));
+                    if v.next_is_math()? {
+                        // z と perspective は割合を書けない（基準がなければ、割合の混ざった式は読めない）
+                        let hundred = Length::new(100.0, Unit::Percent);
+                        v.percents_of(if kind == Arg::Lp { resolve(hundred, horizontal) } else { None });
                     }
+                    let got = match v.len_or_sum(false)? {
+                        Some(Extent::One(l)) if !viewport && l.unit.viewport() => None,
+                        Some(Extent::One(l)) if kind == Arg::LenOrNone => v.not_negative(l).map(Extent::One),
+                        x => x,
+                    };
+                    let x = match got {
+                        None => return Ok(None),
+                        Some(Extent::One(l)) if kind != Arg::Lp && l.unit == Unit::Percent => return Ok(None),
+                        Some(Extent::Sum(..) | Extent::Whole(_)) if kind != Arg::Lp => return Ok(None),
+                        Some(Extent::One(l)) => {
+                            pct |= l.unit == Unit::Percent;
+                            resolve(l, horizontal)
+                        }
+                        Some(Extent::Sum(px, p)) => {
+                            pct = true;
+                            resolve(Length::new(p, Unit::Percent), horizontal).map(|x| px + x)
+                        }
+                        Some(Extent::Whole(x)) => {
+                            (pct, whole) = (true, true);
+                            x
+                        }
+                    };
+                    resolved &= x.is_some();
+                    Some(x.unwrap_or(0.0))
                 }
             };
             let Some(x) = x else { return Ok(None) };
@@ -1186,60 +1567,85 @@ pub(crate) fn transform_css_as(
         m4 = m4.then(&t4);
     }
     let m = if is_3d { m4 } else { Matrix4::from_2d(&m2) };
-    Ok(Some((CssTransform { m, is_3d }, resolved)))
+    Ok(Some(CssRead { t: CssTransform { m, is_3d }, resolved: resolved && !failed.get(), pct, whole }))
 }
 
-/// `translate` プロパティの読んだ値（平行移動の 3 成分か `none`、と % を解けたか）。
-pub(crate) type TranslateProp = (Option<[f64; 3]>, bool);
+/// `translate` プロパティの読んだ値。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shift {
+    /// 平行移動の 3 成分（割合の分は入れない）と、横と縦の割合
+    pub(crate) by: [f64; 3],
+    pub(crate) pct: [f64; 2],
+    /// 長さがすべて解けたか（解けない長さは 0 にしてある）
+    pub(crate) resolved: bool,
+    /// 長さと割合に分けられない式（[`Extent::Whole`]）があったか：`by` は、ほかの基準では使えない
+    pub(crate) whole: bool,
+}
 
 /// CSS の `translate` プロパティ（`none` か 長さか割合 [長さか割合 長さ?]?。CSS Transforms 2）。`resolve` は
-/// [`transform_css`] と同じ。形が壊れていれば None、`none` は `Some((None, true))`。
+/// [`transform_css`] と同じ。形が壊れていれば None、`none` は `Some(None)`。
 pub(crate) fn translate_prop(
     s: &[u8],
     range: Span,
     viewport: bool,
-    resolve: &mut dyn FnMut(Length, bool) -> Option<f64>,
+    resolve: &dyn Fn(Length, bool) -> Option<f64>,
     budget: &Budget<'_>,
-) -> Result<Option<TranslateProp>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+) -> Result<Option<Option<Shift>>, Error> {
+    let failed = Cell::new(false);
+    let px = unit_solver(resolve, viewport, &failed);
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(MathAt { px: &px, basis: None, numbers: false });
     if v.eat_ident(b"none")? {
-        return Ok(v.at_end()?.then_some((None, true)));
+        return Ok(v.at_end()?.then_some(None));
     }
-    let mut xs = [0.0f64; 3];
+    let mut out = Shift { by: [0.0; 3], pct: [0.0; 2], resolved: true, whole: false };
     let mut n = 0usize;
-    let mut resolved = true;
     while !v.at_end()? {
         budget.spend(cost::OP_STEP)?;
         if n >= 3 {
             return Ok(None);
         }
-        let Some(l) = v.length(false)?.filter(|l| viewport || !l.unit.viewport()) else { return Ok(None) };
-        // z は割合を書けない
-        if n == 2 && l.unit == Unit::Percent {
-            return Ok(None);
+        if v.next_is_math()? {
+            v.percents_of(if n < 2 { resolve(Length::new(100.0, Unit::Percent), n != 1) } else { None });
         }
-        let x = match resolve(l, n != 1) {
-            Some(x) => x,
-            None => {
-                resolved = false;
-                0.0
+        let (x, p) = match v.len_or_sum(false)? {
+            Some(Extent::One(l)) if !viewport && l.unit.viewport() => return Ok(None),
+            // z は割合を書けない
+            Some(Extent::One(l)) if n == 2 && l.unit == Unit::Percent => return Ok(None),
+            Some(Extent::Sum(..) | Extent::Whole(_)) if n == 2 => return Ok(None),
+            Some(Extent::One(l)) if l.unit == Unit::Percent => (Some(0.0), l.value),
+            Some(Extent::One(l)) => (resolve(l, n != 1), 0.0),
+            Some(Extent::Sum(px, p)) => (Some(px), p),
+            Some(Extent::Whole(x)) => {
+                out.whole = true;
+                (x, 0.0)
             }
+            None => return Ok(None),
         };
-        if let Some(slot) = xs.get_mut(n) {
-            *slot = x;
+        out.resolved &= x.is_some();
+        if let Some(slot) = out.by.get_mut(n) {
+            *slot = x.unwrap_or(0.0);
+        }
+        if let Some(slot) = out.pct.get_mut(n) {
+            *slot = p;
         }
         n = n.saturating_add(1);
     }
     if n == 0 {
         return Ok(None);
     }
-    Ok(Some((Some(xs), resolved)))
+    out.resolved &= !failed.get();
+    Ok(Some(Some(out)))
 }
 
 /// CSS の `rotate` プロパティ（`none` か 角度、か [`x` | `y` | `z` | 数 3 つ] と 角度（順はどちらでも）。CSS Transforms 2）。
 /// 値は [軸 x, 軸 y, 軸 z, 度]（角度だけなら軸は z）。`none` は `Some(None)`。
-pub(crate) fn rotate_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Option<[f64; 4]>>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+pub(crate) fn rotate_prop(
+    s: &[u8],
+    range: Span,
+    math_at: MathAt<'_>,
+    budget: &Budget<'_>,
+) -> Result<Option<Option<[f64; 4]>>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
     if v.eat_ident(b"none")? {
         return Ok(v.at_end()?.then_some(None));
     }
@@ -1273,8 +1679,13 @@ pub(crate) fn rotate_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<
 }
 
 /// CSS の `scale` プロパティ（`none` か 数か割合を 1〜3 つ。CSS Transforms 2）。値は [x, y, z]（1 つなら y は x、z は 1）。
-pub(crate) fn scale_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<Option<Option<[f64; 3]>>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+pub(crate) fn scale_prop(
+    s: &[u8],
+    range: Span,
+    math_at: MathAt<'_>,
+    budget: &Budget<'_>,
+) -> Result<Option<Option<[f64; 3]>>, Error> {
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
     if v.eat_ident(b"none")? {
         return Ok(v.at_end()?.then_some(None));
     }
@@ -1285,12 +1696,7 @@ pub(crate) fn scale_prop(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<O
         if n >= 3 {
             return Ok(None);
         }
-        let t = v.next()?;
-        let x = match t.kind {
-            Kind::Number if t.finite => t.value,
-            Kind::Percentage if t.finite => t.value / 100.0,
-            _ => return Ok(None),
-        };
+        let Some(x) = v.ratio()? else { return Ok(None) };
         if let Some(slot) = xs.get_mut(n) {
             *slot = x;
         }

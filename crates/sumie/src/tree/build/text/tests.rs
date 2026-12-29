@@ -1531,6 +1531,19 @@ fn text_estimate_pays_work_from_the_build_limit_and_memory_from_its_own() {
     }
 }
 
+/// 文字の見積もりは、続きを節にする手間を budget に払わずに足すので、その分も中止の印を多く読む（`var()` の 4 回目のレビュー）。
+#[test]
+fn many_text_parts_are_polled() {
+    let count = 2_000u64;
+    let src = svg(&format!("<text y='9'>{}</text>", "<tspan>a</tspan>".repeat(count as usize)));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let polls = crate::tree::build::tests::Polls::new();
+    let budget = Budget::new(Stage::EstimateBuild, u64::MAX, u64::MAX, &polls);
+    super::estimate(&d, &noto(), &budget).unwrap();
+    let work = budget.work() + count * crate::cost::TEXT_PART;
+    assert!(polls.seen() >= work, "{} < {work}", polls.seen());
+}
+
 /// 見積もりの段が、まだ描かない書き方を断り、文字のほかの分だけで上限を超える文書では組まない。
 #[test]
 fn the_estimate_refuses_before_building() {
@@ -1876,6 +1889,11 @@ fn text_follows_a_path() {
     let near = |a: f64, b: f64| assert!((a - b).abs() < 0.02, "{a} {b}");
     for offset in ["50%", "2.5", "+2.5e0"] {
         near(one(down, &format!("<textPath href='#p' startOffset='{offset}'>a</textPath>"))[0].1, 35.0);
+    }
+    // 計算と変数（割合は道の長さから。2.5 は `pathLength` の 5 の半分）
+    for (offset, y) in [("calc(20% + 1px)", 30.0), ("var(--o)", 35.0), ("calc(var(--o) - 2px)", 15.0)] {
+        let body = format!("<textPath style='--o:50%' href='#p' startOffset='{offset}'>a</textPath>");
+        near(one(down, &body)[0].1, y);
     }
     // 道の外の字は出ない。`x` は道に沿うずれ
     assert_eq!(one(down, "<textPath href='#p'>aaaaaaaaaaaaaaaaaaaa</textPath>").len(), 9);

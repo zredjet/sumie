@@ -13,6 +13,8 @@ use crate::mem::{MVec, Plain, lower_bound_try, stable_sort};
 use crate::style::cascade::{ORIGIN_ATTR, SRC_SHEET, Specified, Styles, WIDE_INHERIT, WIDE_NONE};
 use crate::style::props::lookup;
 use crate::style::shadow::Sweep;
+use crate::style::subst::ATTR_FIRST;
+use crate::values::calc::{MATH_DEPTH, MATH_FRAME_BYTES};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, KIND_TEXT, NONE, NS_NONE, NS_SVG, XmlDoc};
 
@@ -123,11 +125,15 @@ pub(crate) struct BuildWeights {
     /// filter の型紙を集める（filter の要素と filter の宣言の両方がある。なければ木を作る段は参照の辺もなめない。M4 の単位 C の
     /// 1 回目のレビュー）
     pub(crate) filter_gather: bool,
+    /// 数学の関数（`calc()` など）がありうる文書か
+    pub(crate) math: bool,
 }
 
 /// 文書の全体の量（展開に依らない分）。
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Globals {
+    /// 値のバイトを読む手間の倍率（数学の関数がありうる文書は [`cost::MATH_TIMES`]、ほかは 1）
+    times: u64,
     nodes: u64,
     specs: u64,
     keys: u64,
@@ -140,6 +146,8 @@ pub(crate) struct Globals {
     stops: u64,
     grad_attrs: u64,
     grad_attr_bytes: u64,
+    /// グラデーションと pattern の要素の、いちばん長い属性（数学の関数のある文書だけ）
+    max_server_attr: u64,
     /// pattern の要素の数（C4。属性の数とバイト数はグラデーションと一緒に数える）
     patterns: u64,
     /// image の要素の数（C7。あれば図形の節ごとに画像の塗りを数える）
@@ -157,6 +165,8 @@ pub(crate) struct Globals {
     lit_verbs: u64,
     lit_coords: u64,
     dashes: u64,
+    /// 数学の関数のある、いちばん長い破線の値のバイト数
+    max_math_dash: u64,
     /// CSS の `d` の値・`points` の値の最大のバイト数（escape を解いた写しと点の一時の置き場）
     max_css_d: u64,
     max_points: u64,
@@ -333,20 +343,36 @@ const DECL_DASH: u8 = 2;
 /// `clip-path`（CSS の基本の形になりうるかを見る）
 const DECL_CLIP: u8 = 3;
 
-/// 規則の並びの宣言（重なりを除いて 1 度だけ数える）。
+/// 当たる要素で共有する宣言（規則の並びの値と、展開した値。重なりを除いて 1 度だけ数える）。
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 struct SheetDecl {
     start: u32,
     end: u32,
     kind: u8,
-    pad: [u8; 7],
+    src: u8,
+    /// CSS の値か（プレゼンテーション属性の `d` なら 0）
+    css: u8,
+    pad: [u8; 5],
     /// `d` の命令の数と、線の箱の曲線・弧の手間の上限
     verbs: u64,
     curve_work: u64,
 }
 
 impl Plain for SheetDecl {}
+
+impl SheetDecl {
+    /// 同じ宣言かを決める鍵。
+    fn key(&self) -> (u8, u32, u32, u8) {
+        (self.src, self.start, self.end, self.kind)
+    }
+}
+
+/// 値を、当たる要素と文脈で共有する（宣言ごとに 1 度だけ数える）か：規則の並びの値と、`var()` を展開した値（どの置き場でも）。
+/// `use` の写しのある文書では、属性と `style` 属性の値も写しの数だけ並ぶので、どの値も。
+fn shared(styles: &Styles, s: &Specified) -> bool {
+    s.src == SRC_SHEET || s.expanded() || styles.shadow.copied
+}
 
 /// 宣言 1 つを全体の量に足す（`d` なら命令の数と曲線・弧の数の上限を返す）。
 fn decl(
@@ -396,9 +422,13 @@ fn decl(
         }
         _ => {
             g.keys = g.keys.saturating_add(1);
+            let read = bytes.saturating_mul(g.times);
             g.decl_work =
-                g.decl_work.saturating_add(bytes.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
+                g.decl_work.saturating_add(read.saturating_mul(cost::DECL_BYTE)).saturating_add(cost::BUILD_SPEC);
             g.dashes = g.dashes.saturating_add(bytes);
+            if g.times > 1 && contains(value.of(buf), b'(', budget)? {
+                g.max_math_dash = g.max_math_dash.max(bytes);
+            }
             Ok(PathCount::default())
         }
     }
@@ -493,6 +523,19 @@ fn looked_up(local: &[u8]) -> &'static [&'static [u8]] {
     }
 }
 
+/// 文脈 `root` の節 `node` の、展開した長さの属性の行の数と、値のバイト数（使うときに壊れた値の `0` も 1 バイトに数える）。
+fn length_rows(styles: &Styles, root: u32, node: u32, budget: &Budget<'_>) -> Result<(u64, u64), Error> {
+    let (mut n, mut bytes) = (0u64, 0u64);
+    if styles.lengths {
+        for s in styles.of_in(root, node).iter().rev().take_while(|s| s.prop >= ATTR_FIRST) {
+            budget.spend(cost::OP_STEP)?;
+            n = n.saturating_add(1);
+            bytes = bytes.saturating_add(s.value.len() as u64).saturating_add(1);
+        }
+    }
+    Ok((n, bytes))
+}
+
 /// 値に `url` があるか（大文字小文字を問わない。読むバイトを塊ずつ払う）。
 fn has_url(buf: &[u8], span: crate::xml::lex::Span, budget: &Budget<'_>) -> Result<bool, Error> {
     let v = span.of(buf);
@@ -531,9 +574,11 @@ fn global_pass<'b>(
     input: &[u8],
     sheet: &[u8],
     styles: &Styles,
+    times: u64,
     budget: &'b Budget<'b>,
 ) -> Result<(Globals, PathCount, MVec<'b, SheetDecl>), Error> {
-    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet };
+    let subst = styles.expanded.as_slice();
+    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet, subst };
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
     let d_id = lookup(b"d", false);
@@ -546,8 +591,8 @@ fn global_pass<'b>(
     let vector_id = lookup(b"vector-effect", false);
     let marker_ids = [b"marker-start".as_slice(), b"marker-mid", b"marker-end"].map(|n| lookup(n, false));
     let filter_id = lookup(b"filter", false);
-    let mut g = Globals { nodes: n as u64, ..Globals::default() };
-    filter_counts(doc, input, &mut g, budget)?;
+    let mut g = Globals { nodes: n as u64, times, ..Globals::default() };
+    filter_counts(doc, input, styles, &mut g, budget)?;
     // 1 度目：文書の全体の量（受け継いだ d・塗りの最大、深さ、use の数、宣言の量）
     let mut depth: MVec<'_, u32> = MVec::with_capacity(budget, n)?;
     let mut max_d = PathCount::default();
@@ -598,9 +643,19 @@ fn global_pass<'b>(
             for a in doc.attrs_of(node) {
                 budget.spend(cost::OP_STEP)?;
                 g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(a.value.len() as u64);
+                if times > 1 && (grad || pat) {
+                    g.max_server_attr = g.max_server_attr.max(a.value.len() as u64);
+                }
+            }
+            let (rows, bytes) = length_rows(styles, NONE, i as u32, budget)?;
+            g.grad_attrs = g.grad_attrs.saturating_add(rows);
+            g.grad_attr_bytes = g.grad_attr_bytes.saturating_add(bytes);
+            if times > 1 && (grad || pat) {
+                g.max_server_attr = g.max_server_attr.max(bytes);
             }
         }
-        for s in contexts(styles, &sweep, i as u32) {
+        for s in contexts(styles, &sweep, i as u32, budget) {
+            let s = s?;
             budget.spend(cost::OP_STEP)?;
             g.specs = g.specs.saturating_add(1);
             let p = Some(s.prop);
@@ -647,7 +702,7 @@ fn global_pass<'b>(
             };
             // 規則の並びの宣言は当たる要素で共有するので、宣言ごとに 1 度だけ数える（並べて重なりを除いてから。単位 3 の
             // レビュー）
-            if s.src == SRC_SHEET {
+            if shared(styles, s) {
                 if kind == DECL_D || kind == DECL_DASH {
                     g.sheet_keys_raw = g.sheet_keys_raw.saturating_add(1);
                 }
@@ -655,7 +710,9 @@ fn global_pass<'b>(
                     start: s.value.start,
                     end: s.value.end,
                     kind,
-                    pad: [0; 7],
+                    src: s.src,
+                    css: u8::from(s.origin != ORIGIN_ATTR),
+                    pad: [0; 5],
                     verbs: 0,
                     curve_work: 0,
                 })?;
@@ -680,15 +737,16 @@ fn global_pass<'b>(
     }
     drop(depth);
     // 規則の並びの宣言を 1 度ずつ
-    stable_sort(budget, sheet_decls.as_mut_slice(), |a, b| (a.start, a.kind) < (b.start, b.kind))?;
+    stable_sort(budget, sheet_decls.as_mut_slice(), |a, b| a.key() < b.key())?;
     let mut keep = 0usize;
     for k in 0..sheet_decls.len() {
         budget.spend(cost::OP_STEP)?;
         let Some(mut x) = sheet_decls.get(k).copied() else { break };
-        if keep > 0 && sheet_decls.get(keep.saturating_sub(1)).is_some_and(|y| (y.start, y.kind) == (x.start, x.kind)) {
+        if keep > 0 && sheet_decls.get(keep.saturating_sub(1)).is_some_and(|y| y.key() == x.key()) {
             continue;
         }
-        let n = decl(&mut g, &mut max_d, sheet, Span { start: x.start, end: x.end }, true, x.kind, budget)?;
+        let n =
+            decl(&mut g, &mut max_d, bufs.of(x.src), Span { start: x.start, end: x.end }, x.css != 0, x.kind, budget)?;
         (x.verbs, x.curve_work) = (n.verbs, n.curve_work);
         if x.kind == DECL_D || x.kind == DECL_DASH {
             g.sheet_keys_kept = g.sheet_keys_kept.saturating_add(1);
@@ -706,17 +764,19 @@ fn global_pass<'b>(
 /// filter の並びの上限（filter の宣言のない文書は空）。
 pub(crate) type NodeTables<'b> = (MVec<'b, u64>, Globals, MVec<'b, u8>, MVec<'b, FilterCount>);
 
-/// 要素ごとの重み（展開した要素 1 つの手間）と、文書の全体の量を求める。`start` は要素ごとの辺の始まり（節の数 ＋ 1）。
+/// 要素ごとの重み（展開した要素 1 つの手間）と、文書の全体の量を求める。`start` は要素ごとの辺の始まり（節の数 ＋ 1）、`ids` は id の
+/// 数、`math` は数学の関数がありうる文書か。
 pub(crate) fn node_weights<'b>(
     doc: &XmlDoc,
     input: &[u8],
     sheet: &[u8],
     styles: &Styles,
     start: &[u32],
-    ids: u64,
+    (ids, math): (u64, bool),
     budget: &'b Budget<'b>,
 ) -> Result<NodeTables<'b>, Error> {
-    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet };
+    let subst = styles.expanded.as_slice();
+    let bufs = crate::style::computed::Bufs { input, store: doc.store.as_slice(), sheet, subst };
     let nodes = doc.nodes.as_slice();
     let n = nodes.len();
     let d_id = lookup(b"d", false);
@@ -725,7 +785,8 @@ pub(crate) fn node_weights<'b>(
     let stroke_id = lookup(b"stroke", false);
     let filter_id = lookup(b"filter", false);
     // 1 度目：文書の全体の量
-    let (mut g, max_d, sheet_decls) = global_pass(doc, input, sheet, styles, budget)?;
+    let (mut g, max_d, sheet_decls) =
+        global_pass(doc, input, sheet, styles, if math { cost::MATH_TIMES } else { 1 }, budget)?;
     // 図形が受け継ぎうる url の塗りの長さ：祖先の並び（行きがけの順なので親が先）の url の塗りの最大と、use の中身が
     // use から受け継ぐ分（どの use でも、その祖先の並びの最大以下）。文書のどこかの長い url で、すべての図形を数えない
     // （単位 3 の 2 回目のレビュー）
@@ -738,7 +799,8 @@ pub(crate) fn node_weights<'b>(
             sweep.advance(&styles.shadow, i as u32)?;
             let mut own = if node.parent == NONE { 0 } else { chain.get(node.parent as usize).copied().unwrap_or(0) };
             if node.kind == KIND_ELEMENT {
-                for s in contexts(styles, &sweep, i as u32) {
+                for s in contexts(styles, &sweep, i as u32, budget) {
+                    let s = s?;
                     budget.spend(cost::OP_STEP)?;
                     let p = Some(s.prop);
                     if (p == fill_id || p == stroke_id) && s.wide == WIDE_NONE {
@@ -824,9 +886,16 @@ pub(crate) fn node_weights<'b>(
         let mut move_bytes = 0u64;
         let mut specs = 0u64;
         let mut spec_bytes = 0u64;
+        // 展開した長さの属性の行と、その値のバイト数（いちばん多い文脈のもの）
+        let mut rows = (0u64, 0u64);
         let mut own_d: Option<PathCount> = None;
         for root in core::iter::once(NONE).chain(sweep.active().iter().copied()) {
+            if root != NONE {
+                styles.shadow.pay_context(budget)?;
+            }
             let (mut c_specs, mut c_bytes, mut c_d) = (0u64, 0u64, None::<PathCount>);
+            let r = length_rows(styles, root, i as u32, budget)?;
+            rows = (rows.0.max(r.0), rows.1.max(r.1));
             for s in styles.of_in(root, i as u32) {
                 budget.spend(cost::OP_STEP)?;
                 c_specs = c_specs.saturating_add(1);
@@ -871,14 +940,14 @@ pub(crate) fn node_weights<'b>(
                 if Some(s.prop) == d_id {
                     c_d = Some(if s.wide != WIDE_NONE {
                         max_d
-                    } else if s.src == SRC_SHEET {
-                        let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| {
-                            Ok((x.start, x.kind) < (s.value.start, DECL_D))
-                        })?;
-                        sheet_decls
-                            .get(j)
-                            .filter(|x| x.start == s.value.start && x.kind == DECL_D)
-                            .map_or(max_d, |x| PathCount { verbs: x.verbs, coords: 0, curve_work: x.curve_work })
+                    } else if shared(styles, s) {
+                        let key = (s.src, s.value.start, s.value.end, DECL_D);
+                        let j = lower_bound_try(budget, sheet_decls.as_slice(), |x| Ok(x.key() < key))?;
+                        sheet_decls.get(j).filter(|x| x.key() == key).map_or(max_d, |x| PathCount {
+                            verbs: x.verbs,
+                            coords: 0,
+                            curve_work: x.curve_work,
+                        })
                     } else {
                         d_bound(bufs.of(s.src), s.value, s.origin != ORIGIN_ATTR, budget)?
                     });
@@ -902,14 +971,21 @@ pub(crate) fn node_weights<'b>(
         let content_root = svg && matches!(local, b"clipPath" | b"mask" | b"marker");
         let extra =
             u64::from(matches!(local, b"polyline" | b"polygon")).saturating_add(if content_root { 8 } else { 0 });
-        let probes = (attrs.len() as u64).saturating_mul((looked.len() as u64).saturating_add(extra));
+        let probes =
+            (attrs.len() as u64).saturating_add(rows.0).saturating_mul((looked.len() as u64).saturating_add(extra));
+        let attr_bytes = attr_bytes.saturating_add(rows.1);
+        let attr_read = attr_bytes.saturating_mul(g.times);
         // 開いた要素の積み上げに積む分（`Open` の push）と、閉じるときの 2 つの `OP_STEP`（下ろすループと `close_open`）。
         // 群になりうる要素は群の表に積む分も（ADR-117）
         // 閉じるときに外接矩形を親へ写す分と、clip-path・mask の参照先を辺から引く分（ADR-123）
-        let mut x = cost::build_node(children, probes, attr_bytes, specs, spec_bytes, edges)
+        let mut x = cost::build_node(children, probes, attr_read, specs, spec_bytes.saturating_mul(g.times), edges)
             .saturating_add(cost::OP_STEP.saturating_mul(7))
             .saturating_add(cost::copy(OPEN_BYTES))
             .saturating_add(edges.saturating_mul(cost::OP_STEP));
+        if moved && g.times > 1 {
+            // 変形の数学の関数：割合の係数を求めるために、値をあと 3 度読む（`style::computed` の `transform`）
+            x = x.saturating_add(move_bytes.saturating_mul(cost::BUILD_BYTE.saturating_mul(g.times).saturating_mul(3)));
+        }
         if grp {
             // 群の表に積む分と、clip・mask の効果を 2 つまで積む分（逆の変形で箱を写す）。clip-path・mask の url を文脈の
             // 計算した値から引き直し（escape を解いて id を引く）、要素の辺と並びの節の辺（url の数は値の 5 バイトに 1 つ
@@ -927,7 +1003,7 @@ pub(crate) fn node_weights<'b>(
         // CSS の基本の形の clip-path：値を 2 度読み（要素の文脈と閉じるとき）、パスを書き、外接矩形を求め、clip の節・効果・
         // 形の表に積む（ADR-130）
         if shaped {
-            x = x.saturating_add(shaped_work(g.max_clip_shape));
+            x = x.saturating_add(shaped_work(g.max_clip_shape, g.times));
         }
         // filter の宣言のある要素：並びを解いて効果と CSS の関数のプリミティブを積む（M4 の単位 C）
         // （型紙への道をたどる分・集めるたどりの上限 `all_work` には入れない：どちらも filter の並びを解かない。3 回目のレビュー）
@@ -935,11 +1011,11 @@ pub(crate) fn node_weights<'b>(
             // 要素の辺をなめて、輪として取り除いた参照を探す分（`doc::walk` の `filter_links`。型紙への道をたどるときも）
             x = x.saturating_add(edges.saturating_mul(cost::OP_STEP));
         }
-        let fwork = if filt { filter_work(fbytes, fcount, ids, g.filters) } else { 0 };
+        let fwork = if filt { filter_work(fbytes, fcount, ids, g.filters, g.times) } else { 0 };
         // 照明のある文書：中身の箱を集める（描く木をたどるときだけ。M4 の単位 E2d）
         let lwork = if g.lights > 0 {
-            let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_bytes) } else { (0, 0) };
-            lit_visit(specs, move_bytes, view, g.keys)
+            let view = if svg && matches!(local, b"svg" | b"symbol") { (probes, attr_read) } else { (0, 0) };
+            lit_visit(specs, move_bytes.saturating_mul(g.times), view, g.keys)
         } else {
             0
         };
@@ -985,7 +1061,7 @@ pub(crate) fn node_weights<'b>(
         // 画像の要素：読んだ画像を引き（要素の数まで 2 分の探索）、表示の領域と preserveAspectRatio を求め（属性を名前で引いて
         // 読む）、矩形のパスを書き、外接矩形を求め、節と画像の塗りを積む（C7。ADR-172）
         if svg && local == b"image" {
-            x = x.saturating_add(image_visit_work(n as u64, probes, attr_bytes, specs, node_push));
+            x = x.saturating_add(image_visit_work(n as u64, probes, attr_read, specs, node_push));
         }
         if shape(local) {
             let (segs, curve_work) = if basic_shape(local) {
@@ -1081,7 +1157,13 @@ pub(crate) fn text_parts<'b>(
 /// filter の要素と、その子・孫の節（文字の節も：型紙を集める段がなめる）の数と、それらの属性の数と値のバイト数を数える
 /// （M4 の単位 C。`node_weights` の積み上げの枠を小さくするため分ける）。
 #[inline(never)]
-fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_>) -> Result<(), Error> {
+fn filter_counts(
+    doc: &XmlDoc,
+    input: &[u8],
+    styles: &Styles,
+    g: &mut Globals,
+    budget: &Budget<'_>,
+) -> Result<(), Error> {
     let nodes = doc.nodes.as_slice();
     let is_filter = |i: u32| {
         nodes
@@ -1118,6 +1200,9 @@ fn filter_counts(doc: &XmlDoc, input: &[u8], g: &mut Globals, budget: &Budget<'_
                 budget.spend(cost::OP_STEP)?;
                 g.fe_attr_bytes = g.fe_attr_bytes.saturating_add(a.value.len() as u64);
             }
+            let (rows, bytes) = length_rows(styles, NONE, i as u32, budget)?;
+            g.fe_attrs = g.fe_attrs.saturating_add(rows);
+            g.fe_attr_bytes = g.fe_attr_bytes.saturating_add(bytes);
         }
     }
     Ok(())
@@ -1193,10 +1278,10 @@ pub(crate) fn filter_shape(v: &[u8], budget: &Budget<'_>) -> Result<(u64, u64), 
 /// 値の最大のバイト数、`count` は項と CSS の関数の数の欄の数の上限（[`filter_shape`]）、`filters` は filter の要素の数。要素の辺を
 /// なめる分は、たどる段の `filter_links` が払うので要素の重みに入れる。M4 の単位 C）。
 #[inline(never)]
-fn filter_work(b: u64, count: (u64, u64), ids: u64, filters: u64) -> u64 {
+fn filter_work(b: u64, count: (u64, u64), ids: u64, filters: u64, times: u64) -> u64 {
     let (items, nums) = count;
     let fx = EFFECT_BYTES.saturating_add(FILTER_DEF_BYTES).saturating_add(PRIM_BYTES).saturating_add(4);
-    b.saturating_mul(cost::DECL_BYTE)
+    b.saturating_mul(cost::DECL_BYTE.saturating_mul(times))
         .saturating_add(items.saturating_mul(cost::OP_STEP))
         .saturating_mul(2)
         .saturating_add(cost::ALLOC_STEP.saturating_mul(2))
@@ -1265,9 +1350,9 @@ fn gather_weights(g: &Globals) -> (u64, u64) {
         .saturating_add(g.fe_kids.saturating_mul(cost::OP_STEP.saturating_mul(4)))
         // 属性ごとに名前を比べ、値を読み（数と長さ。並びの数を積む）
         .saturating_add(g.fe_attrs.saturating_mul(cost::OP_STEP.saturating_mul(4)))
-        .saturating_add(
-            g.fe_attr_bytes.saturating_mul(cost::DECL_BYTE.saturating_add(cost::OP_STEP).saturating_add(cost::copy(8))),
-        )
+        .saturating_add(g.fe_attr_bytes.saturating_mul(
+            cost::DECL_BYTE.saturating_mul(g.times).saturating_add(cost::OP_STEP).saturating_add(cost::copy(8)),
+        ))
         // 結果の名前を並べ、入力を解く
         .saturating_add(cost::stable_sort(g.fe, 8))
         .saturating_add(passes.saturating_mul(name_bytes))
@@ -1300,14 +1385,38 @@ const fn filter_nums(g: &Globals) -> u64 {
     g.fe.saturating_mul(24).saturating_add(g.fe_attr_bytes / 2).saturating_add(g.fe_attrs)
 }
 
+/// グラデーションと pattern の長さの数学の関数の手間：関数のある属性の場所をもう 1 度引き、塗りの鎖を先に解いて、鎖の頭ごとに 6 つ
+/// までの長さを計算する（`tree::paint` の `solve_lens`）。
+fn server_math(g: &Globals, servers: u64, pendings: u64) -> u64 {
+    if g.times <= 1 {
+        return 0;
+    }
+    let one = g.max_server_attr.saturating_mul(cost::DECL_BYTE.saturating_mul(g.times));
+    servers
+        .saturating_mul(one.saturating_add(cost::OP_STEP.saturating_mul(4)).saturating_mul(6))
+        .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(6)))
+        .saturating_add(
+            pendings.saturating_mul(
+                cost::OP_STEP
+                    .saturating_mul(4)
+                    .saturating_add(cost::search(g.gradients))
+                    .saturating_add(cost::search(g.patterns)),
+            ),
+        )
+}
+
 /// CSS の基本の形の clip-path の要素 1 つの手間（値を 2 度読み、パスを書き、外接矩形を求め、節・効果・形の表に積む。`b` は値の
 /// バイト数の最大。積み上げの枠を小さくするため分ける。ADR-130）。
 #[inline(never)]
-fn shaped_work(b: u64) -> u64 {
+fn shaped_work(b: u64, times: u64) -> u64 {
     let sv = shape_verbs(b);
+    // 数学の関数は、形を読むとき・点の長さを確かめるとき・参照の箱が決まって読み直すときの、どれでも計算し直す（位置の長さは 1 度に
+    // 2 回まで）
+    let math = if times > 1 { b.saturating_mul(cost::BUILD_BYTE.saturating_mul(times).saturating_mul(6)) } else { 0 };
     cost::OP_STEP
         .saturating_mul(b.saturating_add(16))
         .saturating_mul(4)
+        .saturating_add(math)
         .saturating_add(sv.saturating_mul(cost::OP_STEP.saturating_add(cost::BOUNDS_SEGMENT)))
         .saturating_add(cost::copy(sv.saturating_add(shape_coords(b).saturating_mul(8))))
         .saturating_add(cost::copy(PATH_NODE_BYTES.saturating_add(EFFECT_BYTES).saturating_add(SHAPE_REC_BYTES)))
@@ -1353,9 +1462,18 @@ fn budget_ref<'a>(b: &'a Budget<'_>) -> &'a Budget<'a> {
     b
 }
 
-/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる。
-fn contexts<'s>(styles: &'s Styles, sweep: &'s Sweep<'_>, i: u32) -> impl Iterator<Item = &'s Specified> + 's {
-    core::iter::once(NONE).chain(sweep.active().iter().copied()).flat_map(move |r| styles.of_in(r, i).iter())
+/// 節 `i` の指定の値を、文書と、節を含む影の木（`sweep` が `i` にいる）のすべての文脈について並べる（文脈ごとに払う）。
+fn contexts<'s>(
+    styles: &'s Styles,
+    sweep: &'s Sweep<'_>,
+    i: u32,
+    budget: &'s Budget<'_>,
+) -> impl Iterator<Item = Result<&'s Specified, Error>> + 's {
+    let copies = sweep.active().iter().flat_map(move |&r| {
+        let paid = styles.shadow.pay_context(budget);
+        paid.err().map(Err).into_iter().chain(styles.of_in(r, i).iter().map(Ok))
+    });
+    styles.of(i).iter().map(Ok).chain(copies)
 }
 
 /// 根から展開したあとの和（`refs::count_instances` の根の数え）。
@@ -1424,7 +1542,9 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(e.basic.saturating_mul(cost::SHAPE_COORDS))
         .saturating_add(clip_shapes.saturating_mul(shape_coords(g.max_clip_shape)))
         .saturating_add(g.markers.saturating_mul(cost::SHAPE_COORDS));
-    let dashes = g.dashes;
+    // 数学の関数のある破線は、線を描く節ごとに計算して並べる（値は 2 バイトに 1 つまで）
+    let solved_dashes = if g.max_math_dash == 0 { 0 } else { shapes };
+    let dashes = g.dashes.saturating_add(solved_dashes.saturating_mul((g.max_math_dash / 2).saturating_add(1)));
     let length_size = size_of::<crate::values::Length>() as u64;
     // marker の要素の群（不透明度・clip-path・mask）と、節に付けた marker の記録（節ごとに 1 つまで。C5）
     let groups = e.groups.saturating_add(g.markers);
@@ -1570,7 +1690,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         // グラデーション（C3）：要素と stop の属性を名前で引いて読み（12 の名前まで）、表に積み、stop を並べて畳み、塗りを鎖で
         // 解く（鎖の覚えはグラデーションごとに 1 度。平均の色は stop を持つグラデーションごとに 1 度）
         .saturating_add(g.grad_attrs.saturating_mul(cost::OP_STEP.saturating_mul(12)))
-        .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE))
+        .saturating_add(g.grad_attr_bytes.saturating_mul(cost::DECL_BYTE.saturating_mul(g.times)))
         .saturating_add(if servers == 0 { 0 } else { g.specs.saturating_mul(cost::OP_STEP) })
         .saturating_add(
             g.gradients.saturating_mul(
@@ -1609,6 +1729,14 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         )
         .saturating_add(cost::fill(g.gradients.saturating_mul(RESOLVED_BYTES)))
         .saturating_add(grow_work(g.gradients, 4))
+        .saturating_add(server_math(g, servers, pendings))
+        .saturating_add(
+            solved_dashes.saturating_mul(
+                g.max_math_dash
+                    .saturating_mul(cost::DECL_BYTE.saturating_mul(g.times))
+                    .saturating_add(cost::OP_STEP.saturating_mul(2)),
+            ),
+        )
         // pattern（C4）：要素を表に積み（属性を名前で引いて読み、子をなめる）、鎖を覚えつきで解く
         .saturating_add(
             g.patterns.saturating_mul(
@@ -1733,6 +1861,8 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         .saturating_add(out_bytes.saturating_mul(2))
         // filter の型紙を集める一時の置き場・型紙の表と効果の表の伸ばし・url の escape を解いた写し（M4 の単位 C）
         .saturating_add(gather_peak)
+        // 数学の関数の入れ子の積み上げ（値を読む間だけ。1 度に 1 つ）
+        .saturating_add(if g.times > 1 { grow_bytes(MATH_DEPTH as u64, MATH_FRAME_BYTES) } else { 0 })
         .saturating_add(if f_bytes == 0 {
             0
         } else {
@@ -1801,6 +1931,7 @@ pub(crate) fn close_weights(g: &Globals, e: &Expanded, report_bytes: u64) -> Bui
         lights: g.lights > 0,
         blends: g.any_blend,
         filter_gather: gathered,
+        math: g.times > 1,
     }
 }
 

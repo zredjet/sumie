@@ -260,6 +260,20 @@ pub(crate) const fn ceil_log2(n: u64) -> u64 {
     if n <= 1 { 0 } else { u64::BITS.saturating_sub(n.saturating_sub(1).leading_zeros()) as u64 }
 }
 
+/// 要素 1 つの計算した値を作って写す手間（たどりの見積もりには入れていない）。
+pub(crate) const COMPUTED: u64 = 192;
+
+/// 節を含む影の根 1 つを見る手間（根の範囲・指定の値の位置・親の受け継ぐ値を引く分）。
+pub(crate) const CONTEXT_LOOK: u64 = 12;
+
+/// 節 1 つが隠れるかを決める手間（要るもののたどりの見積もりには入れていない）。
+pub(crate) const HIDDEN_LOOK: u64 = 24;
+
+/// 節の `specs` 個の指定の値から、`display` と `content-visibility` を 2 分で 2 度ずつ探す手間。
+pub(crate) const fn display_looks(specs: usize) -> u64 {
+    ceil_log2((specs as u64).saturating_add(1)).saturating_mul(SEARCH_STEP.saturating_mul(4))
+}
+
 /// 併合の 1 段で 1 つの要素を比べて写す手間（比べる関数は O(1) で軽いとする。要素の大きさの写しを足す）。
 pub(crate) const fn merge_step(size: u64) -> u64 {
     MERGE_STEP.saturating_add(copy(size))
@@ -332,6 +346,9 @@ pub(crate) const BUILD_NODE: u64 = 256;
 /// 1 字句でも足りる：字句 16・数 8・読み 1）。
 pub(crate) const BUILD_SPEC: u64 = 64;
 pub(crate) const BUILD_BYTE: u64 = 24;
+/// 数学の関数（`calc()` など）がありうる文書で、値の 1 バイトの手間に掛ける数（いちばん重い形は `rem(9e99%,9%)` の 70.2 ＜ 3 × 24。
+/// `values::calc` の試験 `work_fits_the_byte_weight`）。
+pub(crate) const MATH_TIMES: u64 = 3;
 /// 図形の塗り 1 つを解く決まった手間（url の中身の写し・空白の除き・id の表を引く始まり・確かめ）と、文書に url の塗りが
 /// なければ（色か none だけ）の手間。
 pub(crate) const BUILD_PAINT: u64 = 4 * ALLOC_STEP;

@@ -724,7 +724,7 @@ pub fn values_parse(data: &[u8]) -> Check {
     let big = |x: f64| x.abs() > 3.4e38;
     let run = |viewport: bool| -> Result<([bool; 21], u32), Error> {
         let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
-        let cx = Ctx { attr, unitless: attr || p.unitless, viewport };
+        let cx = Ctx { attr, unitless: attr || p.unitless, numbers: attr || p.unitless, viewport };
         let env = Env {
             color_scheme: crate::style::ColorScheme::Light,
             size: viewport.then_some((100.0, 50.0)),
@@ -747,6 +747,7 @@ pub fn values_parse(data: &[u8]) -> Check {
                 text,
                 range,
                 crate::values::filter::FilterCx { attr, viewport },
+                crate::values::MathAt::shape(viewport, false),
                 &b,
                 &mut |_| Ok(()),
             )?
@@ -798,6 +799,42 @@ pub fn values_parse(data: &[u8]) -> Check {
         }
     }
     Check::Ok
+}
+
+/// 数学の関数 1 つ（`text` の全体）を計算する（1em ＝ 10px、ほかの相対の単位は 1px）。答えは長さなら 0・px・割合、数なら 1・値・0、角度
+/// なら 2・度・0、割合なら 3・値・0。4 は組で書けない式。読めなければ None（`percents` は 0 書けない・1 割合という型・2 長さ・3 長さで
+/// 基準は 200px）。
+pub fn calc_value(text: &[u8], percents: u8) -> Option<(u8, f64, f64)> {
+    use crate::values::calc::{Percents, Read, SPLIT, Scene};
+    use crate::values::{Length, Unit};
+    let b = Budget::new(Stage::Parse, u64::MAX, u64::MAX, &Never);
+    let mut v = values_at(text, crate::xml::lex::Span { start: 0, end: text.len() as u32 }, &b);
+    let px = |value: f64, unit: Unit| {
+        Some(Length::new(value, unit).absolute_px().unwrap_or(if unit == Unit::Em { value * 10.0 } else { value }))
+    };
+    let percents = match percents {
+        0 => Percents::No,
+        1 => Percents::Own,
+        2 => Percents::Of(None),
+        _ => Percents::Of(Some(200.0)),
+    };
+    let Read::Value(n) = v.math(&Scene { percents, px: &px, size: None }).ok()? else { return None };
+    if !v.at_end().ok()? {
+        return None;
+    }
+    if n.flags & SPLIT != 0 && percents == Percents::Of(None) {
+        // 型は合っているか
+        let typed = n.as_px().is_some() || n.as_number().is_some() || n.as_angle().is_some();
+        return typed.then_some((4, 0.0, 0.0));
+    }
+    // 基準があれば数にした値
+    let length = match percents {
+        Percents::Of(None) => n.as_length().map(|(a, b)| (0, a, b)),
+        Percents::Own => n.as_percent().map(|x| (3, x, 0.0)),
+        _ => n.as_px().map(|x| (0, x, 0.0)),
+    };
+    let (x, y) = (n.as_number().map(|x| (1, x, 0.0)), n.as_angle().map(|x| (2, x, 0.0)));
+    x.or(y).or(length)
 }
 
 /// 値の字句を読む口（[`values_parse`] が使う）。
@@ -2005,6 +2042,27 @@ pub fn render_ops_read(
         }
         Ok(_) => bad("同じ入力で画素が違う", &m, &b),
         Err(what) => bad(what, &m, &b),
+    }
+}
+
+/// 2 つの文書の絵が 1 画素も違わない（`var()` のある文書と、値を直に書いた文書。`sumie_testkit::var_gen`。M7 の単位 V）。小さな
+/// 文書なので、どちらも断らずに描けるはず。
+pub fn same_pixels(a: &[u8], b: &[u8]) -> Check {
+    let (budget, res) = (Budget::new(Stage::Render, u64::MAX, u64::MAX, &Never), fuzz_resources());
+    let mut m = Live::default();
+    let opts = crate::style::ParseOptions { limits: FUZZ_LIMITS, ..crate::style::ParseOptions::DEFAULT };
+    let mut draw = |svg: &[u8]| {
+        let tree = render_ops_tree(svg, &res, &opts, &mut m).map_err(|e| e.unwrap_or("断った"))?;
+        let opts = crate::plan::RenderOptions { scale: 1.0, limits: FUZZ_RENDER_LIMITS };
+        let plan = tree.plan(&opts, &Never).map_err(|_| "計画を断った")?;
+        let rect = crate::render::PixelRect { x: 0, y: 0, width: plan.width, height: plan.height };
+        let (est, _) = region_est(&plan, rect, u64::MAX, &mut m).map_err(|_| "範囲の見積もりが断った")?;
+        draw_rect(&plan, rect, &budget, &est, &mut m, 0)
+    };
+    match (draw(a), draw(b)) {
+        (Ok(x), Ok(y)) if x.as_slice() == y.as_slice() => Check::Ok,
+        (Ok(_), Ok(_)) => Check::Violation("値を直に書いた文書と画素が違う"),
+        (Err(e), _) | (_, Err(e)) => Check::Violation(e),
     }
 }
 
@@ -6147,8 +6205,7 @@ fn flow_parts(
     use crate::doc::textflow::{FlowIds, NumRange, text_flow};
     let ids = FlowIds::new();
     let start = core::cell::Cell::new(None);
-    let bufs =
-        crate::style::computed::Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+    let bufs = d.bufs();
     crate::doc::walk::walk_build(d, d.refs.wants.as_slice(), &[], budget, &start, &mut |item| {
         let Some(s) = start.take() else { return Ok(()) };
         let t = text_flow(d, item, &s, &ids, budget)?;

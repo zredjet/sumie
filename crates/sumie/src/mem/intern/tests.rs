@@ -32,6 +32,7 @@ fn interner_matches_a_plain_table() {
                 plain.push(key);
             }
         }
+        assert_eq!(x.len(), plain.len(), "{what}");
         assert!(plain.len() > 30 && plain.len() < keys.len(), "{what}：{}", plain.len());
     }
     let mut rng = sumie_testkit::chacha::ChaCha::from_u64(0x5eed_0f23);

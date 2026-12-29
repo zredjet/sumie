@@ -362,7 +362,7 @@ impl<'b> TextMaker<'_, '_, 'b> {
         let scale = text_scale([ctm.a, ctm.b, ctm.c, ctm.d]);
         let mut rows = self.values.copy_text(d, flow, scale);
         let rows = rows.as_mut().map_err(|e| *e)?;
-        let paths = AlongPaths::read_paths(d, flow, &start.base, budget)?;
+        let paths = AlongPaths::read_paths(d, flow, item.shadow, &start.base, budget)?;
         self.write_key(flow, rows, &paths, scale)?;
         let block = match self.blocks.get(self.key.as_slice())? {
             Some(known) => known,
@@ -376,7 +376,8 @@ impl<'b> TextMaker<'_, '_, 'b> {
         if self.ends.capacity() < flow.elems.len() {
             self.ends = MVec::with_capacity(budget, flow.elems.len())?;
         }
-        Ok(Composed { flow, block, later: None })
+        let later = rows.unfit.then_some((Later::TransformBox, item.node));
+        Ok(Composed { flow, block, later })
     }
 
     /// 要素の数だけの容量のある、空の積み上げを貸す（使い終わったら [`TextMaker::take_back`] で返す。見積もりの段でも同じ確保になるよう、

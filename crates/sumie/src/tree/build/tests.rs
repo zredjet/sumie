@@ -155,8 +155,11 @@ fn not_yet_features() {
         ))
         .is_ok()
     );
-    // CSS の基本の形は描く（C2b。ADR-130）。まだ読まない形（calc・polygon の round・shape()）と、clipPath の中身の形は断る
-    assert_eq!(not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: circle(calc(5px + 1%))\"/>"), Later::Clip);
+    // CSS の基本の形は描く（C2b。ADR-130）。まだ読まない形（polygon の round・shape()）と、clipPath の中身の形は断る
+    assert_eq!(
+        not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: polygon(round 1px, 0 0, 5px 0, 5px 5px)\"/>"),
+        Later::Clip
+    );
     assert_eq!(
         not_yet("<rect width=\"5\" height=\"5\" style=\"clip-path: shape(from 0 0, line to 5px 5px)\"/>"),
         Later::Clip
@@ -1087,8 +1090,8 @@ fn unit3_round6() {
     assert!(build(&svg("<style>svg { background: image-set(\"a.png\" 1x) lime }</style>")).is_ok());
 }
 
-/// 単位 3 の 7 回目のレビュー：width の大きさの関数は Chrome が auto にする形だけ（fit-content() と、長さになる calc-size() と
-/// fallback のある anchor-size() と、壊れた引数は壊れた値として捨てる）。箱のプロパティの負の太さは壊れた値、読めない部品
+/// 単位 3 の 7 回目のレビュー：width の大きさの関数は Chrome が auto にする形だけ（fit-content() と、fallback のある anchor-size() と、
+/// 壊れた引数は壊れた値として捨てる。長さになる calc-size() は M7 から計算する）。箱のプロパティの負の太さは壊れた値、読めない部品
 /// （色の関数・知らない単位・関数・知らない言葉）は NotYet。offset の箱の言葉だけは道でない。
 #[test]
 fn unit3_round7() {
@@ -1121,12 +1124,19 @@ fn unit3_round7() {
         "border: banana",
         "padding: 5dvh",
         "padding: calc(5px)",
-        "margin: var(--m)",
+        "margin: var(--m, 5px)",
         "border-radius: calc(4px)",
     ] {
         assert!(css_box(root(style)), "{style}");
     }
-    for style in ["border: -5px red", "border: none -5px red", "margin: banana", "padding: -1px", "border: 5 solid"] {
+    for style in [
+        "border: -5px red",
+        "border: none -5px red",
+        "margin: var(--m)",
+        "margin: banana",
+        "padding: -1px",
+        "border: 5 solid",
+    ] {
         assert!(root(style).is_ok(), "{style}");
     }
     // sumie の読まない色の関数の宣言の @supports は分からない（効けば断る。単位 3 の 8 回目のレビュー）
@@ -1158,9 +1168,6 @@ fn unit3_round8() {
         "calc-size(auto, [size])",
         "calc-size(auto, banana size)",
         "calc-size(auto, size + )",
-        "calc-size(auto, size + 1px)",
-        "calc-size(auto, calc(size))",
-        "calc-size(auto, (size))",
         "calc-size(auto,)",
         "calc-size(calc-size(auto, banana), size)",
     ] {
@@ -1168,6 +1175,9 @@ fn unit3_round8() {
     }
     for f in [
         "calc-size(auto, size)",
+        "calc-size(auto, size + 1px)",
+        "calc-size(auto, calc(size))",
+        "calc-size(auto, (size))",
         "calc-size(auto, size banana)",
         "calc-size(auto, 10px banana)",
         "calc-size(auto, size, size)",
@@ -1188,9 +1198,7 @@ fn unit3_round8() {
         "(border-radius: 5px foo())",
         "not (padding: 5foo)",
         "(fill: red) and (offset-path: ray(45deg))",
-        "(width: calc-size(auto, size + 1px)) or (offset-path: ray(45deg))",
-        // calc-size() の式は M7 まで読まないので、壊れた引数も分からない（単位 3 の 9 回目のレビュー）
-        "(width: calc-size(auto, banana))",
+        "(width: calc-size(auto, banana)) or (offset-path: ray(45deg))",
         // 引数を確かめない画像の関数（C2b-B の 2 回目のレビュー。ADR-138）
         "(mask-image: image-set(foo))",
         "not (-webkit-mask-image: -webkit-cross-fade(foo))",
@@ -1217,6 +1225,9 @@ fn unit3_round8() {
         "(fill: red) and (offset-path: ray(45deg)) and (fill: banana)",
         // 個別の変形は確かめる（ADR-113 (1)）
         "(rotate: banana)",
+        // calc-size() の式は M7 から確かめる
+        "(width: calc-size(auto, banana))",
+        "not (width: calc-size(auto, size + 1px))",
     ] {
         assert_eq!(fill(&format!("<style>@supports {cond} {{ rect {{ fill: red }} }}</style>{rect}")), green, "{cond}");
     }
@@ -1364,18 +1375,22 @@ fn unit3_round9() {
     assert_eq!(bounds("<style>path { d: path(\"M0 0 H\\31 00 V100 H0 Z\") }</style><path d=\"M0 0 H5 V5 Z\"/>"), full);
     assert_eq!(red_if("(d: path('garbage'))"), green);
     assert_ne!(red_if("(d: path('M0 0 H5'))"), green);
+    // `var()` のある宣言は、書き方が正しければ真（M7。Chrome と同じ）
+    assert_ne!(red_if("(fill: var(--x))"), green);
+    assert_ne!(red_if("(fill: var(--x, oklch(0.5 0.1 120)))"), green);
+    assert_eq!(red_if("(fill: var(x))"), green);
+    assert_ne!(red_if("(stroke-width: calc(1px + 2px))"), green);
+    assert_ne!(red_if("(filter: blur(calc(1px + 2px)))"), green);
+    assert_eq!(red_if("(banana: var(--x))"), green);
     // @supports：引数を確かめずに受ける関数と、sumie が読まないので壊れた値にした形と、知らないプロパティは分からない（filter の
     // 関数は M4 の単位 B から引数を確かめるので、壊れた引数は偽：下の並び）
     for cond in [
-        "(filter: blur(calc(1px + 2px)))",
         "(clip-path: circle(banana))",
         "(clip-path: inset())",
         "(background-image: linear-gradient(banana))",
         "(fill: oklch(0.5 0.1 120))",
         "(fill: color-mix(in srgb, red, blue))",
         "(fill: rgb(from red r g b))",
-        "(stroke-width: calc(1px + 2px))",
-        "(fill: var(--x))",
         "(stroke-width: 1dvw)",
         "selector(:has(a))",
         "not selector(:has(a))",
@@ -4880,7 +4895,7 @@ fn patterns_follow_review4() {
     // visit のほかの種類：上書きされた鎖の元の中身なら描き、直接使えば断る
     let m = r##"<mask id="mm" maskUnits="userSpaceOnUse" x="0" y="0" width="10" height="10"><rect width="10" height="10" fill="#fff"/></mask>"##;
     for (el, l) in [
-        (r##"<rect width="5" height="5" style="clip-path: circle(calc(5px + 1%))"/>"##, Later::Clip),
+        (r##"<rect width="5" height="5" style="clip-path: shape(from 0 0, line to 5px 5px)"/>"##, Later::Clip),
         (r##"<rect width="5" height="5" style="offset-path: path('M0 0 L12 12')"/>"##, Later::CssTransform),
         (r##"<rect width="5" height="5" mask="url(#mm) calc(10)"/>"##, Later::Mask),
     ] {
@@ -4920,6 +4935,7 @@ fn every_later_has_a_template_code() {
         Later::Baseline,
         Later::VerticalText,
         Later::Direction,
+        Later::RegisteredProperty,
     ];
     // 種類が増えたらこの match が組めなくなる（表と試験を足す）
     for l in all {
@@ -4944,13 +4960,14 @@ fn every_later_has_a_template_code() {
             | Later::TextDecoration
             | Later::Baseline
             | Later::VerticalText
-            | Later::Direction => {}
+            | Later::Direction
+            | Later::RegisteredProperty => {}
         }
         let c = crate::tree::later_code(l).unwrap();
         assert_eq!(crate::tree::code_later(c), Some(l));
     }
     assert_eq!(crate::tree::code_later(0), None);
-    assert_eq!(crate::tree::code_later(22), None);
+    assert_eq!(crate::tree::code_later(23), None);
 }
 
 const C1: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 100 100"><pattern id="p" patternUnits="userSpaceOnUse" width="100" height="100" patternTransform="scale(0.4)"><rect width="50" height="100" fill="blue"/></pattern><rect width="100" height="100" fill="url(#p)"/></svg>"##;
@@ -7317,6 +7334,60 @@ fn unrendered_svg_viewports_resolve_template_percentages() {
     }
 }
 
+/// 上と同じ印の、数学の関数の中の %（Chrome 159 の絵で測った）：CSS の値は % の項があれば数え、`line` と `use`・入れ子の `svg` の属性は
+/// 答えが % だけの式なら数え、`calc-size()` は 1 つ目の引数の % だけを数える。
+#[test]
+fn feimage_math_percent_marks() {
+    let mark = |body: &str| {
+        let src = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='40'><filter id='g'><feImage href='#t'/></filter>\
+             <defs><rect id='r' width='9' height='9'/></defs>{body}<rect width='5' height='5' filter='url(#g)'/></svg>"
+        );
+        let t = build_checked(&src);
+        t.templates.as_slice().iter().find(|m| m.kind == crate::tree::TEMPLATE_IMAGE).unwrap().rel
+    };
+    let rect = |attrs: &str, css: &str| format!("<rect id='t' width='30' height='16' {attrs} style='{css}'/>");
+    let line = |v: &str| format!("<line id='t' x1='{v}' x2='30' stroke='#000'/>");
+    let used = |v: &str| format!("<g id='t'><use href='#r' x='{v}'/></g>");
+    let inner = |v: &str| format!("<g id='t'><svg width='{v}' height='9'><rect width='9' height='9'/></svg></g>");
+    for (body, want) in [
+        (rect("x='calc(10% + 0px)'", ""), 1),
+        (rect("x='min(10%,500px)'", ""), 1),
+        (rect("x='calc(1px + 1em)'", ""), 0),
+        (rect("", "y:calc(5% * 2)"), 1),
+        (rect("", "rx:calc(5% + 2px)"), 1),
+        (rect("", "cx:calc(5% + 2px)"), 0),
+        (rect("", "width:calc-size(20%, size)"), 1),
+        (rect("", "width:calc-size(calc(10% + 2px), size)"), 1),
+        (rect("", "width:calc-size(calc-size(20%, size), size)"), 1),
+        (rect("", "width:calc-size(20px, size + 10%)"), 0),
+        (rect("", "width:calc-size(any, 20%)"), 0),
+        (rect("", "width:calc-size(calc-size(20px, size + 10%), size)"), 0),
+        (rect("", "stroke-width:calc(1px + 1%)"), 1),
+        (rect("", "stroke-width:min(1px,1%)"), 1),
+        (rect("", "stroke-width:calc(1px + 1px)"), 0),
+        (rect("", "stroke-dasharray:calc(1px + 1%)"), 1),
+        (rect("", "stroke-dasharray:calc(1px) 5%"), 1),
+        (rect("", "stroke-dasharray:calc(1px)"), 0),
+        (rect("", "stroke-dashoffset:calc(1px + 1%)"), 1),
+        (rect("", "stroke-dashoffset:max(1px,1%)"), 1),
+        (rect("", "stroke-dashoffset:calc(1px)"), 0),
+        (line("calc(5% * 2)"), 1),
+        (line("min(10%,20%)"), 1),
+        (line("calc(10% * sign(5px))"), 1),
+        (line("calc(10% * (3px / 3px))"), 1),
+        (line("abs(10%)"), 1),
+        (line("calc(10% + 0px)"), 0),
+        (line("min(10%,500px)"), 0),
+        (used("calc(10%)"), 1),
+        (used("min(10%,500px)"), 0),
+        (inner("calc(50%)"), 1),
+        (inner("calc(50% + 1px)"), 0),
+    ] {
+        assert_eq!(mark(&body), want, "{body}");
+    }
+}
+
 /// 要素を指す feImage の中身の写し（`tree::filter::image_map`。ADR-209 (1)(b)(e)）：% の長さのない参照先は部分領域の原点への
 /// ずらし、ある参照先は表示の領域の矩形を部分領域へ写す拡大とずらし（軸ごと。部分領域が領域の外でもそのまま）。表示の領域が
 /// 決まらなければずらしだけ。原点が有限でないか、拡大が正の有限の数でなければ None（何も描かない）。
@@ -8397,6 +8468,7 @@ fn later_codes_keep_their_order() {
         Baseline,
         VerticalText,
         Direction,
+        RegisteredProperty,
     ];
     for (i, l) in order.into_iter().enumerate() {
         assert_eq!(crate::tree::code_later(i as u8 + 1), Some(l));
@@ -9230,4 +9302,35 @@ fn contents_behind_attribute_only_hrefs_are_counted() {
         }
     }
     assert_eq!(n, 3 * 2 * 5 * 2);
+}
+
+/// 印を読んだ回数を数える（立てない）。
+pub(super) struct Polls(std::sync::atomic::AtomicU64);
+impl Polls {
+    pub(super) fn new() -> Polls {
+        Polls(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// 印を読んだ回数の分の手間（続きの 1 回の間を足す）。
+    pub(super) fn seen(&self) -> u64 {
+        (self.0.load(std::sync::atomic::Ordering::Relaxed) + 1) * crate::budget::CANCEL_INTERVAL
+    }
+}
+impl crate::cancel::Cancel for Polls {
+    fn cancelled(&self) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    }
+}
+
+/// 木を作るたどりは、描かない要素の計算した値を作る分も中止の印を多く読む（`var()` の 4 回目のレビュー）。
+#[test]
+fn undrawn_elements_are_polled() {
+    let count = 10_000u64;
+    let src = svg(&"<e/>".repeat(count as usize));
+    let d = crate::doc::parse(src.as_bytes(), &ParseOptions::DEFAULT, &Never).unwrap();
+    let (polls, mut w) = (Polls::new(), Watch::default());
+    d.build_watch(&crate::Resources::NONE, &polls, &mut w).unwrap();
+    let work = w.work + count * crate::cost::COMPUTED;
+    assert!(polls.seen() >= work, "{} < {work}", polls.seen());
 }

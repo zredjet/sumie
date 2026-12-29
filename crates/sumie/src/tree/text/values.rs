@@ -83,6 +83,8 @@ pub(super) struct TextRows<'b> {
     pub(super) bidi: MVec<'b, BidiSpan>,
     /// 双方向の値がある（[`TextInput::directed`]。段と一緒に決める）
     pub(super) directed: bool,
+    /// 字の間が、書いた要素と違う文字の大きさでは解けない計算か（[`TextValues::unfit_spacing`]）
+    pub(super) unfit: bool,
 }
 
 /// 祖先が書いた `font-size-adjust: from-font` を受け継ぐ値の組と、書いた要素の値の組（[`TextRows::styles`] の番号）。書いた要素の書体で
@@ -233,6 +235,20 @@ pub(super) fn fallbacks(fonts: &FontDefaults) -> Fallbacks<'_> {
     }
 }
 
+fn rendering_of(v: &TextValues) -> TextRendering {
+    match v.rendering {
+        1 => TextRendering::OptimizeSpeed,
+        2 => TextRendering::OptimizeLegibility,
+        3 => TextRendering::GeometricPrecision,
+        _ => TextRendering::Auto,
+    }
+}
+
+/// % の字の間に掛かる、画面への倍率（画面の大きさで組む字だけ）。
+fn screen_of(rendering: TextRendering, scale: f64) -> f64 {
+    if rendering == TextRendering::GeometricPrecision { 1.0 } else { usable_scale(scale) }
+}
+
 impl<'b> ValueStore<'b> {
     pub(super) fn new(budget: &'b Budget<'b>) -> ValueStore<'b> {
         ValueStore {
@@ -274,7 +290,9 @@ impl<'b> ValueStore<'b> {
             _ => WritingMode::SidewaysLr,
         };
         let vertical = mode != WritingMode::Horizontal;
+        let mut unfit = false;
         for (i, v) in (0u32..).zip(flow.values.as_slice()) {
+            unfit = unfit || v.unfit_spacing(screen_of(rendering_of(v), scale));
             let style = self.copy_style(d, v, scale, mode)?;
             // 受け継ぐ数は、書いた要素の値の組で決まる
             let mut owner = u32::MAX;
@@ -311,7 +329,7 @@ impl<'b> ValueStore<'b> {
             spans.push(span)?;
         }
         let bidi = bidi_spans(budget, flow)?;
-        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode, bidi, directed: false })
+        Ok(TextRows { styles, chars, spans, nodes, style_nos, borrowed, mode, bidi, directed: false, unfit })
     }
 
     /// 組版の入力。
@@ -335,20 +353,14 @@ impl<'b> ValueStore<'b> {
         scale: f64,
         mode: WritingMode,
     ) -> Result<TextStyle, Error> {
-        let bufs = Bufs { input: d.input, store: d.xml.store.as_slice(), sheet: d.sheet.text.as_slice() };
+        let bufs = d.bufs();
         let NameRanges { names, ends } = self.copy_families(&bufs, &v.family, &d.fonts)?;
         let axes = self.axis_values(&bufs, &v.variations)?;
         let features = self.feature_values(&bufs, &v.features)?;
         let lang = self.copy_lang(v.lang_attr(), v.lang(&d.xml, d.input))?;
         let [synth_weight, synth_style, synth_caps] = v.synth.map(|s| s != 0);
-        let rendering = match v.rendering {
-            1 => TextRendering::OptimizeSpeed,
-            2 => TextRendering::OptimizeLegibility,
-            3 => TextRendering::GeometricPrecision,
-            _ => TextRendering::Auto,
-        };
-        // 画面の大きさで組む字だけ、% の字の間に倍率が掛かる
-        let screen = if rendering == TextRendering::GeometricPrecision { 1.0 } else { usable_scale(scale) };
+        let rendering = rendering_of(v);
+        let screen = screen_of(rendering, scale);
         Ok(TextStyle {
             names,
             name_ends: ends,

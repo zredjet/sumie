@@ -10,7 +10,8 @@
 //! - `drop-shadow(<色>? && <長さ>{2,3})`：色は長さの前か後ろ。3 つ目の長さ（σ）が負なら壊れた値。% は壊れた値。単位のない数は
 //!   CSS では 0 だけ、属性ではどれも受ける（Chrome と同じ。blur と hue-rotate は属性でも受けない）。色を書かなければ currentColor
 //! - 長さに表示の領域の単位（vw など）があれば、大きさの決まらない文書では壊れた値（ほかのプロパティと同じ。ADR-66 (4)）
-//! - `calc()` など引数の中の関数は、色の関数のほかは読まない（壊れた値。M7。ADR-83 (3)）
+//! - `calc()` などの数学の関数も読む。答えが範囲の外なら端に切る（`blur(calc(-2px))` は 0）。答えの単位のない数は、属性の drop-shadow でも
+//!   長さにならない（Chrome と同じ）。ほかの関数は、色の関数のほかは読まない（壊れた値）
 //!
 //! 読んだ順に url と関数を渡す。壊れた値なら途中まで渡したあとで `None` を返すので、呼び手は全部を読み終えてから使う。
 //! 数の −0 は 0 にして渡す。
@@ -19,7 +20,7 @@ use crate::budget::Budget;
 use crate::cost;
 use crate::css::lex::{Kind, ident_is};
 use crate::error::Error;
-use crate::values::{ColorValue, Length, Unit, Values};
+use crate::values::{ColorValue, Length, MathAt, Unit, Values};
 use crate::xml::lex::Span;
 
 /// filter の関数の名前（小文字。`unread` が読む関数として扱う）。
@@ -79,15 +80,16 @@ pub(crate) struct FilterCx {
     pub(crate) viewport: bool,
 }
 
-/// `filter` の値を読み、url と関数を順に `f` に渡す。`none` なら `Some(0)`、並びなら `Some(並びの長さ)`、壊れた値なら `None`。
+/// `filter` の値を読み、url と関数を順に `f` に渡す（`math_at` は数学の関数を計算する文脈。割合の基準と、数を長さとする印は使わない）。`none` なら `Some(0)`、並びなら `Some(並びの長さ)`、壊れた値なら `None`。
 pub(crate) fn filter_list(
     s: &[u8],
     range: Span,
     cx: FilterCx,
+    math_at: MathAt<'_>,
     budget: &Budget<'_>,
     f: &mut dyn FnMut(FilterFn) -> Result<(), Error>,
 ) -> Result<Option<usize>, Error> {
-    let mut v = Values::new(s, range, budget_ref(budget));
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(MathAt { basis: None, ..math_at });
     if v.at_end()? {
         return Ok(None);
     }
@@ -131,8 +133,11 @@ fn filter_fn(v: &mut Values<'_, '_>, cx: FilterCx) -> Result<Option<FilterFn>, E
         }
         // 単位のない数は 0 だけ（属性でも。Chrome と同じ）
         match filter_len(v, false, cx)? {
-            Some(l) if l.value >= 0.0 => FilterFn::Blur(plus_zero(l)),
-            _ => return Ok(None),
+            Some(l) => match v.not_negative(l) {
+                Some(l) => FilterFn::Blur(plus_zero(l)),
+                None => return Ok(None),
+            },
+            None => return Ok(None),
         }
     } else if is(b"hue-rotate") {
         if closed(v)? {
@@ -152,15 +157,8 @@ fn filter_fn(v: &mut Values<'_, '_>, cx: FilterCx) -> Result<Option<FilterFn>, E
         if closed(v)? {
             return Ok(Some(FilterFn::Amount(kind, 1.0)));
         }
-        let a = v.next()?;
-        let x = match a.kind {
-            Kind::Number if a.finite => a.value,
-            Kind::Percentage if a.finite => a.value / 100.0,
-            _ => return Ok(None),
-        };
-        if x < 0.0 {
-            return Ok(None);
-        }
+        let Some(x) = v.ratio()? else { return Ok(None) };
+        let Some(x) = v.at_least(x, 0.0) else { return Ok(None) };
         // −0 は 0 にする（`+ 0.0` は −0 を 0 にし、ほかの値を変えない）
         let x = x + 0.0;
         FilterFn::Amount(kind, if kind.capped() { crate::math::min(x, 1.0) } else { x })
@@ -202,7 +200,7 @@ fn filter_len(v: &mut Values<'_, '_>, unitless: bool, cx: FilterCx) -> Result<Op
     if t.kind == Kind::Percentage {
         return Ok(None);
     }
-    Ok(v.length(unitless)?.filter(|l| cx.viewport || !l.unit.viewport()))
+    Ok(v.length(unitless)?.filter(|l| l.unit != Unit::Percent && (cx.viewport || !l.unit.viewport())))
 }
 
 /// `drop-shadow(<色>? && <長さ>{2,3})` の引数（関数の名前のあと）。
@@ -214,6 +212,8 @@ fn drop_shadow(v: &mut Values<'_, '_>, cx: FilterCx) -> Result<Option<FilterFn>,
         let mut probe = *v;
         match filter_len(&mut probe, cx.attr, cx)? {
             Some(l) => {
+                // 3 つ目（σ）は、直に書いた負なら壊れた値、計算の答えなら 0
+                let Some(l) = (if n == 2 { probe.not_negative(l) } else { Some(l) }) else { return Ok(None) };
                 *slot = l;
                 *v = probe;
                 n = n.saturating_add(1);
@@ -228,9 +228,6 @@ fn drop_shadow(v: &mut Values<'_, '_>, cx: FilterCx) -> Result<Option<FilterFn>,
         color = try_color(v)?;
     }
     let [dx, dy, std] = lens;
-    if std.value < 0.0 {
-        return Ok(None);
-    }
     Ok(Some(FilterFn::DropShadow { color, dx: plus_zero(dx), dy: plus_zero(dy), std: plus_zero(std) }))
 }
 

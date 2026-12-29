@@ -348,6 +348,30 @@ display と条件は除く理由にしない（Chrome と同じ。use などで�
   計算した値で決まるので、どちらを使うかは `style::computed` が選ぶ）
 - 継承の文脈：use の中身だけは use の文脈で継承する。pattern・marker・clipPath・mask・symbol（use から参照されたときを除く）・
   filter の中身は、参照した要素でなく、自分の祖先から継承する（SVG の規則）
+- カスタムプロパティと `var()`（M7 の単位 V。`style::subst`）：どの宣言が勝つかは `var()` の中身に依らないので、カスケードはそのまま
+  流し、`var()` のある宣言は「展開待ち」として置く。そのあとの展開の段が、文書の順に 1 度たどって、名前ごとの今の値の表（足した分
+  だけを戻す記録つき）で要素ごとにカスタムプロパティを解き（輪は強く結ばれた組の全部が壊れる）、展開した値の形を確かめて、勝った
+  宣言の表を書き直す。展開した文字の置き場は `Styles` が持ち、もとの文字の 1 続きの範囲で済む値は写さない。`var()` のない文書は
+  この段に入らない。CSS のプロパティでない長さの属性（`style::subst::attrs`）は、節の指定の後ろに属性の番号の行を足す（文字の位置の並びは項ごとに
+  1 行。`use` の `width`・`height` は、参照先の要素に入った組で解く）。展開した値がプロパティの形に合わなければ、sumie が読まない部分を
+  同じ型の読める値に置き換えて確かめ直し、読まないだけの値か壊れた値かを分ける（`style::valid::late`）。`use` の
+  中身（`style::subst::copies`）は、参照先に `var()` があり、受け継ぐ組が書いた場所と違うときだけ、指定の並びの写しを影の木と
+  同じ形で作る（写した節は `Limits::instances` で抑える。いまの道の上にある参照先は写さない）。
+  展開した `clip-path`・`mask`・`filter` の並びは、種類と参照先が同じなら 1 つにまとめる（`doc::refs`。使う回数の 2 乗の辺を張らない）。根の `width`・`height` が `var()` の文書は、
+  表示の領域を 0 × 0 とみて文書の全体を 1 度照らし、根だけを展開して大きさを決めてから（`doc::size`）、ふつうのカスケードを流す
+  （照らす手間を 2 度払う）。`var()` があるかの印は、属性の値を読むバイトのついでに付ける（`xml::lex` の `CallMarks`。`(` の直前の
+  名前を escape を解いて照らす。1 度に見る字数は値の長さに依らないので、手間は足さない。参照を解いて置き場に書いた値と
+  ATTLIST の既定の値は、解いたあとにもう 1 度走査する（`value_calls`）：バイトの手間は解くときに払ってあるので払わず、塊ごとに
+  `Budget::poll` で中止の印だけを見る）
+- 数学の関数（M7 の単位 K。`values::calc`）：値は字句のまま持ち、使う所で、値を読む口（`values::Values`）が 1 度に計算する。値の木は
+  作らず、入れ子は明示の積み上げ（かっこも数えて 100 段まで）。途中の値は型（長さ・角度・時間・周波数・解像度の指数）と、割合の混ざった
+  長さの「px と割合の組」・それを基準で数にした値を並べて持ち、組で書けない式には印（`SPLIT`）を付ける。口を作るときに文脈
+  （`values::MathAt`：em や vw を px にする口・割合の基準・単位のない数を受けるか）を渡した所だけが計算し、答えが範囲の外なら端に切る。
+  - 受け継ぐ長さ（`stroke-width`・`stroke-dashoffset`・字の間・語の間）は組のまま受け継ぎ、使う要素の基準で解く。破線は、数学の関数のある
+    宣言だけ、線を描く要素ごとに計算した並びを木に置く。グラデーションと pattern の長さは式の場所だけを持ち、`href` の鎖を重ねた
+    あと、塗りが指した要素の文脈で 1 度計算する
+  - 見積もり：数学の関数があるか（`xml::lex::CALL_MATH`。`(` の前の名前で見る）を読む段が印にし、ある文書だけ、木を作る段の値の
+    1 バイトの重みと積み上げの確保を足す
 - use の中身の影の木（ADR-114 (8)。`style::shadow`）：文脈で当たり方の変わる規則（結合子か、兄弟の位置・`:root`・`:empty`・
   `:lang()` の擬似クラス）があるときだけ、読む段が use の参照先ごとに部分木を影の木として照らし直して `Styles` に持つ（照合の
   索引は 1 度だけ作り、範囲ごとに流す。影の根は親も兄弟もない影の根の子。影の木に残らない要素は部分木ごと飛ばす：
@@ -599,6 +623,8 @@ struct Budget<'c> {                       // 1 つの段の中で 1 つ。中は
 }
 impl Budget<'_> {
     fn spend(&self, units: u64) -> Result<(), Error>;   // 先に払う。上限を超えたら Limit、間隔ごとに中止を見る
+    fn poll(&self) -> Result<(), Error>;                // 中止の印だけを見る（§5.3）
+    fn unpaid(&self, units: u64) -> Result<(), Error>;  // 払わずに、次に印を見るのを早める（§5.3）
 }
 struct MVec<'b, T> { /* Vec<T> と &'b Budget。伸ばすときに数え、捨てるときに返す */ }
 struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数えた量。段の結果（Document・Tree・Plan・FontSet）が持つ */ }
@@ -650,6 +676,9 @@ struct Frozen<T> { /* 数え終えた Vec<T>（取り直さない）と、数え
 
 - `CANCEL_INTERVAL` は定数（2¹⁶）。`spend` の中で、数えた手間がその倍数を越えるたびに `cancel.cancelled()` を読む
 - 印が立ってから返すまでの仕事は、前払いの 1 回の分を合わせて 2 × `CANCEL_INTERVAL` 単位を超えない（FR-LIM-05）
+- 手間を払ってある走査をもう 1 度するときは、塊ごとに `poll` で印だけを読む。見積もりに入れていない仕事（表の 2 分の探索など、
+  節ごとに決まった小さなもの）が積もるところでは、前に `unpaid` を呼んで、その分も足して倍数を数える
+- 節を含む文脈（`use` の写し）の数には上限がないので、文脈を回る輪は、文脈ごとに回る前に払う（`Shadow::pay_context`）
 - 時刻を読まない。中止の印は呼び手が立てる（Kura の `Monitor::canceled()` を包む）
 
 ---
@@ -2008,7 +2037,8 @@ Unicode の表は、`sumie-tools` の `gen-unicode` が Unicode の文字のデ�
 
 パーサーごとに cargo-fuzz の対象と、種つきの変異のテスト（`tests/mutate.rs`。M5 の表と書体は
 `mutate_unicode.rs`・`mutate_bidi.rs`・`mutate_font_index.rs`・`mutate_font_select.rs`・`mutate_outline.rs`・`mutate_font_var.rs`・`mutate_font_vert.rs`・
-`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`・`mutate_decor.rs`。種と回数を固定。`sumie-testkit` の
+`mutate_shape_ot.rs`・`mutate_shape_aat.rs`・`mutate_shape_item.rs`・`mutate_shape.rs`・`mutate_layout.rs`・`mutate_decor.rs`、`var()` の展開は
+`mutate_subst.rs`（素朴な実装と比べる。値は testkit の `var_gen` が作る）。種と回数を固定。`sumie-testkit` の
 ChaCha8）を持つ。
 
 ---

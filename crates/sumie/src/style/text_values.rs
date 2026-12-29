@@ -16,10 +16,13 @@ use crate::css::lex::{Kind as Tk, ident_is};
 use crate::error::Error;
 use crate::mem::{Frozen, MVec, Plain};
 use crate::style::cascade::{Specified, WIDE_INHERIT, WIDE_INITIAL, WIDE_NONE, WIDE_REVERT, WIDE_UNSET};
-use crate::style::computed::{Axis, Base, Bufs, Computed, FX_CONTENTS, resolve, unitless_of, upright};
+use crate::style::computed::{
+    Axis, Base, Bufs, Computed, FX_CONTENTS, Metric, carried_code, carried_length, numbers_of, resolve, unitless_of,
+    upright,
+};
 use crate::style::props::{FONT_STRETCH, PROPS, PropertyId, TEXT_PROPS, lookup, prop};
 use crate::style::text::{self, TRANSFORM_NONE, TRIM_NORMAL, VariantSet, WS_COLLAPSE, WS_PRESERVE, WS_WRAP};
-use crate::values::{Unit, Values};
+use crate::values::{MathAt, Unit, Values};
 use crate::xml::lex::Span;
 use crate::xml::{KIND_ELEMENT, NONE, NS_NONE, NS_SVG, NS_XML, Node, XmlDoc};
 
@@ -92,7 +95,7 @@ pub(crate) struct TextValues {
     pub(crate) angle: f64,
     /// `font-size-adjust` の数（`from-font` なら 0）
     pub(crate) adjust: f64,
-    /// 字の間・語の間（% なら文字の大きさに対する %。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
+    /// 字の間・語の間（% か % の混ざった計算なら、文字の大きさに対するもの。[`TextValues::letter_spacing`]・[`TextValues::word_spacing`] で解く）
     letter: f64,
     word: f64,
     /// `font-size-adjust: from-font` を書いた要素（値を持つ並びの中の番号。書いた要素の書体で数に直してから受け継ぐ）
@@ -207,9 +210,18 @@ impl TextValues {
         self.spacing(self.word, self.word_pct, screen)
     }
 
-    fn spacing(&self, v: f64, pct: u8, screen: f64) -> f64 {
-        let v = if pct != 0 { v * (self.size * screen) / 100.0 } else { v };
+    fn spacing(&self, v: f64, code: u8, screen: f64) -> f64 {
+        let v = if code != 0 { carried_length(code, v).on(Some(self.size * screen)).unwrap_or(0.0) } else { v };
         if v.is_finite() { v } else { 0.0 }
+    }
+
+    /// 字の間か語の間が、割合と長さに分けられない計算（`min(1px, 5%)` など）で、書いた要素と違う文字の大きさでは解けないか。
+    pub(crate) fn unfit_spacing(&self, screen: f64) -> bool {
+        let lost = |code: u8, v: f64| {
+            let l = carried_length(code, v);
+            code != 0 && l.unit == Unit::Split && l.on(Some(self.size * screen)).is_none()
+        };
+        lost(self.letter_pct, self.letter) || lost(self.word_pct, self.word)
     }
 
     /// 飾りの線と、決まった基準線（どれも Chrome と同じ）。箱のない要素（`display: contents`）では自分の線と基準線は効かず、親 `parent` の
@@ -646,16 +658,19 @@ fn read_slot(
     let decl = TextDecl { span: s.value, src: s.src, set: 1, pad: [0; 2] };
     let byte = s.pad[0];
     let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+    let metric = Metric { font: c.font_size, line: c.line_height, vertical: c.vertical, base: &cx.base };
+    let px = |v, unit| metric.unit_px(v, unit);
+    let math_at = MathAt { px: &px, basis: None, numbers: numbers_of(s) };
     match slot {
         Slot::None | Slot::Space | Slot::Wrap => {}
         Slot::Family => v.family = decl,
         Slot::Features => v.features = decl,
         Slot::Variations => v.variations = decl,
-        Slot::Weight => v.weight = weight(buf, s.value, parent.weight, budget)?,
-        Slot::Stretch => v.stretch = stretch(buf, s.value, budget)?.unwrap_or(parent.stretch),
-        Slot::Style => (v.slant, v.angle) = slant(buf, s.value, budget)?,
+        Slot::Weight => v.weight = weight(buf, s.value, parent.weight, math_at, budget)?,
+        Slot::Stretch => v.stretch = stretch(buf, s.value, math_at, budget)?.unwrap_or(parent.stretch),
+        Slot::Style => (v.slant, v.angle) = slant(buf, s.value, math_at, budget)?,
         Slot::Adjust => {
-            if let Some(a) = text::size_adjust(buf, s.value, budget)? {
+            if let Some(a) = text::size_adjust(buf, s.value, math_at, budget)? {
                 v.adjust_metric = a.metric;
                 v.adjust = a.value.unwrap_or(0.0);
                 v.adjust_from = u8::from(a.metric != text::ADJUST_NONE && a.value.is_none());
@@ -663,12 +678,12 @@ fn read_slot(
             }
         }
         Slot::Letter => {
-            if let Some((x, pct)) = spacing(s, buf, c, &cx.base, budget)? {
+            if let Some((x, pct)) = spacing(s, buf, c, (&cx.base, math_at), budget)? {
                 (v.letter, v.letter_pct) = (x, pct);
             }
         }
         Slot::Word => {
-            if let Some((x, pct)) = spacing(s, buf, c, &cx.base, budget)? {
+            if let Some((x, pct)) = spacing(s, buf, c, (&cx.base, math_at), budget)? {
                 (v.word, v.word_pct) = (x, pct);
             }
         }
@@ -726,7 +741,9 @@ fn read_slot(
             v.base_own = (v.base_own & OWN_SHIFT) | own;
         }
         Slot::Shift => {
-            let mut x = Values::new(buf, s.value, budget);
+            // % は行の高さに対して（0 かだけを見る）
+            let math_at = MathAt { basis: Some(c.line_height), ..math_at };
+            let mut x = Values::new(buf, s.value, budget).with_math(math_at);
             let still = x.eat_ident(b"baseline")? || x.length(true)?.is_some_and(|l| l.value == 0.0);
             v.base_own = (v.base_own & !OWN_SHIFT) | flag(!still, OWN_SHIFT);
         }
@@ -748,11 +765,12 @@ fn is_word(buf: &[u8], value: Span, words: &[&[u8]], budget: &Budget<'_>) -> Res
 }
 
 /// `font-weight`（`bolder`・`lighter` は CSS Fonts 4 §2.2.1 の表）。
-fn weight(buf: &[u8], value: Span, parent: f64, budget: &Budget<'_>) -> Result<f64, Error> {
-    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+fn weight(buf: &[u8], value: Span, parent: f64, math_at: MathAt<'_>, budget: &Budget<'_>) -> Result<f64, Error> {
+    let mut v = Values::new(buf, value, budget_ref(budget)).with_math(math_at);
+    let t = v.peek()?;
     let is = |w: &[u8]| t.kind == Tk::Ident && ident_is(buf, t.inner, t.escaped, w);
-    Ok(if t.kind == Tk::Number && (1.0..=1000.0).contains(&t.value) {
-        t.value
+    Ok(if let Some(x) = v.weight_number()? {
+        x
     } else if is(b"normal") {
         400.0
     } else if is(b"bold") {
@@ -777,11 +795,12 @@ fn weight(buf: &[u8], value: Span, parent: f64, budget: &Budget<'_>) -> Result<f
 }
 
 /// `font-stretch`（CSS Fonts 4 §2.3 の表。[`FONT_STRETCH`] の言葉の順）。
-fn stretch(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
+fn stretch(buf: &[u8], value: Span, math_at: MathAt<'_>, budget: &Budget<'_>) -> Result<Option<f64>, Error> {
     const WIDTHS: [f64; 9] = [100.0, 50.0, 62.5, 75.0, 87.5, 112.5, 125.0, 150.0, 200.0];
-    let t = Values::new(buf, value, budget_ref(budget)).next()?;
+    let mut v = Values::new(buf, value, budget_ref(budget)).with_math(math_at);
+    let t = v.peek()?;
     Ok(match t.kind {
-        Tk::Percentage => Some(t.value),
+        Tk::Percentage | Tk::Function => v.percent()?.and_then(|p| v.at_least(p, 0.0)),
         Tk::Ident => {
             let at = FONT_STRETCH.iter().position(|w| ident_is(buf, t.inner, t.escaped, w));
             at.and_then(|i| WIDTHS.get(i).copied())
@@ -791,33 +810,35 @@ fn stretch(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<Option<f64>, 
 }
 
 /// `font-style`：種類と角度（`oblique 0deg` は `normal` と同じ。Chrome と同じ）。
-fn slant(buf: &[u8], value: Span, budget: &Budget<'_>) -> Result<(u8, f64), Error> {
-    let mut v = Values::new(buf, value, budget_ref(budget));
+fn slant(buf: &[u8], value: Span, math_at: MathAt<'_>, budget: &Budget<'_>) -> Result<(u8, f64), Error> {
+    let mut v = Values::new(buf, value, budget_ref(budget)).with_math(math_at);
     if v.eat_ident(b"italic")? {
         return Ok((SLANT_ITALIC, 0.0));
     }
     if !v.eat_ident(b"oblique")? {
         return Ok((SLANT_NORMAL, 0.0));
     }
-    let angle = if v.at_end()? { OBLIQUE_ANGLE } else { v.angle(false)?.unwrap_or(OBLIQUE_ANGLE) };
+    let angle = if v.at_end()? { OBLIQUE_ANGLE } else { v.oblique()?.unwrap_or(OBLIQUE_ANGLE) };
     Ok(if angle == 0.0 { (SLANT_NORMAL, 0.0) } else { (SLANT_OBLIQUE, angle) })
 }
 
-/// `letter-spacing`・`word-spacing`：値と % か（解けなければ None：親の値のまま）。
+/// `letter-spacing`・`word-spacing`：値と、% か % の混ざった計算か（[`carried_code`]。解けなければ None：親の値のまま）。
 fn spacing(
     s: &Specified,
     buf: &[u8],
     c: &Computed,
-    base: &Base,
+    (base, math_at): (&Base, MathAt<'_>),
     budget: &Budget<'_>,
 ) -> Result<Option<(f64, u8)>, Error> {
-    let mut v = Values::new(buf, s.value, budget_ref(budget));
+    // % は文字の大きさに対して
+    let math_at = MathAt { basis: Some(c.font_size), ..math_at };
+    let mut v = Values::new(buf, s.value, budget_ref(budget)).with_math(math_at);
     if v.eat_ident(b"normal")? {
         return Ok(Some((0.0, 0)));
     }
-    let Some(l) = v.length(unitless_of(s))? else { return Ok(None) };
-    Ok(match l.unit {
-        Unit::Percent => Some((l.value, 1)),
+    let Some(l) = v.carried(unitless_of(s))? else { return Ok(None) };
+    Ok(match carried_code(l.unit) {
+        code if code != 0 => Some((l.value, code)),
         _ => resolve(upright(l, c.vertical), c.font_size, c.line_height, base, Axis::Diag).map(|x| (x, 0)),
     })
 }

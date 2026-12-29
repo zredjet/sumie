@@ -30,7 +30,9 @@ pub(crate) struct Budget<'c> {
     bytes: Cell<u64>,
     peak: Cell<u64>,
     bytes_limit: u64,
-    /// 次に中止の印を読む手間（CANCEL_INTERVAL の倍数）
+    /// 見積もりに入れていない仕事の手間の合計（[`Budget::unpaid`]）
+    unpaid: Cell<u64>,
+    /// 次に中止の印を読む所（払った手間と `unpaid` の和。CANCEL_INTERVAL の倍数）
     next_check: Cell<u64>,
     cancel: &'c dyn Cancel,
     // 試験とファズで照らす見張り（値と勘定には効かない）
@@ -53,6 +55,7 @@ impl<'c> Budget<'c> {
             bytes: Cell::new(0),
             peak: Cell::new(0),
             bytes_limit,
+            unpaid: Cell::new(0),
             next_check: Cell::new(CANCEL_INTERVAL),
             cancel,
             over_released: Cell::new(false),
@@ -77,15 +80,27 @@ impl<'c> Budget<'c> {
         if units > self.max_spend.get() {
             self.max_spend.set(units);
         }
-        if w >= self.next_check.get() {
-            // w を越える最初の CANCEL_INTERVAL の倍数
-            let next = (w >> CANCEL_SHIFT).saturating_add(1).saturating_mul(CANCEL_INTERVAL);
+        let done = w.saturating_add(self.unpaid.get());
+        if done >= self.next_check.get() {
+            // done を越える最初の CANCEL_INTERVAL の倍数
+            let next = (done >> CANCEL_SHIFT).saturating_add(1).saturating_mul(CANCEL_INTERVAL);
             self.next_check.set(next);
             if self.cancel.cancelled() {
                 return Err(Error::Cancelled);
             }
         }
         Ok(())
+    }
+
+    /// 見積もりに入れていない仕事の前に、その手間の分だけ、次に中止の印を読むのを早める（手間には数えない）。
+    pub(crate) fn unpaid(&self, units: u64) -> Result<(), Error> {
+        self.unpaid.set(self.unpaid.get().saturating_add(units));
+        self.spend(0)
+    }
+
+    /// 中止の印だけを見る（手間はもう払ってある走査の、塊の間で呼ぶ）。
+    pub(crate) fn poll(&self) -> Result<(), Error> {
+        if self.cancel.cancelled() { Err(Error::Cancelled) } else { Ok(()) }
     }
 
     /// 確保の量を数える（確保の前に呼ぶ）。上限を超えたら `Limit`。

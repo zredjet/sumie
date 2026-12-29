@@ -42,7 +42,7 @@ pub enum Resource {
     Allocator,
     /// 入力のバイト数（`Limits::input_bytes`）
     Input,
-    /// 実体を展開したあとのバイト数（`Limits::expanded_bytes`）
+    /// 実体を展開したあとのバイト数か、`var()` の展開で写したバイトの合計（`Limits::expanded_bytes`）
     Expanded,
     /// XML の節の数（`Limits::nodes`）
     Nodes,
@@ -161,6 +161,8 @@ pub enum Later {
     VerticalText,
     /// 右から左の文（`direction: rtl` か、右から左に書く字。M6）
     Direction,
+    /// `@property` で登録した名前を `var()` で使う値（型・初期の値・受け継がない、で値が変わりうる）
+    RegisteredProperty,
 }
 
 /// 壊れた入力・呼び手の誤り。

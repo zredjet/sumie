@@ -13,9 +13,9 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::lex::{Kind, Lexer, Nest, Token, ident_is};
+use crate::css::lex::{Kind, Lexer, Nest, Token, dashed, ident_is};
 use crate::error::Error;
-use crate::xml::lex::Span;
+use crate::xml::lex::{MATH_NAMES, Span, names_math};
 
 /// 宣言。
 #[repr(C)]
@@ -27,10 +27,14 @@ pub(crate) struct Decl {
     pub(crate) value: Span,
     pub(crate) important: u8,
     pub(crate) name_escaped: u8,
-    pub(crate) pad: [u8; 2],
+    /// 値の中で呼んだ関数の印（[`CALL_VAR`]・[`CALL_MATH`]）
+    pub(crate) calls: u8,
+    pub(crate) pad: u8,
 }
 
 impl crate::mem::Plain for Decl {}
+
+pub(crate) use crate::xml::lex::{CALL_MATH, CALL_VAR};
 
 /// 宣言の並びから知らせるもの。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,7 +215,7 @@ fn declaration(
     }
     // 値：深さ 0 の `;`・`}`（規則の中）・終わりまで。空白でない字句の終わりの位置を後ろから 3 つ覚える（`!` と
     // `important` の前の値の終わり）
-    let custom = name.inner.of(s).starts_with(b"--");
+    let custom = dashed(s, name.inner, name.escaped);
     nest.clear();
     let mut first: Option<u32> = None;
     // ends[0] は最後、ends[1] はその前、ends[2] はさらに前の空白でない字句の終わり
@@ -220,10 +224,20 @@ fn declaration(
     let mut prev: Option<Token> = None;
     let mut last: Option<Token> = None;
     let mut block = false;
+    let mut calls = 0u8;
     let stop = loop {
         let u = lex.next()?;
         if u.kind == Kind::Eof {
             break u;
+        }
+        if u.kind == Kind::Function {
+            if ident_is(s, u.inner, u.escaped, b"var") {
+                calls |= CALL_VAR;
+            } else if names_math(u.inner.of(s))
+                || (u.escaped && MATH_NAMES.iter().any(|n| ident_is(s, u.inner, true, n)))
+            {
+                calls |= CALL_MATH;
+            }
         }
         if nest.top() {
             match u.kind {
@@ -244,7 +258,9 @@ fn declaration(
             if first.is_none() {
                 first = Some(u.span.start);
             }
-            ends = [u.span.end, ends[0], ends[1]];
+            // 改行で切れた文字列は、改行までを値にする（読み直したときに、終わりまで続く文字列と見分ける）
+            let cut = u.kind == Kind::BadString && (custom || calls != 0);
+            ends = [u.span.end.saturating_add(u32::from(cut)), ends[0], ends[1]];
             count = count.saturating_add(1);
             prev = last;
             last = Some(u);
@@ -268,7 +284,8 @@ fn declaration(
         let end = if count >= 3 { ends[2] } else { start };
         value = Span { start, end: end.max(start) };
     }
-    f(Item::Decl(Decl { name: name.inner, value, important, name_escaped: u8::from(name.escaped), pad: [0; 2] }))?;
+    let name_escaped = u8::from(name.escaped);
+    f(Item::Decl(Decl { name: name.inner, value, important, name_escaped, calls, pad: 0 }))?;
     Ok(if stop.kind == Kind::Semicolon { None } else { Some(stop) })
 }
 

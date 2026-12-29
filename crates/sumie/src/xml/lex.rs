@@ -8,7 +8,7 @@
 //! - タグの名前の対応（開きと閉じ）・属性の重なり・名前空間は使う側で確かめる。字句は深さの数だけを持つ（根の要素の
 //!   終わりを知るため）
 
-use crate::budget::Budget;
+use crate::budget::{Budget, chunk_len};
 use crate::cost;
 use crate::error::{Error, Invalid, InvalidReason};
 use crate::mem::Plain;
@@ -112,6 +112,165 @@ pub(crate) struct Lexer<'a, 'b> {
     phase: Phase,
     /// 開いている要素の数（根の要素の終わりを知るため）
     depth: u64,
+    /// ここまでの属性の値が呼んだ CSS の関数の印（[`CALL_VAR`]・[`CALL_MATH`]）
+    calls: u8,
+}
+
+/// 値の中に `var(` がある印（`Decl::calls`・`XmlDoc::calls`・`Sheet::calls`）。
+pub(crate) const CALL_VAR: u8 = 1;
+
+/// 値の中に CSS の数学の関数（`calc(` など）がありうる印。[`CALL_VAR`] と同じ所に置く（木を作る段の見積もりだけが使うので、多めで
+/// よい）。
+pub(crate) const CALL_MATH: u8 = 2;
+
+/// 数学の関数の名前（`values::calc` の表と同じ。試験が照らす）。
+pub(crate) const MATH_NAMES: [&[u8]; 24] = [
+    b"calc",
+    b"calc-size",
+    b"min",
+    b"max",
+    b"clamp",
+    b"round",
+    b"mod",
+    b"rem",
+    b"sin",
+    b"cos",
+    b"tan",
+    b"asin",
+    b"acos",
+    b"atan",
+    b"atan2",
+    b"pow",
+    b"sqrt",
+    b"hypot",
+    b"log",
+    b"exp",
+    b"abs",
+    b"sign",
+    b"progress",
+    b"-webkit-calc",
+];
+
+/// 名前 `name`（escape は解いてある）が CSS の数学の関数か。
+pub(crate) fn names_math(name: &[u8]) -> bool {
+    MATH_NAMES.iter().any(|m| name.eq_ignore_ascii_case(m))
+}
+
+/// 値の中を順に見て、呼んだ関数の印を集めるもの。
+///
+/// 名前は `(` の直前の字の並びの全部を、escape を解いて照らす（`covar(x)` や `C:\Robert\a (1)` では印を付けない：`var()` のない文書の
+/// 見積もりを変えない）。注釈や文字列の中の `var(` には付く。
+///
+/// 1 度に見るのは [`CALL_NAME`] と 1 つの escape の字数までで、値の長さに依らない（呼び手の手間と中止の印に任せる）。
+struct CallMarks {
+    calls: u8,
+    /// ここから先をまだ読んでいない（値の中の位置）
+    from: usize,
+    /// `from` で終わる名前の字（ASCII でない字は 0）と、その字数。字数が [`CALL_NAME`] を超えれば、字は初めの分だけ
+    name: [u8; CALL_NAME],
+    n: usize,
+}
+
+/// 照らす名前の長さの上限（これより長い名前は、どの関数でもない）。
+const CALL_NAME: usize = 16;
+
+impl CallMarks {
+    const fn new() -> CallMarks {
+        CallMarks { calls: 0, from: 0, name: [0; CALL_NAME], n: 0 }
+    }
+
+    /// 値 `s` の `at` 番目の字 `c` が `(` か `\` なら見る。
+    #[inline]
+    fn see(&mut self, s: &[u8], at: usize, c: u8) {
+        // 前の escape の中の字（`\(` と `\\`）は、関数のかっこでも escape の始めでもない
+        if (c == b'(' || c == b'\\') && at >= self.from {
+            self.stop(s, at, c);
+        }
+    }
+
+    /// `at` 番目の、関数のかっこか escape の始め（値の終わりの `\` もここ）。
+    fn stop(&mut self, s: &[u8], at: usize, c: u8) {
+        // 間に escape はないので、終わりの字だけで足りる（それより長ければ、どの関数の名前でもない）
+        let near = at.saturating_sub(CALL_NAME.saturating_add(1)).max(self.from);
+        for &c in s.get(near..at).unwrap_or(&[]) {
+            if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') {
+                self.push(c);
+            } else if !c.is_ascii() {
+                self.push(0);
+            } else {
+                // 名前の外の字
+                self.n = 0;
+            }
+        }
+        self.from = at.saturating_add(1);
+        let tail = s.get(self.from..).unwrap_or(&[]);
+        if c == b'(' {
+            // `<!--` のあとの名前は、`--` を含まない
+            let name = self.name.get(..self.n).map_or(&[][..], |x| x.strip_prefix(b"--").unwrap_or(x));
+            if name.eq_ignore_ascii_case(b"var") {
+                self.calls |= CALL_VAR;
+            } else if self.calls & CALL_MATH == 0 && names_math(name) {
+                self.calls |= CALL_MATH;
+            }
+            self.n = 0;
+        } else if matches!(tail.first(), Some(b'\n' | b'\r' | b'\x0c')) {
+            // `\` の後ろが改行なら escape でない（名前の外の字）
+            self.n = 0;
+        } else {
+            let (code, len) = escaped_code(tail);
+            self.push(u8::try_from(code).ok().filter(u8::is_ascii).unwrap_or(0));
+            self.from = self.from.saturating_add(len);
+        }
+    }
+
+    fn push(&mut self, c: u8) {
+        if let Some(x) = self.name.get_mut(self.n) {
+            *x = c;
+        }
+        self.n = self.n.saturating_add(1);
+    }
+}
+
+/// `\` の後ろの `s` が表す字と、そのバイト数（16 進は 6 桁までと、あとの空白 1 つ。CRLF は 1 つ）。
+fn escaped_code(s: &[u8]) -> (u32, usize) {
+    let mut code = 0u32;
+    let mut digits = 0usize;
+    for &c in s.iter().take(6) {
+        let d = match c {
+            b'0'..=b'9' => c.wrapping_sub(b'0'),
+            b'a'..=b'f' => c.wrapping_sub(b'a').wrapping_add(10),
+            b'A'..=b'F' => c.wrapping_sub(b'A').wrapping_add(10),
+            _ => break,
+        };
+        code = code << 4 | u32::from(d);
+        digits = digits.saturating_add(1);
+    }
+    if digits == 0 {
+        return (s.first().map_or(0, |&c| u32::from(c)), 1);
+    }
+    let space = match (s.get(digits), s.get(digits.saturating_add(1))) {
+        (Some(b'\r'), Some(b'\n')) => 2,
+        (Some(c), _) if c.is_ascii_whitespace() => 1,
+        _ => 0,
+    };
+    (code, digits.saturating_add(space))
+}
+
+/// 値 `s` が呼ぶ CSS の関数の印（字句が見ない値：参照を解いて置き場に書いた値と、ATTLIST の既定の値）。
+///
+/// 手間は払わない：`s` のバイトは、解くときか確かめるときに 1 度払ってある。長い値の途中でも中止の印は見る。
+pub(crate) fn value_calls(s: &[u8], budget: &Budget<'_>) -> Result<u8, Error> {
+    let mut marks = CallMarks::new();
+    let mut from = 0usize;
+    while let Some(part) = s.get(from..).filter(|p| !p.is_empty()) {
+        budget.poll()?;
+        let part = part.get(..chunk_len(1)).unwrap_or(part);
+        for (k, &c) in part.iter().enumerate() {
+            marks.see(s, from.saturating_add(k), c);
+        }
+        from = from.saturating_add(part.len());
+    }
+    Ok(marks.calls)
 }
 
 fn invalid(pos: usize) -> Error {
@@ -119,6 +278,11 @@ fn invalid(pos: usize) -> Error {
 }
 
 impl<'a, 'b> Lexer<'a, 'b> {
+    /// ここまでに読んだ属性の値が呼んだ CSS の関数の印（入力に書いたままの値。参照を解いた値は見ない）。
+    pub(crate) fn calls(&self) -> u8 {
+        self.calls
+    }
+
     /// `b` の `start` から読む（`start` は BOM のあと）。
     pub(crate) fn new(b: &'a [u8], start: usize, budget: &'b Budget<'b>) -> Lexer<'a, 'b> {
         Lexer {
@@ -128,6 +292,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
             budget,
             phase: Phase::Prolog { doctype: false },
             depth: 0,
+            calls: 0,
         }
     }
 
@@ -531,10 +696,15 @@ impl<'a, 'b> Lexer<'a, 'b> {
                 }
                 let vs = q.saturating_add(1);
                 let mut k = vs;
+                // 値の中の関数の名前（読んでいるバイトを見るだけなので、手間は増えない）
+                let mut marks = CallMarks::new();
                 loop {
                     let Some(c) = self.at(k)? else { return Err(invalid(q)) };
                     if c == quote {
                         break;
+                    }
+                    if c == b'(' || c == b'\\' {
+                        marks.see(self.b.get(vs..).unwrap_or(&[]), k.saturating_sub(vs), c);
                     }
                     if c == b'<' {
                         return Err(invalid(k));
@@ -545,6 +715,7 @@ impl<'a, 'b> Lexer<'a, 'b> {
                     }
                     k = k.saturating_add(n);
                 }
+                self.calls |= marks.calls;
                 self.i = k.saturating_add(1);
                 // 次の属性の前の空白（属性と属性の間に空白がないのは誤り）
                 if let Some(c) = self.at(self.i)?

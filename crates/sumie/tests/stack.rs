@@ -115,6 +115,29 @@ fn parse_small(src: String, limits: Limits) -> Stages {
     })
 }
 
+/// `var()` の鎖・輪・代わりの値の入れ子と、`use` の写しの入れ子が 10 万段でも、展開は再帰しない。
+#[test]
+fn var_chains_on_a_small_stack() {
+    let n = 100_000;
+    let svg = |body: String| format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">{body}</svg>");
+    let rect = |fill: String| format!("<rect width=\"4\" height=\"4\" style=\"fill:{fill}\"/>");
+    let names = |first: &str| {
+        let mut s = format!("--a0:{first};");
+        (1..n).for_each(|i| s.push_str(&format!("--a{i}:var(--a{});", i - 1)));
+        s
+    };
+    let last = format!("var(--a{})", n - 1);
+    let chain = svg(format!("<g style=\"{}\">{}</g>", names("red"), rect(last.clone())));
+    let ring = svg(format!("<g style=\"{}\">{}</g>", names(&last), rect(last)));
+    let nested = svg(rect(format!("{}red{}", "var(--x,".repeat(n), ")".repeat(n))));
+    let mut uses = String::from("<defs><rect id=\"u0\" width=\"4\" height=\"4\" fill=\"var(--c)\"/>");
+    (1..n).for_each(|i| uses.push_str(&format!("<g id=\"u{i}\"><use href=\"#u{}\"/></g>", i - 1)));
+    uses.push_str(&format!("</defs><use href=\"#u{}\" style=\"--c:red\"/>", n - 1));
+    for src in [chain, ring, nested, svg(uses)] {
+        assert_eq!(parse_small(src, Limits::DEFAULT), (Ok(()), Ok(()), Some(Ok(()))));
+    }
+}
+
 /// 参照の鎖（use・pattern の href・gradient の href・受け継ぐ塗り）が 10 万段でも、輪を探す・展開の数を数える歩きは
 /// 再帰しない。
 #[test]

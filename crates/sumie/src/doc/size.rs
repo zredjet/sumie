@@ -10,7 +10,8 @@
 
 use crate::budget::Budget;
 use crate::error::{Error, Invalid, InvalidReason};
-use crate::values::{Length, Unit, Values, view_box};
+use crate::values::{Length, MathAt, Unit, Values, view_box};
+use crate::xml::lex::Span;
 use crate::xml::{self, KIND_ELEMENT, NS_NONE, NS_SVG, XmlDoc};
 
 /// ユーザー単位の大きさ。
@@ -59,15 +60,63 @@ impl SizeRule {
     }
 }
 
+/// 根の幅と高さの、`var()` を展開した値（`var()` でないか書き方の壊れた属性は None：属性の値を読む）。
+pub(crate) type VarSides = [Option<Dim>; 2];
+
 /// 幅か高さの属性：絶対の大きさ、割合、なしか壊れた値。
-enum Dim {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Dim {
     Abs(f64),
     Pct(f64),
     No,
 }
 
-/// 文書の大きさを決める。`font_size` は em・ex などを解く文字の大きさ（px）。
-pub(crate) fn size_rule(doc: &XmlDoc, input: &[u8], font_size: f64, budget: &Budget<'_>) -> Result<SizeRule, Error> {
+/// `var()` を展開した幅か高さ `v`（使うときに壊れた値なら None。根の文字の大きさは `font_size`）。直に書いた値と同じに決め、壊れた値・
+/// 読めない値・負の値は書いていないのと同じ。Chrome 159 は、大きさを渡さない `<img>` では 0 にする形があるが、大きさを渡せばどれも描く。
+pub(crate) fn var_side(v: Option<&[u8]>, font_size: f64, budget: &Budget<'_>) -> Result<Dim, Error> {
+    let Some(v) = v else { return Ok(Dim::No) };
+    Ok(match read_side(v, Span::new(0, v.len()), font_size, budget)? {
+        Dim::Abs(x) | Dim::Pct(x) if x < 0.0 => Dim::No,
+        d => d,
+    })
+}
+
+/// 幅か高さの値 `s` の `range` を読む（書き方の壊れた値は [`Dim::No`]）。数学の関数は、割合だけの式なら割合、ほかは割合と vw などを
+/// 0 とみて px の部分だけにする（Chrome は、自分の幅を割合の基準にして回しながら決めるので、頁で値が変わる。始まりの値は 0）。
+fn read_side(s: &[u8], range: Span, font_size: f64, budget: &Budget<'_>) -> Result<Dim, Error> {
+    let unit_px = |v: f64, unit: Unit| match side(&Length::new(v, unit), font_size) {
+        Dim::Abs(x) => Some(x),
+        _ => unit.viewport().then_some(0.0),
+    };
+    let math_at = MathAt { px: &unit_px, basis: Some(0.0), numbers: true };
+    let mut v = Values::new(s, range, budget_ref(budget)).with_math(math_at);
+    let l = v.length(true)?;
+    if !v.at_end()? {
+        return Ok(Dim::No);
+    }
+    Ok(l.map_or(Dim::No, |l| side(&l, font_size)))
+}
+
+/// 幅か高さの長さ（px）。em・ex などは `font_size` で解く。
+fn side(l: &Length, font_size: f64) -> Dim {
+    let px = match l.unit {
+        Unit::Percent => return Dim::Pct(l.value),
+        Unit::Em | Unit::Rem | Unit::Ic => Some(l.value * font_size),
+        Unit::Ex | Unit::Ch => Some(l.value * font_size * 0.5),
+        Unit::Cap => Some(l.value * font_size * 0.7),
+        _ => l.absolute_px(),
+    };
+    px.filter(|x| x.is_finite()).map_or(Dim::No, Dim::Abs)
+}
+
+/// 文書の大きさを決める。`font_size` は em・ex などを解く文字の大きさ（px）、`vars` は `var()` を展開した幅と高さ。
+pub(crate) fn size_rule(
+    doc: &XmlDoc,
+    input: &[u8],
+    font_size: f64,
+    vars: VarSides,
+    budget: &Budget<'_>,
+) -> Result<SizeRule, Error> {
     let budget = budget_ref(budget);
     let Some(root) = doc.nodes.as_slice().first().filter(|n| n.kind == KIND_ELEMENT) else {
         return Ok(SizeRule::Content(CONTENT_SIZED_VIEWPORT, false));
@@ -75,26 +124,17 @@ pub(crate) fn size_rule(doc: &XmlDoc, input: &[u8], font_size: f64, budget: &Bud
     if root.ns != NS_SVG || root.local.of(input) != b"svg" {
         return Ok(SizeRule::Content(CONTENT_SIZED_VIEWPORT, false));
     }
-    let len = |name: &[u8]| -> Result<Dim, Error> {
+    let len = |name: &[u8], var: Option<Dim>| -> Result<Dim, Error> {
+        if let Some(d) = var {
+            return Ok(d);
+        }
         let Some(a) = doc.find_attr(input, root, NS_NONE, name, budget)? else { return Ok(Dim::No) };
         let (buf, span) = attr_buf(doc, input, a);
-        let mut v = Values::new(buf, span, budget);
-        let l: Option<Length> = v.length(true)?;
-        if !v.at_end()? {
-            return Ok(Dim::No);
-        }
-        let Some(l) = l else { return Ok(Dim::No) };
-        let px = match l.unit {
-            Unit::Percent => return Ok(Dim::Pct(l.value)),
-            Unit::Em | Unit::Rem | Unit::Ic => Some(l.value * font_size),
-            Unit::Ex | Unit::Ch => Some(l.value * font_size * 0.5),
-            Unit::Cap => Some(l.value * font_size * 0.7),
-            _ => l.absolute_px(),
-        };
-        Ok(px.filter(|x| x.is_finite()).map_or(Dim::No, Dim::Abs))
+        read_side(buf, span, font_size, budget)
     };
-    let w = len(b"width")?;
-    let h = len(b"height")?;
+    let [var_w, var_h] = vars;
+    let w = len(b"width", var_w)?;
+    let h = len(b"height", var_h)?;
     let mut zero_vb = false;
     let vb = match doc.find_attr(input, root, NS_NONE, b"viewBox", budget)? {
         Some(a) => {
@@ -158,7 +198,7 @@ pub(crate) fn to_pixels(size: Size, scale: f64) -> Result<PixelSize, Error> {
 }
 
 /// 属性の値の置き場と範囲。
-fn attr_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], a: &xml::Attr) -> (&'a [u8], crate::xml::lex::Span) {
+fn attr_buf<'a>(doc: &'a XmlDoc, input: &'a [u8], a: &xml::Attr) -> (&'a [u8], Span) {
     if a.flags & xml::FLAG_IN_STORE != 0 { (doc.store.as_slice(), a.value) } else { (input, a.value) }
 }
 

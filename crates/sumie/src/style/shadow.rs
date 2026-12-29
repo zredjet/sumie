@@ -70,6 +70,8 @@ pub(crate) struct Shadow {
     pub(crate) index: Frozen<u32>,
     /// use ごとの中身の影の根（文脈・use の節の順）
     pub(crate) uses: Frozen<UseRoot>,
+    /// カスタムプロパティの値ごとの写し（`style::subst::copies`）があるか：同じ値の指定が、写しの数だけ並ぶ
+    pub(crate) copied: bool,
 }
 
 impl Shadow {
@@ -81,6 +83,7 @@ impl Shadow {
             specs: MVec::new(budget).freeze(),
             index: MVec::new(budget).freeze(),
             uses: MVec::new(budget).freeze(),
+            copied: false,
         }
     }
 
@@ -123,6 +126,14 @@ impl Shadow {
         self.at(root, node).and_then(|at| self.index.as_slice().get(at)).is_some_and(|x| x & ABSENT != 0)
     }
 
+    /// 節を含む影の根 1 つを見る手間を払う（回る前に呼ぶ）。払うのは写しのある文書だけで、ほかの文書の見積もりには入れて
+    /// いない。1 つの節を含む根は深さの上限（1,024）まであるので、払わない分だけ中止の印を早く見る。
+    pub(crate) fn pay_context(&self, budget: &Budget<'_>) -> Result<(), Error> {
+        let paid = if self.copied { cost::OP_STEP } else { 0 };
+        budget.spend(paid)?;
+        budget.unpaid(cost::CONTEXT_LOOK.saturating_sub(paid))
+    }
+
     /// 影の根 `root` の中の節 `node` の、`index` の中の位置。
     fn at(&self, root: u32, node: u32) -> Option<usize> {
         let r = self.roots.as_slice().get(root as usize)?;
@@ -145,7 +156,8 @@ impl<'b> Sweep<'b> {
         Sweep { active: MVec::new(budget), next: 0 }
     }
 
-    /// 節 `i` に進む（節は文書の順に、飛ばさずに渡す）。出た根と入った根ごとに払う。
+    /// 節 `i` に進む（節は文書の順に、飛ばさずに渡す）。出た根と入った根ごとに払う。[`Sweep::active`] を回る輪は、根ごとに
+    /// [`Shadow::pay_context`] で払う。
     pub(crate) fn advance(&mut self, shadow: &Shadow, i: u32) -> Result<(), Error> {
         let roots = shadow.roots.as_slice();
         let budget = self.active.budget();

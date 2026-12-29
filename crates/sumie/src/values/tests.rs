@@ -94,6 +94,90 @@ fn lengths_and_angles() {
     assert!(Unit::Vb.viewport() && Unit::Vw.viewport() && !Unit::Em.viewport());
 }
 
+/// 数学の関数は、文脈を渡した口だけが読む。読めなければ位置を戻す。
+#[test]
+fn math_needs_a_place() {
+    let px = |v: f64, u: Unit| if u.viewport() { None } else { Some(v * 10.0) };
+    fn put<T>(
+        s: &str,
+        math_at: MathAt<'_>,
+        f: impl FnOnce(&mut Values<'_, '_>) -> Result<Option<T>, Error>,
+    ) -> Option<T> {
+        with(s, |v| {
+            let mut w = Values::new(s.as_bytes(), Span::new(0, s.len()), v.budget()).with_math(math_at);
+            let r = f(&mut w)?;
+            let done = w.at_end()?;
+            while !v.at_end()? {
+                v.next()?;
+            }
+            Ok(r.filter(|_| done))
+        })
+    }
+    let at = |basis: Option<f64>, numbers: bool| MathAt { px: &px, basis, numbers };
+    let len = |s: &str, basis: Option<f64>| put(s, at(basis, false), |v| v.length(false));
+    // 文脈がなければ、いまのとおり読まない
+    for s in ["calc(1px)", "min(1px,2px)"] {
+        assert_eq!(with(s, |v| v.length(true)), None);
+        assert_eq!(with(s, |v| v.number()), None);
+        assert_eq!(with(s, |v| v.angle(true)), None);
+        assert_eq!(with(s, |v| v.quantity()), None);
+    }
+    assert_eq!(len("calc(1px + 1em)", None), Some(Length::new(11.0, Unit::Px)));
+    assert_eq!(len("calc(1px + 1vw)", None), None);
+    // 割合だけの式は割合のまま、混ざった式は基準で px に
+    assert_eq!(len("calc(10% * 2)", None), Some(Length::new(20.0, Unit::Percent)));
+    assert_eq!(len("min(10%,5%)", None), Some(Length::new(5.0, Unit::Percent)));
+    for s in ["calc(10% + 1px)", "calc(10% - 0px)", "min(10%,1px)"] {
+        assert_eq!(len(s, None), None, "{s}");
+    }
+    assert_eq!(len("calc(10% + 1px)", Some(200.0)), Some(Length::new(21.0, Unit::Px)));
+    assert_eq!(len("calc(10% - 0px)", Some(200.0)), Some(Length::new(20.0, Unit::Px)));
+    assert_eq!(len("max(10%,1px)", Some(200.0)), Some(Length::new(20.0, Unit::Px)));
+    // 単位のない数の答えは、許した所だけ
+    assert_eq!(len("calc(0)", None), None);
+    assert_eq!(put("calc(3*2)", at(None, true), |v| v.length(false)), Some(Length::new(6.0, Unit::None)));
+    assert_eq!(put("calc(20%/1px)", at(None, true), |v| v.length(false)), None);
+    assert_eq!(put("calc(20%/1px)", at(Some(50.0), true), |v| v.length(false)), Some(Length::new(10.0, Unit::None)));
+    // 数と角度（単位のない 0 の答えは角度でない）
+    let any = at(None, false);
+    assert_eq!(put("calc(1em/2px)", any, |v| v.number()), Some(5.0));
+    assert_eq!(put("calc(1px)", any, |v| v.number()), None);
+    assert_eq!(put("calc(50%)", any, |v| v.number()), None);
+    assert_eq!(put("calc(1turn/4)", any, |v| v.angle(false)), Some(90.0));
+    assert_eq!(put("calc(0)", any, |v| v.angle(true)), None);
+    assert_eq!(put("calc(1deg)", any, |v| v.angle_dim()), Some(1.0));
+    // 型を決めずに読む
+    let any = |s: &str| put(s, any, |v| v.quantity());
+    assert_eq!(any("5"), Some(Quantity::Number(5.0)));
+    assert_eq!(any("calc(5)"), Some(Quantity::Number(5.0)));
+    assert_eq!(any("5em"), Some(Quantity::Length(Length::new(5.0, Unit::Em))));
+    assert_eq!(any("calc(5em)"), Some(Quantity::Length(Length::new(50.0, Unit::Px))));
+    assert_eq!(any("5deg"), Some(Quantity::Angle(5.0)));
+    assert_eq!(any("calc(5deg)"), Some(Quantity::Angle(5.0)));
+    assert_eq!((any("calc(5s)"), any("5s"), any("a")), (None, None, None));
+    // 範囲の外：直に書けば読めず、計算の答えは端に切る
+    let floor = |s: &str| {
+        put(s, at(None, true), |v| {
+            let l = v.length(true)?;
+            Ok(l.and_then(|l| v.not_negative(l)))
+        })
+    };
+    assert_eq!((floor("-3px"), floor("3px")), (None, Some(Length::new(3.0, Unit::Px))));
+    assert_eq!(floor("calc(-3px)"), Some(Length::new(0.0, Unit::Px)));
+    // 読めなかったら、関数の前に戻る（ほかの読み方を試せる）
+    let after = put("calc(1px) a", at(None, false), |v| {
+        let none = v.number()?;
+        let t = v.peek()?;
+        assert!(none.is_none() && t.kind == Kind::Function);
+        let l = v.length(false)?;
+        Ok(l.filter(|_| v.eat_ident(b"a").is_ok_and(|x| x)))
+    });
+    assert_eq!(after, Some(Length::new(1.0, Unit::Px)));
+    // 形だけの文脈
+    let shape = |s: &str, viewport: bool| put(s, MathAt::shape(viewport, false), |v| v.length(false)).is_some();
+    assert!(shape("calc(1vw + 5%)", true) && !shape("calc(1vw + 5%)", false) && shape("calc(1em + 5%)", false));
+}
+
 /// 色の関数：角度は色相だけに書ける。名前と 16 進の escape は解く（Chrome と同じ）。
 #[test]
 fn color_angles_and_escapes() {

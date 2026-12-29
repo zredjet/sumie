@@ -125,6 +125,11 @@ where
         self.data.counted_bytes().saturating_add(self.spans.counted_bytes()).saturating_add(self.forks.counted_bytes())
     }
 
+    /// 番号を付けた鍵の数。
+    pub(crate) fn len(&self) -> usize {
+        self.spans.len()
+    }
+
     fn fork(&self, at: u32) -> Option<&Fork> {
         usize::try_from(at).ok().and_then(|k| self.forks.get(k))
     }

@@ -3,11 +3,12 @@
 
 use crate::budget::Budget;
 use crate::cost;
-use crate::css::lex::{Kind as Tk, Lexer, ident_is};
+use crate::css::lex::{Kind as Tk, Lexer, Token, dashed, ident_is};
 use crate::error::Error;
+use crate::mem::MVec;
 use crate::style::props::{BoxRule, Kind};
 use crate::style::text;
-use crate::values::{self, Unit, Values};
+use crate::values::{self, MathAt, Quantity, Unit, Values};
 use crate::xml::lex::Span;
 
 /// CSS の全体の言葉（どのプロパティにも書ける）。
@@ -52,8 +53,27 @@ pub(crate) struct Ctx {
     pub(crate) attr: bool,
     /// 単位のない長さを受けるか（属性はどれも受ける。CSS では SVG のプロパティだけ。ADR-74）
     pub(crate) unitless: bool,
+    /// 数学の関数の答えの単位のない数を長さとして受けるか（SVG のプロパティとプレゼンテーション属性。`style` 属性の
+    /// `font-size:calc(9)` は、直に書いた `font-size:9` と違って壊れた値。Chrome と同じ）
+    pub(crate) numbers: bool,
     /// 表示の領域で決まる単位（vw など）を受けるか（文書の大きさが決まるとき）
     pub(crate) viewport: bool,
+}
+
+/// 値を読む口（数学の関数は形と型だけを確かめる）。
+fn shaped<'s, 'b>(s: &'s [u8], range: Span, cx: Ctx, budget: &'b Budget<'b>) -> Values<'s, 'b> {
+    Values::new(s, range, budget).with_math(MathAt::shape(cx.viewport, cx.numbers))
+}
+
+/// 0 以上の長さか割合。
+fn len_from_zero(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    Ok(len_of(v, cx)?.is_some_and(|l| v.not_negative(l).is_some()))
+}
+
+/// 部品の範囲：数学の関数なら、読み終えた所まで（ほかは字句 1 つ）。
+fn part_span(v: &mut Values<'_, '_>, t: &crate::css::lex::Token) -> Result<Span, Error> {
+    let end = if t.kind == Tk::Function { v.peek()?.span.start } else { t.span.end };
+    Ok(Span { start: t.span.start, end })
 }
 
 /// 長さか割合（単位のない数は `cx.unitless` のとき。表示の領域の単位は `cx.viewport` のとき）。
@@ -90,11 +110,15 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         Kind::Transform if cx.attr => return Ok(Check::of(values::transform_attr(s, range, budget)?.is_some())),
         Kind::Transform => return Ok(Check::of(values::transform_css_valid(s, range, cx.viewport, budget)?)),
         Kind::Translate => {
-            let ok = values::translate_prop(s, range, cx.viewport, &mut |_, _| Some(0.0), budget)?.is_some();
+            let ok = values::translate_prop(s, range, cx.viewport, &|_, _| Some(0.0), budget)?.is_some();
             return Ok(Check::of(ok));
         }
-        Kind::Rotate => return Ok(Check::of(values::rotate_prop(s, range, budget)?.is_some())),
-        Kind::Scale => return Ok(Check::of(values::scale_prop(s, range, budget)?.is_some())),
+        Kind::Rotate => {
+            return Ok(Check::of(values::rotate_prop(s, range, MathAt::shape(cx.viewport, false), budget)?.is_some()));
+        }
+        Kind::Scale => {
+            return Ok(Check::of(values::scale_prop(s, range, MathAt::shape(cx.viewport, false), budget)?.is_some()));
+        }
         // `d` 属性はパスの書き方（SVG 2 では壊れた所までを描くので、形はパスを作る段で確かめる）
         Kind::Path if cx.attr => return Ok(Check::Sure),
         Kind::Font => return Ok(Check::of(font_parts(s, range, cx, budget)?.is_some())),
@@ -132,7 +156,9 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         // filter の url と関数の並び（関数の引数も確かめる。M4 の単位 B）
         Kind::Filter => {
             let fcx = values::filter::FilterCx { attr: cx.attr, viewport: cx.viewport };
-            return Ok(Check::of(values::filter::filter_list(s, range, fcx, budget, &mut |_| Ok(()))?.is_some()));
+            let math_at = MathAt::shape(cx.viewport, false);
+            let n = values::filter::filter_list(s, range, fcx, math_at, budget, &mut |_| Ok(()))?;
+            return Ok(Check::of(n.is_some()));
         }
         Kind::CssBox(rule) => {
             return Ok(match css_box(rule, s, range, cx, budget)? {
@@ -150,75 +176,47 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
         }
         _ => {}
     }
-    let mut v = Values::new(s, range, budget);
+    // 破線は CSS でも単位のない数を受ける（SVG 2）
+    let cx = if kind == Kind::Dasharray { Ctx { unitless: true, numbers: true, ..cx } } else { cx };
+    let mut v = shaped(s, range, cx, budget);
     if v.at_end()? {
         return Ok(Check::Bad);
     }
     let ok = match kind {
         Kind::Paint => v.paint()?.is_some(),
         Kind::Color => v.color()?.is_some(),
-        Kind::Opacity => {
-            let t = v.next()?;
-            t.finite && matches!(t.kind, Tk::Number | Tk::Percentage)
-        }
+        Kind::Opacity => v.ratio()?.is_some(),
         Kind::Length => len_of(&mut v, cx)?.is_some(),
-        Kind::LengthNonNeg => len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0),
-        Kind::LengthAuto => v.eat_ident(b"auto")? || len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0),
+        Kind::LengthNonNeg => len_from_zero(&mut v, cx)?,
+        Kind::LengthAuto => v.eat_ident(b"auto")? || len_from_zero(&mut v, cx)?,
         Kind::SizeAuto => {
             v.eat_ident(b"auto")?
                 || (!cx.attr && eat_any(&mut v, crate::style::props::SIZE_KEYWORDS)?)
-                || (!cx.attr && size_function(&mut v, cx)?)
-                || len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0)
+                || (!cx.attr && calc_size(&mut v)?.is_some())
+                || (!cx.attr && size_function(&mut v)?)
+                || len_from_zero(&mut v, cx)?
         }
         // 負だけが壊れた値（0 以上 1 未満は継ぎ目がいつも bevel になる。SVG 2・Chrome と同じ）
-        Kind::MiterLimit => v.number()?.is_some_and(|n| n >= 0.0),
+        Kind::MiterLimit => v.number()?.is_some_and(|n| v.at_least(n, 0.0).is_some()),
         Kind::Keywords(list) => {
             let t = v.next()?;
             t.kind == Tk::Ident && list.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
         }
         Kind::UrlOrNone => v.eat_ident(b"none")? || url(&mut v)?,
-        Kind::Dasharray => {
-            if v.eat_ident(b"none")? {
-                true
-            } else {
-                // 数も書ける（SVG 2）
-                let cx = Ctx { unitless: true, ..cx };
-                let mut ok = true;
-                let mut any = false;
-                while !v.at_end()? {
-                    budget.spend(crate::cost::OP_STEP)?;
-                    match len_of(&mut v, cx)? {
-                        Some(l) if l.value >= 0.0 => any = true,
-                        _ => {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if v.peek()?.kind == Tk::Comma {
-                        v.next()?;
-                        if v.at_end()? {
-                            ok = false;
-                            break;
-                        }
-                    }
-                }
-                ok && any
-            }
-        }
+        Kind::Dasharray => dash_form(&mut v, cx)?,
         Kind::FontFamily => font_family(&mut v, budget)?,
         Kind::FontSize => font_size(&mut v, cx)?,
         Kind::FontWeight => font_weight(&mut v)?,
         Kind::LineHeight => line_height(&mut v, cx)?,
         Kind::FontStyle => font_style(&mut v)?,
         Kind::FontStretch => {
-            let t = v.next()?;
-            match t.kind {
-                Tk::Ident => {
-                    ident_is(s, t.inner, t.escaped, b"normal")
-                        || crate::style::props::FONT_STRETCH.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
-                }
-                Tk::Percentage => t.finite && t.value >= 0.0,
-                _ => false,
+            let t = v.peek()?;
+            if t.kind == Tk::Ident {
+                v.next()?;
+                ident_is(s, t.inner, t.escaped, b"normal")
+                    || crate::style::props::FONT_STRETCH.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+            } else {
+                v.percent()?.is_some_and(|p| v.at_least(p, 0.0).is_some())
             }
         }
         Kind::Display => display(&mut v, budget)?,
@@ -273,49 +271,7 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
                 ok && any
             }
         }
-        Kind::ClipPath => {
-            if v.eat_ident(b"none")? {
-                true
-            } else {
-                // `shape()`（CSS Shapes 2）も受ける（まだ描かないので NotYet。単位 3 の 4 回目のレビュー）
-                const FNS: &[&[u8]] =
-                    &[b"inset", b"circle", b"ellipse", b"polygon", b"path", b"rect", b"xywh", b"shape"];
-                const BOXES: &[&[u8]] = &[
-                    b"fill-box",
-                    b"stroke-box",
-                    b"view-box",
-                    b"margin-box",
-                    b"border-box",
-                    b"padding-box",
-                    b"content-box",
-                ];
-                if url(&mut v)? {
-                    true
-                } else {
-                    // 形の関数と箱の言葉を、それぞれ高々 1 つ（順は問わない）
-                    let (mut shape, mut boxed) = (0u32, 0u32);
-                    let mut ok = true;
-                    while !v.at_end()? {
-                        let t = v.next()?;
-                        match t.kind {
-                            Tk::Function if FNS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) => {
-                                shape = shape.saturating_add(1);
-                                ok &= skip_args(&mut v, cx)?;
-                            }
-                            Tk::Ident if BOXES.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) => {
-                                boxed = boxed.saturating_add(1);
-                            }
-                            _ => ok = false,
-                        }
-                        if !ok || shape > 1 || boxed > 1 {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    ok && shape.saturating_add(boxed) > 0
-                }
-            }
-        }
+        Kind::ClipPath => clip_path_form(&mut v, cx)?,
         Kind::Path => {
             // CSS の `d` は `none` か `path("…")`。文字列は最後までパスとして読めなければ壊れた値（Chrome と同じ。属性の `d`
             // と違い、誤りの前までを描かない。単位 3 の 9 回目のレビュー）
@@ -377,6 +333,67 @@ pub(crate) fn check(kind: Kind, s: &[u8], range: Span, cx: Ctx, budget: &Budget<
     Ok(Check::Sure)
 }
 
+/// `stroke-dasharray` の `none` か、負でない長さと割合の並び（数も書ける。SVG 2）。
+#[inline(never)]
+fn dash_form(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    if v.eat_ident(b"none")? {
+        return Ok(true);
+    }
+    let mut any = false;
+    while !v.at_end()? {
+        v.budget().spend(crate::cost::OP_STEP)?;
+        if !len_from_zero(v, cx)? {
+            return Ok(false);
+        }
+        any = true;
+        if v.peek()?.kind == Tk::Comma {
+            v.next()?;
+            if v.at_end()? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(any)
+}
+
+/// `clip-path` の `none`・url か、形の関数と箱の言葉（それぞれ高々 1 つ）。
+#[inline(never)]
+fn clip_path_form(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+    Ok(if v.eat_ident(b"none")? {
+        true
+    } else {
+        // `shape()`（CSS Shapes 2）も受ける（まだ描かないので NotYet。単位 3 の 4 回目のレビュー）
+        const FNS: &[&[u8]] = &[b"inset", b"circle", b"ellipse", b"polygon", b"path", b"rect", b"xywh", b"shape"];
+        const BOXES: &[&[u8]] =
+            &[b"fill-box", b"stroke-box", b"view-box", b"margin-box", b"border-box", b"padding-box", b"content-box"];
+        if url(v)? {
+            true
+        } else {
+            // 形の関数と箱の言葉を、それぞれ高々 1 つ（順は問わない）
+            let (mut shape, mut boxed) = (0u32, 0u32);
+            let mut ok = true;
+            while !v.at_end()? {
+                let t = v.next()?;
+                match t.kind {
+                    Tk::Function if FNS.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)) => {
+                        shape = shape.saturating_add(1);
+                        ok &= skip_args(v, cx)?;
+                    }
+                    Tk::Ident if BOXES.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)) => {
+                        boxed = boxed.saturating_add(1);
+                    }
+                    _ => ok = false,
+                }
+                if !ok || shape > 1 || boxed > 1 {
+                    ok = false;
+                    break;
+                }
+            }
+            ok && shape.saturating_add(boxed) > 0
+        }
+    })
+}
+
 /// CSS の `path("…")` の文字列（`a`）がパスのデータとして最後まで読めるか（escape を解いて読む。命令と座標は書かない）。
 fn css_path_ok(s: &[u8], a: crate::css::lex::Token, budget: &Budget<'_>) -> Result<bool, Error> {
     let budget = budget_ref(budget);
@@ -396,7 +413,7 @@ fn css_path_ok(s: &[u8], a: crate::css::lex::Token, budget: &Budget<'_>) -> Resu
     Ok(matches!(r, values::path::Parsed::Complete))
 }
 
-/// sumie が読まないので壊れた値にした形か（関数（calc・var・env・attr・読まない色の関数・3 次元の変形など）か、長さとして
+/// sumie が読まないので壊れた値にした形か（関数（var・env・attr・読まない色の関数・3 次元の変形など）か、長さとして
 /// 読まない単位（dvw・cqw など）の次元、システムの色と `-webkit-` の言葉（ADR-66 (4)）、有限でない数（ADR-32。度に直すと
 /// 有限でない角度（`1e308turn`）も。Chrome は頭打ちにして受ける）を含む）。
 /// `@supports` では偽でなく分からない（Chrome は受けうる。ADR-106 (4)(b)。単位 3 の 9・10 回目のレビュー）。字句ごとに払う。
@@ -405,11 +422,18 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
         &[b"deg", b"grad", b"rad", b"turn", b"s", b"ms", b"hz", b"khz", b"dpi", b"dpcm", b"dppx", b"x", b"fr"];
     let budget = budget_ref(budget);
     let mut lex = Lexer::over(s, range, budget);
+    // 数学の関数があったか・要素の文脈に依る計算を読まない所（色の成分・`font-variation-settings` など）か
+    let (mut math, mut fixed) = (false, false);
     loop {
         budget.spend(cost::OP_STEP)?;
         let t = lex.next()?;
+        let math_call = is_math_call(s, &t);
+        math |= math_call;
+        fixed |= t.kind == Tk::Str || (t.kind == Tk::Function && named(s, &t, &[b"rgb", b"rgba", b"hsl", b"hsla"]));
         match t.kind {
             Tk::Eof => return Ok(false),
+            // 数学の関数は読み切る（中の `sibling-index()` のような知らない関数は、ここで続けて見る）
+            Tk::Function if math_call => {}
             Tk::Number | Tk::Percentage | Tk::Dimension if !t.finite => return Ok(true),
             Tk::Ident
                 if SYSTEM_COLORS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
@@ -418,7 +442,7 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
                 return Ok(true);
             }
             // url()・path()（CSS の d の文字列は最後まで読む）・filter の関数（M4 の単位 B から引数を確かめる。引数の中の関数は
-            // この走査が見る）のほかの関数は、sumie が読み切らない形がある（calc-size()・anchor-size() の式・色の関数の `from` なども）
+            // この走査が見る）のほかの関数は、sumie が読み切らない形がある（anchor-size() の式・色の関数の `from` なども）
             Tk::Function
                 if !ident_is(s, t.inner, t.escaped, b"url")
                     && !ident_is(s, t.inner, t.escaped, b"path")
@@ -428,7 +452,11 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
             }
             Tk::Dimension => {
                 let mut v = Values::new(s, t.span, budget);
-                if v.length(false)?.is_none() && !OTHER_UNITS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) {
+                let l = v.length(false)?;
+                if math && fixed && l.is_some_and(|l| l.absolute_px().is_none()) {
+                    return Ok(true);
+                }
+                if l.is_none() && !OTHER_UNITS.iter().any(|w| ident_is(s, t.inner, t.escaped, w)) {
                     return Ok(true);
                 }
                 let angle =
@@ -440,6 +468,252 @@ pub(crate) fn unread(s: &[u8], range: Span, budget: &Budget<'_>) -> Result<bool,
             _ => {}
         }
     }
+}
+
+/// 展開したあとの壊れた値の見分け（[`late`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Late {
+    /// sumie が読まない部分がない（本当に壊れた値）
+    No,
+    /// 読まない部分を、同じ型の読める値に置き換えた写しを作った。写しが正しい値なら、sumie が読まないだけの値
+    Swapped,
+    /// 何にでも展開される関数がある（Chrome は使うときまで形を確かめない）
+    Any,
+}
+
+/// 値 `s` の `range` の中の、sumie が読まない部分（Chrome 159 の `CSS.supports` がどれかのプロパティで受けるもの）を、同じ型の読める値に
+/// 置き換えて `out` に書く。関数の引数は確かめない。`viewport` は表示の領域で決まる単位を読めるか。
+pub(crate) fn late(
+    kind: Option<Kind>,
+    s: &[u8],
+    range: Span,
+    viewport: bool,
+    out: &mut MVec<'_, u8>,
+    budget: &Budget<'_>,
+) -> Result<Late, Error> {
+    let budget = budget_ref(budget);
+    let mut lex = Lexer::over(s, range, budget);
+    out.clear();
+    let mut from = range.start;
+    let mut swapped = false;
+    let mut math = false;
+    loop {
+        budget.spend(cost::OP_STEP)?;
+        let t = lex.next()?;
+        let mut end = t.span.end;
+        let word = match t.kind {
+            Tk::Eof => break,
+            Tk::Function if is_math_call(s, &t) => {
+                math = true;
+                None
+            }
+            Tk::Function => match late_call(kind, s, &t, math, &mut lex, &mut end)? {
+                Call::Any => return Ok(Late::Any),
+                Call::Late(w) => Some(w),
+                Call::Read => None,
+            },
+            Tk::Ident => late_word(kind, s, &t),
+            // 太さは 1000 まで
+            Tk::Number if !t.finite && kind != Some(Kind::FontWeight) => Some(NUMBER),
+            Tk::Percentage if !t.finite => Some(PERCENT),
+            Tk::Dimension => late_unit(s, &t, viewport, math, budget)?,
+            _ => None,
+        };
+        let Some(w) = word else { continue };
+        out.append_slice(Span { start: from, end: t.span.start }.of(s))?;
+        if matches!(t.kind, Tk::Number | Tk::Percentage | Tk::Dimension) && s.get(t.span.start as usize) == Some(&b'-')
+        {
+            out.push(b'-')?;
+        }
+        out.append_slice(w)?;
+        from = end;
+        swapped = true;
+    }
+    if !swapped {
+        return Ok(Late::No);
+    }
+    out.append_slice(Span { start: from, end: range.end }.of(s))?;
+    Ok(Late::Swapped)
+}
+
+/// [`late`] が置き換える値。
+const COLOR: &[u8] = b"red";
+const NUMBER: &[u8] = b"1";
+const PERCENT: &[u8] = b"1%";
+const LENGTH: &[u8] = b"1px";
+const ANGLE: &[u8] = b"1deg";
+/// どのプロパティでも壊れた値
+const BROKEN: &[u8] = b"!";
+
+/// 関数の見分け。
+enum Call {
+    /// 読む関数か、Chrome も読まない関数（どちらもそのままにする）
+    Read,
+    /// 読まない関数と、置き換える値
+    Late(&'static [u8]),
+    /// 何にでも展開される関数
+    Any,
+}
+
+/// 名前 `t` が `list` のどれかか。
+fn named(s: &[u8], t: &Token, list: &[&[u8]]) -> bool {
+    list.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
+}
+
+/// 計算する数学の関数か（`calc-size()` も）。
+fn is_math_call(s: &[u8], t: &Token) -> bool {
+    t.kind == Tk::Function && (named(s, t, &[b"calc-size"]) || values::calc::is_math(s, t))
+}
+
+/// 何にでも展開される関数か（`--` で始まる名前は `@function`）。
+fn is_free_call(s: &[u8], t: &Token) -> bool {
+    named(s, t, &[b"if", b"attr", b"env"]) || dashed(s, t.inner, t.escaped)
+}
+
+/// 関数 `t` の見分け。読まない関数なら `lex` を引数の終わりまで進め、`end` をその位置にする。`math` は数学の関数のあとか（数学の関数は
+/// 計算して読むので、中の読まない部分だけを置き換える）。
+fn late_call(
+    kind: Option<Kind>,
+    s: &[u8],
+    t: &Token,
+    math: bool,
+    lex: &mut Lexer<'_, '_>,
+    end: &mut u32,
+) -> Result<Call, Error> {
+    const COLORS: &[&[u8]] =
+        &[b"color", b"color-mix", b"lab", b"lch", b"oklab", b"oklch", b"hwb", b"light-dark", b"contrast-color"];
+    const TRANSFORMS: &[&[u8]] = &[
+        b"matrix3d",
+        b"translate3d",
+        b"translatez",
+        b"scale3d",
+        b"scalez",
+        b"rotate3d",
+        b"rotatex",
+        b"rotatey",
+        b"rotatez",
+        b"perspective",
+    ];
+    if is_free_call(s, t) {
+        return Ok(Call::Any);
+    }
+    let known = if named(s, t, COLORS) || (named(s, t, &[b"rgb", b"rgba", b"hsl", b"hsla"]) && is_relative(s, *lex)?) {
+        // 書体の名前と紛れない
+        Some(if matches!(kind, Some(Kind::Font | Kind::FontFamily)) { BROKEN } else { COLOR })
+    } else if named(s, t, TRANSFORMS) {
+        Some(b"matrix(1,0,0,1,0,0)".as_slice())
+    } else if named(s, t, &[b"sibling-index", b"sibling-count"]) {
+        Some(NUMBER)
+    } else if named(s, t, &[b"anchor-size"]) {
+        // 大きさの言葉を受けるプロパティだけ
+        let size =
+            matches!(kind, Some(Kind::SizeAuto | Kind::CssBox(BoxRule::Logical | BoxRule::Lengths { auto: true, .. })));
+        Some(match (math, size) {
+            (_, false) => BROKEN,
+            (true, _) => LENGTH,
+            _ => b"auto".as_slice(),
+        })
+    } else if named(s, t, &[b"shape"]) {
+        Some(b"circle()".as_slice())
+    } else if named(s, t, &[b"stylistic", b"styleset", b"character-variant", b"swash", b"ornaments", b"annotation"]) {
+        Some(if kind == Some(Kind::FontVariant) { b"historical-forms".as_slice() } else { BROKEN })
+    } else if named(s, t, &[b"paint"]) {
+        Some(b"linear-gradient(red,red)".as_slice())
+    } else if named(s, t, &[b"random"]) {
+        // 型は引数で決まる
+        None
+    } else {
+        return Ok(Call::Read);
+    };
+    // 長さ > 角度 > 割合 > 数 の順に、引数の中の単位で決める
+    let (mut length, mut angle, mut percent) = (false, false, false);
+    let mut depth = 1u32;
+    while depth > 0 {
+        lex.budget().spend(cost::OP_STEP)?;
+        let u = lex.next()?;
+        *end = u.span.end;
+        match u.kind {
+            Tk::Eof => break,
+            Tk::Function if is_free_call(s, &u) => return Ok(Call::Any),
+            Tk::Function | Tk::LParen => {
+                length |= u.kind == Tk::Function && named(s, &u, &[b"anchor-size"]);
+                depth = depth.saturating_add(1);
+            }
+            Tk::RParen => depth = depth.saturating_sub(1),
+            Tk::Percentage => percent = true,
+            Tk::Dimension => {
+                let turn = named(s, &u, ANGLE_UNITS);
+                angle |= turn;
+                length |= !turn;
+            }
+            _ => {}
+        }
+    }
+    Ok(Call::Late(match known {
+        Some(w) => w,
+        None if length => LENGTH,
+        None if angle => ANGLE,
+        None if percent => PERCENT,
+        None => NUMBER,
+    }))
+}
+
+/// 色の関数の引数（`lex` から）が、元の色から作る形（`from <色> …`）か。
+fn is_relative(s: &[u8], mut lex: Lexer<'_, '_>) -> Result<bool, Error> {
+    let mut from = false;
+    loop {
+        lex.budget().spend(cost::OP_STEP)?;
+        let t = lex.next()?;
+        match t.kind {
+            Tk::Whitespace => {}
+            Tk::Ident if !from && named(s, &t, &[b"from"]) => from = true,
+            Tk::RParen | Tk::Eof => return Ok(false),
+            _ => return Ok(from),
+        }
+    }
+}
+
+/// 読まない言葉（システムの色・`font` の部品の書体）に置き換える値。
+fn late_word(kind: Option<Kind>, s: &[u8], t: &Token) -> Option<&'static [u8]> {
+    if kind == Some(Kind::Font) {
+        return named(s, t, &[b"-webkit-control", b"-webkit-small-control", b"-webkit-mini-control"])
+            .then_some(b"1px serif".as_slice());
+    }
+    (named(s, t, SYSTEM_COLORS) || named(s, t, &[b"-webkit-link", b"-webkit-activelink"])).then_some(COLOR)
+}
+
+/// 角度の単位。
+const ANGLE_UNITS: &[&[u8]] = &[b"deg", b"grad", b"rad", b"turn"];
+
+/// 読まない単位か、有限でない数の次元に置き換える値。`math` なら要素の文脈に依る単位も（色の成分・`font-variation-settings` などは、
+/// 文脈に依る計算を読まない）。
+fn late_unit(
+    s: &[u8],
+    t: &Token,
+    viewport: bool,
+    math: bool,
+    budget: &Budget<'_>,
+) -> Result<Option<&'static [u8]>, Error> {
+    // 読む単位（後ろの 6 つは表示の領域で決まる）
+    const READ: &[&[u8]] =
+        &[b"px", b"mm", b"cm", b"in", b"pt", b"pc", b"q", b"em", b"ex", b"ch", b"ic", b"cap", b"lh", b"rlh", b"rem"];
+    const VIEWPORT: &[&[u8]] = &[b"vw", b"vh", b"vi", b"vb", b"vmin", b"vmax"];
+    const LATE: &[&[u8]] = &[
+        b"dvw", b"dvh", b"dvi", b"dvb", b"dvmin", b"dvmax", b"svw", b"svh", b"svi", b"svb", b"svmin", b"svmax", b"lvw",
+        b"lvh", b"lvi", b"lvb", b"lvmin", b"lvmax", b"cqw", b"cqh", b"cqi", b"cqb", b"cqmin", b"cqmax", b"rcap",
+        b"rch", b"rex", b"ric",
+    ];
+    if named(s, t, ANGLE_UNITS) {
+        let read = Values::new(s, t.span, budget_ref(budget)).angle(false)?.is_some();
+        return Ok((!read).then_some(ANGLE));
+    }
+    let mut late =
+        named(s, t, LATE) || (named(s, t, VIEWPORT) && !(viewport && t.finite)) || (!t.finite && named(s, t, READ));
+    if math && !late {
+        let l = Values::new(s, t.span, budget_ref(budget)).length(false)?;
+        late = l.is_some_and(|l| l.absolute_px().is_none());
+    }
+    Ok(late.then_some(LENGTH))
 }
 
 /// システムの色（CSS Color 4 §6.2 と、古いシステムの色 §6.2.1。sumie は読まない：ADR-66 (4)）。
@@ -591,61 +865,57 @@ fn skip_args(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
     }
 }
 
-/// `calc-size()` の第 2 引数の頭を読む（Chrome：`size` か長さ・割合で、演算子が続かないものは受け、続く字句は見ない。数・
-/// ほかの次元・`size` 以外の言葉・`{`・`[`・空は壊れた値。演算子の続く式と、かっこ・関数の頭は、`calc()` と同じく M7 まで
-/// 壊れた値（ADR-66・ADR-83。単位 3 の 8 回目のレビュー））。
-fn calc_size_head(v: &mut Values<'_, '_>) -> Result<bool, Error> {
-    let t = v.peek()?;
-    let head = match t.kind {
-        Tk::Ident => {
-            let ok = ident_is(v.s, t.inner, t.escaped, b"size");
-            if ok {
-                v.next()?;
-            }
-            ok
-        }
-        Tk::Percentage | Tk::Dimension => v.length(false)?.is_some_and(|l| l.unit != Unit::None),
-        _ => false,
+/// CSS の width・height の `calc-size()` を 1 つ読む：px（0 より小さいこともある）と、1 つ目の引数が割合に依るか。基準が大きさの言葉なら、式の書き方と型を
+/// 確かめて 0（Chrome の SVG の図形と同じ。画像も描かない）。`calc-size()` でなければ何も読まずに None、書き方の壊れた値も None（読む前に
+/// 戻す）。
+pub(crate) fn calc_size(v: &mut Values<'_, '_>) -> Result<Option<(f64, bool)>, Error> {
+    let is_call = |v: &mut Values<'_, '_>| -> Result<bool, Error> {
+        let t = v.peek()?;
+        Ok(t.kind == Tk::Function && ident_is(v.s, t.inner, t.escaped, b"calc-size"))
     };
-    if !head {
-        return Ok(false);
+    if !is_call(v)? {
+        return Ok(None);
     }
-    let n = v.peek()?;
-    Ok(!(n.is_delim(b'+') || n.is_delim(b'-') || n.is_delim(b'*') || n.is_delim(b'/')))
+    let back = *v;
+    // 1 つ目の引数の入れ子の calc-size( を数える（再帰しない）
+    let mut depth = 0u32;
+    while is_call(v)? {
+        v.next()?;
+        depth = depth.saturating_add(1);
+    }
+    let word = eat_any(v, crate::style::props::SIZE_BASIS)?;
+    let mut relative = false;
+    let mut size = if word {
+        Some(0.0)
+    } else if v.eat_ident(b"any")? {
+        None
+    } else {
+        let l = v.length(false)?.filter(|l| l.unit != Unit::None);
+        relative = v.is_relative() || l.is_some_and(|l| l.unit == Unit::Percent);
+        let Some(px) = l.and_then(|l| v.settled(l)) else {
+            *v = back;
+            return Ok(None);
+        };
+        Some(px)
+    };
+    for _ in 0..depth {
+        let sum = if v.eat(Tk::Comma)? { v.sized(size)? } else { None };
+        let Some(x) = sum else {
+            *v = back;
+            return Ok(None);
+        };
+        size = Some(if word { 0.0 } else { x });
+    }
+    Ok(size.map(|x| (x, relative && !word)))
 }
 
 /// width・height の大きさの関数で、Chrome が SVG の rect で `auto` と同じに扱うもの（単位 3 の 6・7 回目のレビュー）を 1 つ
-/// 読む：基準が大きさの言葉の `calc-size()`（入れ子の `calc-size()` の基準も同じ。続く式は頭を確かめる：[`calc_size_head`]）と、fallback の
-/// ない `anchor-size()`（anchor の名前と大きさの言葉をそれぞれ 1 つまで）。基準が `any` か長さの `calc-size()` と fallback の
-/// ある `anchor-size()` は長さになり、`calc()` と同じく M7 まで壊れた値（偽を返す。字句は読み進めてよい：値は壊れたもの）。
-pub(crate) fn size_function(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
+/// 読む：fallback のない `anchor-size()`（anchor の名前と大きさの言葉をそれぞれ 1 つまで）。fallback のある `anchor-size()` は長さになり、
+/// 読まない（偽を返す。字句は読み進めてよい：値は壊れたもの）。`calc-size()` は [`calc_size`]。
+pub(crate) fn size_function(v: &mut Values<'_, '_>) -> Result<bool, Error> {
     let t = v.peek()?;
     if t.kind != Tk::Function {
         return Ok(false);
-    }
-    if ident_is(v.s, t.inner, t.escaped, b"calc-size") {
-        v.next()?;
-        // 入れ子の calc-size( を数える（再帰しない）
-        let mut depth = 1u32;
-        loop {
-            let t = v.peek()?;
-            if t.kind == Tk::Function && ident_is(v.s, t.inner, t.escaped, b"calc-size") {
-                v.next()?;
-                depth = depth.saturating_add(1);
-            } else {
-                break;
-            }
-        }
-        if !eat_any(v, crate::style::props::SIZE_BASIS)? {
-            return Ok(false);
-        }
-        for _ in 0..depth {
-            if !v.eat(Tk::Comma)? || !calc_size_head(v)? {
-                return Ok(false);
-            }
-            skip_args(v, cx)?;
-        }
-        return Ok(true);
     }
     if ident_is(v.s, t.inner, t.escaped, b"anchor-size") {
         v.next()?;
@@ -807,8 +1077,8 @@ fn font_style(v: &mut Values<'_, '_>) -> Result<bool, Error> {
     if !v.eat_ident(b"oblique")? {
         return Ok(false);
     }
-    if v.peek()?.kind == Tk::Dimension {
-        return Ok(v.angle(false)?.is_some_and(|a| (-90.0..=90.0).contains(&a)));
+    if matches!(v.peek()?.kind, Tk::Dimension | Tk::Function) {
+        return Ok(v.oblique()?.is_some());
     }
     Ok(true)
 }
@@ -936,18 +1206,17 @@ fn font_size(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
         v.next()?;
         return Ok(FONT_SIZE_WORDS.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)));
     }
-    Ok(len_of(v, cx)?.is_some_and(|l| l.value >= 0.0))
+    len_from_zero(v, cx)
 }
 
 fn font_weight(v: &mut Values<'_, '_>) -> Result<bool, Error> {
-    let t = v.next()?;
-    Ok(match t.kind {
-        Tk::Ident => {
-            [b"normal".as_slice(), b"bold", b"bolder", b"lighter"].iter().any(|w| ident_is(v.s, t.inner, t.escaped, w))
-        }
-        Tk::Number => t.finite && (1.0..=1000.0).contains(&t.value),
-        _ => false,
-    })
+    let t = v.peek()?;
+    if t.kind == Tk::Ident {
+        v.next()?;
+        let words = [b"normal".as_slice(), b"bold", b"bolder", b"lighter"];
+        return Ok(words.iter().any(|w| ident_is(v.s, t.inner, t.escaped, w)));
+    }
+    Ok(v.weight_number()?.is_some())
 }
 
 /// `line-height`：`normal`・負でない数・負でない長さか割合。
@@ -955,10 +1224,11 @@ fn line_height(v: &mut Values<'_, '_>, cx: Ctx) -> Result<bool, Error> {
     if v.eat_ident(b"normal")? {
         return Ok(true);
     }
-    if let Some(n) = v.number()? {
-        return Ok(n >= 0.0);
-    }
-    Ok(len_of(v, Ctx { unitless: false, ..cx })?.is_some_and(|l| l.value >= 0.0))
+    Ok(match v.quantity()? {
+        Some(Quantity::Number(n)) => v.at_least(n, 0.0).is_some(),
+        Some(Quantity::Length(l)) => (cx.viewport || !l.unit.viewport()) && v.not_negative(l).is_some(),
+        _ => false,
+    })
 }
 
 /// `transform-origin`（CSS Transforms 1 §6）：1 つ・2 つ（横・縦。言葉 2 つは順を問わない）・それに長さ。
@@ -979,6 +1249,10 @@ fn transform_origin(v: &mut Values<'_, '_>, cx: Ctx, budget: &Budget<'_>) -> Res
         } else if v.eat_ident(b"center")? {
             2
         } else {
+            if n == 2 {
+                // 3 つ目の長さに割合は書けない
+                v.percents_of(None);
+            }
             match len_of(v, cx)? {
                 Some(l) => {
                     if n == 2 {
@@ -1040,8 +1314,8 @@ const STRETCH: &[&[u8]] = &[
 /// 書体の言葉。長い名前ごとの範囲に分ける。
 pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) -> Result<Option<FontParts>, Error> {
     let budget = budget_ref(budget);
-    let cx = Ctx { unitless: false, ..cx };
-    let mut v = Values::new(s, range, budget);
+    let cx = Ctx { unitless: false, numbers: false, ..cx };
+    let mut v = shaped(s, range, cx, budget);
     let mut p = FontParts::default();
     let first = v.peek()?;
     if first.kind == Tk::Ident
@@ -1069,10 +1343,12 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
                 let a = v.peek()?;
                 let angle = [b"deg".as_slice(), b"grad", b"rad", b"turn"];
                 if a.kind == Tk::Dimension && angle.iter().any(|w| ident_is(s, a.inner, a.escaped, w)) {
-                    match v.angle(false)? {
-                        Some(d) if (-90.0..=90.0).contains(&d) => span.end = a.span.end,
-                        _ => return Ok(None),
+                    if v.oblique()?.is_none() {
+                        return Ok(None);
                     }
+                    span.end = a.span.end;
+                } else if a.kind == Tk::Function && v.oblique()?.is_some() {
+                    span.end = part_span(&mut v, &a)?.end;
                 }
             }
             p.style = Some(span);
@@ -1087,6 +1363,8 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
         {
             v.next()?;
             p.weight = Some(t.span);
+        } else if p.weight.is_none() && t.kind == Tk::Function && v.weight_number()?.is_some() {
+            p.weight = Some(part_span(&mut v, &t)?);
         } else if p.stretch.is_none() && STRETCH.iter().any(|w| is(w)) {
             v.next()?;
             p.stretch = Some(t.span);
@@ -1101,19 +1379,19 @@ pub(crate) fn font_parts(s: &[u8], range: Span, cx: Ctx, budget: &Budget<'_>) ->
         v.next()?;
         FONT_SIZE_WORDS.iter().any(|w| ident_is(s, t.inner, t.escaped, w))
     } else {
-        len_of(&mut v, cx)?.is_some_and(|l| l.value >= 0.0)
+        len_from_zero(&mut v, cx)?
     };
     if !size_ok {
         return Ok(None);
     }
-    p.size = Some(t.span);
+    p.size = Some(part_span(&mut v, &t)?);
     if v.peek()?.is_delim(b'/') {
         v.next()?;
         let lh = v.peek()?;
         if !line_height(&mut v, cx)? {
             return Ok(None);
         }
-        p.line_height = Some(lh.span);
+        p.line_height = Some(part_span(&mut v, &lh)?);
     }
     let f = v.peek()?;
     if f.kind == Tk::Eof {

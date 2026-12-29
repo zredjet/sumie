@@ -54,7 +54,7 @@ fn each_text(body: &str, each: &mut Each<'_>) {
             let Some(s) = start.take() else { return Ok(()) };
             let flow = text_flow(&d, item, &s, m.ids(), &b)?;
             let mut rows = m.values.copy_text(&d, &flow, 1.0)?;
-            let paths = AlongPaths::read_paths(&d, &flow, &s.base, &b)?;
+            let paths = AlongPaths::read_paths(&d, &flow, item.shadow, &s.base, &b)?;
             each(&b, &flow, &mut rows, m, &paths)
         })
     })
